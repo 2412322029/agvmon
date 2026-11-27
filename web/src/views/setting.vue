@@ -21,6 +21,16 @@
           </div>
           <n-switch v-model:value="hasCustomBg" size="small" />
         </div>
+        <div class="local-item">
+          <div class="local-info">
+            <span class="local-label">时间偏移</span>
+            <span class="local-desc">服务器时间 − 本地时间（秒）；服务器比本地快填正数。用于修正掉线时间判断</span>
+          </div>
+          <n-input-number v-model:value="timeOffsetSeconds" size="small" :step="1" style="width: 150px"
+            @update:value="saveTimeOffset">
+            <template #suffix>秒</template>
+          </n-input-number>
+        </div>
       </div>
     </n-card>
 
@@ -161,6 +171,10 @@
                 </n-button>
               </div>
 
+              <!-- 实时数据源 -->
+              <n-select v-else-if="field.key === 'realtime.source'" v-model:value="editData[field.key]"
+                :options="realtimeSourceOptions" size="small" style="width:100%" :disabled="!isLocalhost" />
+
               <!-- 字符串 -->
               <n-input v-else-if="field.type === 'str'" v-model:value="editData[field.key]" size="small"
                 :disabled="!isLocalhost" />
@@ -215,6 +229,7 @@ import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from '
 import UpdateNotification from '../components/UpdateNotification.vue'
 import { applyBodyBg, resetBodyBg } from '../composables/bg'
 import { useAccentColor } from '../composables/theme'
+import { useTimeOffset } from '../composables/timeOffset'
 import { useUpdate } from '../composables/useUpdate'
 
 const { currentVersion, checkForUpdates } = useUpdate()
@@ -267,7 +282,7 @@ let restartPollTimer = null
 function confirmRestart() {
   dialog.warning({
     title: '重启服务',
-    content: '确定要重启 AGVmon 服务吗？重启期间页面将短暂无法访问（约 5~15 秒），恢复后自动重新加载配置。',
+    content: '确定要重启 AGVmon 服务吗？重启期间页面将短暂无法访问（约 10 秒左右），恢复后自动重新加载配置。',
     positiveText: '确认重启',
     negativeText: '取消',
     onPositiveClick: () => doRestart(),
@@ -330,6 +345,10 @@ const isLocalhost = ['localhost', '127.0.0.1', '::1'].includes(window.location.h
 const darkMode = inject('darkMode', ref(localStorage.getItem('dark_mode') === 'true'))
 function saveDarkMode(v) { localStorage.setItem('dark_mode', v) }
 
+// ── 客户端时间偏移（服务器时间 - 本地时间，秒） ──
+const { timeOffsetSeconds, setTimeOffset } = useTimeOffset()
+function saveTimeOffset(value) { setTimeOffset(value) }
+
 // ── 自定义背景 ──
 const bgPreview = ref('')
 const bgFile = ref(null)
@@ -368,6 +387,11 @@ function bgHasChanges() {
 }
 
 function triggerFileInput() { fileInputRef.value?.click() }
+
+const realtimeSourceOptions = [
+  { label: 'ZeroMQ（RCS 消息端口）', value: 'zeromq' },
+  { label: 'EXMQ（MQTT 消息队列）', value: 'exmq' },
+]
 
 const filterOptions = [
   { label: '无', value: 'none' },
@@ -461,8 +485,14 @@ async function resetBg() {
 const FIELD_META = {
   'fake': { label: '测试模式', desc: '启用后使用内置模拟数据，不连接真实 RCMS 系统' },
   'log_level': { label: '日志级别', desc: 'Python logging 输出等级', hint: 'DEBUG / INFO / WARNING / ERROR' },
-  'zmq_auto': { label: 'ZeroMQ 自动启停', desc: '有 WebSocket 连接时自动启动 ZeroMQ 推送，无连接超时后自动停止' },
-  'zmq_auto_kill_timedelta': { label: '自动停止延迟', desc: '所有 WebSocket 断开后等待此分钟数，再终止 ZeroMQ 进程' },
+  'zmq_auto': { label: '实时数据源自动启停', desc: '有 WebSocket 连接时自动启动配置的实时数据源（ZeroMQ/EXMQ），无连接超时后自动停止' },
+  'zmq_auto_kill_timedelta': { label: '自动停止延迟', desc: '所有 WebSocket 断开后等待此分钟数，再终止实时数据进程' },
+  'realtime.source': { label: '实时数据源', desc: '实时机器人状态来源；保存后启动/自动启停按此配置运行', hint: 'zeromq / exmq' },
+  'EXMQ.host': { label: 'EXMQ 地址', desc: 'EXMQ MQTT broker 的主机名或 IP' },
+  'EXMQ.port': { label: 'EXMQ 端口', desc: 'EXMQ MQTT broker 端口', hint: '默认 32106' },
+  'EXMQ.username': { label: 'EXMQ 用户名', desc: 'MQTT 登录用户名' },
+  'EXMQ.password': { label: 'EXMQ 密码', desc: 'MQTT 登录密码，非本机访问时隐藏' },
+  'EXMQ.topic': { label: 'EXMQ 订阅主题', desc: '机器人状态 topic 通配符', hint: 'pubmsg/amr/#' },
   'test': { label: '测试标记', desc: '供开发调试使用的开关，部分接口返回 mock 数据' },
 
   'rcms.host': { label: 'RCMS Web 地址', desc: 'RCS2000 管理后台地址，用于 Web 登录与页面操作', hint: 'http(s)://host:port' },
@@ -539,6 +569,8 @@ const FIELD_META = {
 const SECTION_LABELS = {
   '': '全局',
   'agvlog': 'AGV 日志解析器',
+  'realtime': '实时数据源',
+  'EXMQ': 'EXMQ MQTT',
   'rcms': 'RCMS 连接',
   'redis': 'Redis 服务',
   'web': 'Web 服务',

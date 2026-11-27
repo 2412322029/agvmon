@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import sys
 import pathlib
 import time
 from datetime import datetime
@@ -614,25 +615,40 @@ def get_system_info():
 _RESTART_LAST_TS = 0.0  # 上次重启请求时间戳（30 秒防抖，防连点风暴）
 
 _RESTART_BAT = """@echo off
-title AGVmon Restart
 cd /d "%~dp0"
-echo Waiting for main process to exit...
-timeout /t 2 /nobreak >nul
-echo Starting AGVmon...
-start "" "..\\agvmon.exe" run web
-echo Done.
-timeout /t 2 /nobreak >nul
+echo [AGVmon] waiting for old process (PID %~1) to exit...
+set /a TRIES=0
+:waitloop
+tasklist /FI "PID eq %~1" 2>nul | find "%~1" >nul
+if errorlevel 1 goto start_new
+set /a TRIES+=1
+if %TRIES% geq 30 goto start_new
+timeout /t 1 /nobreak >nul
+goto waitloop
+:start_new
+echo [AGVmon] starting new process...
+cd ..
+".\\agvmon.exe" run web
+echo [AGVmon] service exited.
+cd /d "%~dp0"
 del "%~f0" 2>nul
 """
 
 _RESTART_SH = """#!/bin/bash
-# AGVmon Restart
+# AGVmon Restart — 在原终端等待旧进程退出后 exec 接管
+# （uvicorn 优雅停机宽限上限 5s，最多等 30s）
 cd "$(dirname "$0")" || exit 1
-sleep 2
+OLD_PID="$1"
+TRIES=0
+while [ "$TRIES" -lt 30 ]; do
+    kill -0 "$OLD_PID" 2>/dev/null || break
+    sleep 1
+    TRIES=$((TRIES + 1))
+done
+rm -f -- "$0"
 cd ..
-setsid nohup ./agvmon run web >/dev/null 2>&1 &
-sleep 1
-rm -f -- "updates/restart.sh"
+echo "[AGVmon] starting new process..."
+exec ./agvmon run web
 """
 
 
@@ -646,9 +662,14 @@ def _is_frozen() -> bool:
 def _spawn_restart() -> str:
     """分离拉起重启脚本/进程，返回执行方式描述（用于日志与前端提示）。
 
-    打包态：写 restart.bat / restart.sh 到 updates/，与更新器同一套
-    "等待主进程退出 → 重新拉起" 的机制；systemd 场景由 Restart=always 兜底。
-    开发态：直接分离重启同一命令行（python main.py run web）。
+    关键设计：辅助脚本/等待壳 **不脱离原终端** —— 不加分离标志、不重定向
+    输出，让它继承旧进程的控制台。控制台窗口在最后一个附着进程退出后才
+    关闭，因此旧服务退出后窗口由辅助进程撑住，新服务继承同一控制台接管，
+    日志无缝续在原终端里（Ctrl+C 停服行为也与直接运行一致）。
+
+    打包态：写 restart.bat / restart.sh 到 updates/（带本进程 PID，轮询等
+    旧进程退出后原地接管）；systemd/无终端场景自然退化为无窗口运行。
+    开发态：等待壳先睡 8 秒（覆盖旧进程优雅停机最坏耗时）后启动新进程。
     """
     import subprocess
     import sys as _sys
@@ -660,42 +681,45 @@ def _spawn_restart() -> str:
     if _is_frozen():
         updates_dir = app_root / "updates"
         updates_dir.mkdir(parents=True, exist_ok=True)
+        pid = str(os.getpid())
         if _sys.platform == "win32":
             bat = updates_dir / "restart.bat"
             bat.write_text(_RESTART_BAT, encoding="gbk")
-            CREATE_NEW = 0x00000200
-            DETACHED = 0x00000008
+            # 不加 creationflags：cmd 继承当前控制台，新 exe 由 bat 原地启动
             subprocess.Popen(
-                ["cmd", "/c", "start", "AGVmon Restart", "/min", str(bat)],
-                creationflags=CREATE_NEW | DETACHED,
+                ["cmd", "/c", str(bat), pid],
                 cwd=str(app_root),
                 close_fds=True,
             )
             return "restart.bat"
         sh = updates_dir / "restart.sh"
         sh.write_text(_RESTART_SH, encoding="utf-8")
+        # 不加 start_new_session：sh 保持在原会话/终端里，exec 接管
         subprocess.Popen(
-            ["bash", str(sh)],
+            ["bash", str(sh), pid],
             cwd=str(app_root),
             close_fds=True,
-            start_new_session=True,
         )
         return "restart.sh"
 
-    # 开发模式：分离重启当前命令行（python main.py run web）
-    updates_dir = app_root / "updates"
-    updates_dir.mkdir(parents=True, exist_ok=True)
+    # 开发模式：等待壳继承原终端，睡 8 秒（覆盖旧进程优雅停机最坏耗时）后
+    # 在同一控制台启动新进程
     script = pathlib.Path(_sys.argv[0]).resolve()
-    log_fh = open(updates_dir / "restart.log", "ab")  # noqa: SIM115 进程退出后由新进程接管
-    kwargs = {"creationflags": 0x00000200 | 0x00000008} if _sys.platform == "win32" else {"start_new_session": True}
+    wait_msg = "print('[AGVmon] 旧进程退出中，8 秒后在原终端重启...', flush=True); "
+    if _sys.platform == "win32":
+        wait_code = (
+            "import subprocess, sys, time; " + wait_msg +
+            "time.sleep(8); subprocess.run(sys.argv[1:])"
+        )
+    else:
+        wait_code = (
+            "import os, sys, time; " + wait_msg +
+            "time.sleep(8); os.execv(sys.argv[1], sys.argv[1:])"
+        )
     subprocess.Popen(
-        [_sys.executable, str(script), *_sys.argv[1:]],
+        [_sys.executable, "-c", wait_code, _sys.executable, str(script), *_sys.argv[1:]],
         cwd=str(app_root),
-        stdin=subprocess.DEVNULL,
-        stdout=log_fh,
-        stderr=subprocess.STDOUT,
         close_fds=True,
-        **kwargs,
     )
     return f"dev: {script.name} {' '.join(_sys.argv[1:])}"
 
@@ -755,14 +779,22 @@ async def restart_service(request: Request):
 
     print(f"[restart] 收到网页重启请求（{source}，{method}），进程即将退出")
 
-    # 与 /update/apply 相同：先让 HTTP 响应发出，1 秒后退出进程
-    def _exit():
-        os._exit(0)
+    # 优雅停机：先让 HTTP 响应发出，1 秒后通知 uvicorn 走正常关闭流程
+    # （完成在途请求、释放资源、lifespan 正常收尾），而不是 os._exit 强杀进程。
+    def _graceful_exit():
+        try:
+            from backend.app import graceful_shutdown
+
+            if graceful_shutdown():
+                return
+        except Exception:
+            pass
+        os._exit(0)  # 兜底：非 uvicorn 托管（拿不到 Server 引用）时只能强退
 
     loop = asyncio.get_event_loop()
-    loop.call_later(1, _exit)
+    loop.call_later(1, _graceful_exit)
 
-    return {"status": "restarting", "method": method, "message": "服务正在重启，约 5~15 秒后恢复"}
+    return {"status": "restarting", "method": method, "message": "服务正在重启，约 10 秒左右恢复"}
 
 
 @util_web_router.get("/changelog")

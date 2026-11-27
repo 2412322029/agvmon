@@ -104,7 +104,7 @@ if __name__ == "__main__":
     import argparse
     
     parser = argparse.ArgumentParser(description='测试 ZeroMQ 地址是否有数据')
-    parser.add_argument('--ip', default='172.27.6.43', help='目标 IP 地址')
+    parser.add_argument('--ip', default='192.168.6.21', help='目标 IP 地址')
     parser.add_argument('--port', type=int, default=8790, help='目标端口')
     parser.add_argument('--timeout', type=int, default=5000, help='超时时间 (ms)')
     

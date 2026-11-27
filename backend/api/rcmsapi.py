@@ -1,5 +1,5 @@
 import multiprocessing
-import os
+import socket
 from typing import Any, Dict
 
 import orjson
@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 # from backend.api.rcswebapi import refresh_rcs_api
 from util.core.config import cfg, r
+from util.core.process import pid_is_running, terminate_pid
 from util.codec.xml2json import safe_lxml_parse
 
 # 导入异常日志数据库
@@ -33,22 +34,49 @@ def get_redis_and_rdstag():
     return rdstag
 
 
+# 实时状态数据源：zeromq（RCS 机器人消息端口）/ exmq（RCS EXMQ MQTT）
+REALTIME_SOURCES = ("zeromq", "exmq")
+DEFAULT_REALTIME_SOURCE = "zeromq"
+SOURCE_LABELS = {"zeromq": "ZeroMQ", "exmq": "EXMQ"}
+
+
+def source_label(source: str | None) -> str:
+    return SOURCE_LABELS.get(source or "", source or DEFAULT_REALTIME_SOURCE)
+
+
+def get_configured_realtime_source() -> str:
+    """读取 [realtime] source，非法值回退 zeromq。"""
+    source = str(cfg.get("realtime.source") or DEFAULT_REALTIME_SOURCE).strip().lower()
+    if source not in REALTIME_SOURCES:
+        print(f"未知实时数据源 {source!r}，回退 {DEFAULT_REALTIME_SOURCE}")
+        return DEFAULT_REALTIME_SOURCE
+    return source
+
+
 # 工具函数：检查进程是否存在
 def is_process_running(pid):
-    """检查进程是否正在运行"""
-    try:
-        os.kill(pid, 0)  # 检查进程是否存在而不发送信号
-        return True
-    except OSError:
-        return False
+    """检查进程是否正在运行（Windows 不能使用 os.kill(pid, 0)）。"""
+    return pid_is_running(pid)
 
 
-# 全局变量用于跟踪ZeroMQ进程状态
+# 全局变量用于跟踪实时更新进程状态
+current_realtime_process = None
+current_realtime_source = None
+# 兼容旧变量名
 zeromq_process_started = False
-current_zeromq_process = None  # 保存当前的进程引用
+current_zeromq_process = None
 
 
-# 全局函数，用于在子进程中启动Map_info_update
+def _sync_legacy_globals():
+    global zeromq_process_started, current_zeromq_process
+    running = bool(
+        current_realtime_process and current_realtime_process.is_alive()
+    )
+    zeromq_process_started = running
+    current_zeromq_process = current_realtime_process
+
+
+# 全局函数，用于在子进程中启动Map_info_update（ZeroMQ 数据源）
 def start_map_update_process():
     from util.net.rcms_api import RcmsApi
 
@@ -93,146 +121,254 @@ def check_and_clean_zombie_process():
     return False, None, None, r, program_info_key
 
 
-# 全局函数来管理ZeroMQ进程
-def ensure_zeromq_started():
-    """确保ZeroMQ进程已启动"""
-    global zeromq_process_started, current_zeromq_process
+def _validate_source_config(source: str) -> str | None:
+    """启动前校验数据源配置，返回错误文本或 None。"""
+    if source != "exmq":
+        return None
+    host = str(cfg.get("EXMQ.host") or "").strip()
+    if not host:
+        return "EXMQ host 未配置"
+    try:
+        port = int(cfg.get("EXMQ.port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    if not (0 < port < 65536):
+        return f"EXMQ port 非法: {cfg.get('EXMQ.port')!r}"
+    if not str(cfg.get("EXMQ.topic") or "").strip():
+        return "EXMQ topic 未配置"
+    return None
 
-    # 检查当前是否有正在运行的进程引用
-    if current_zeromq_process and current_zeromq_process.is_alive():
+
+def _spawn_realtime_process(target: str) -> dict:
+    """按数据源启动子进程，返回统一的结果结构。"""
+    global current_realtime_process, current_realtime_source
+
+    if target == "exmq":
+        # 直接以 EXMQ 订阅循环为目标，避免子进程构建 RCMS 缓存
+        from util.net.exmq import Exmq_info_update
+
+        process = multiprocessing.Process(
+            target=Exmq_info_update,
+            kwargs={"show_count": False},
+            daemon=True,
+        )
+    else:
+        process = multiprocessing.Process(
+            target=start_map_update_process,
+            args=(),
+            daemon=True,
+        )
+
+    process.start()
+    current_realtime_process = process
+    current_realtime_source = target
+    _sync_legacy_globals()
+    return {
+        "message": f"{source_label(target)} 实时更新进程已启动",
+        "pid": process.pid,
+        "source": target,
+        "success": True,
+    }
+
+
+def ensure_realtime_started(source: str | None = None) -> dict:
+    """确保指定数据源的实时更新进程已启动；切换数据源时先停旧进程。"""
+    global current_realtime_process, current_realtime_source
+
+    target = str(source or get_configured_realtime_source()).strip().lower()
+    if target not in REALTIME_SOURCES:
         return {
-            "message": "ZeroMQ Map Update进程已存在",
-            "pid": current_zeromq_process.pid,
-            "info": {"pid": current_zeromq_process.pid},
+            "message": f"错误: 不支持的实时数据源 {target}",
+            "pid": None,
+            "source": target,
+            "success": False,
         }
 
-    # 启动新进程 - 使用spawn方式确保子进程独立
-    process = multiprocessing.Process(
-        target=start_map_update_process,
-        args=(),
-        daemon=True,  # 守护进程，主进程退出时子进程也会退出，但子进程不会影响主进程
-    )
+    # 1) 本进程启动的子进程仍在运行
+    if current_realtime_process and current_realtime_process.is_alive():
+        if current_realtime_source == target:
+            return {
+                "message": f"{source_label(target)} 实时更新进程已存在",
+                "pid": current_realtime_process.pid,
+                "source": target,
+                "success": True,
+            }
+        old_label = source_label(current_realtime_source)
+        ensure_realtime_stopped()
+        started = _spawn_realtime_process(target)
+        started["message"] = f"已停止 {old_label} 进程；{started['message']}"
+        return started
 
-    # 启动进程
-    process.start()
-    current_zeromq_process = process
-    zeromq_process_started = True
-    # print(f"ZeroMQ Map Update进程已启动，PID: {process.pid}")
-    return {"message": "ZeroMQ Map Update进程已启动", "pid": process.pid}
+    current_realtime_process = None
+    current_realtime_source = None
+
+    # 2) Redis 中记录了运行中的进程（可能是手动 CLI 启动）
+    running, info, pid, _, program_info_key = check_and_clean_zombie_process()
+    if running:
+        running_source = (info or {}).get("source", DEFAULT_REALTIME_SOURCE)
+        if running_source == target:
+            return {
+                "message": f"{source_label(target)} 实时更新进程已存在",
+                "pid": pid,
+                "source": target,
+                "success": True,
+            }
+        host = (info or {}).get("hostname")
+        if host and host != socket.gethostname():
+            return {
+                "message": (
+                    f"错误: 运行中的 {source_label(running_source)} 进程位于其他主机"
+                    f"（{host}），请手动停止"
+                ),
+                "pid": pid,
+                "source": running_source,
+                "success": False,
+            }
+        terminate_pid(pid)
+        r.delete(program_info_key)
+        print(
+            f"已停止运行中的 {source_label(running_source)} 进程（PID={pid}），"
+            f"切换为 {source_label(target)}"
+        )
+
+    # 3) 校验目标数据源配置
+    error = _validate_source_config(target)
+    if error:
+        return {
+            "message": f"错误: {error}",
+            "pid": None,
+            "source": target,
+            "success": False,
+        }
+
+    return _spawn_realtime_process(target)
+
+
+def _terminate_tracked_process():
+    """终止本进程记录的子进程并清空引用。"""
+    global current_realtime_process, current_realtime_source
+
+    proc = current_realtime_process
+    if proc and proc.is_alive():
+        try:
+            proc.terminate()
+            proc.join(timeout=5)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=2)
+        except Exception as e:
+            print(f"终止实时更新进程时出错: {e}")
+
+    current_realtime_process = None
+    current_realtime_source = None
+    _sync_legacy_globals()
+
+
+def ensure_realtime_stopped() -> dict:
+    """停止当前实时更新进程（不区分数据源）。"""
+    global current_realtime_process, current_realtime_source
+
+    stopped_pid = None
+    if current_realtime_process and current_realtime_process.is_alive():
+        stopped_pid = current_realtime_process.pid
+    _terminate_tracked_process()
+
+    # 兜底：Redis 中记录的进程可能是 CLI 手动启动或本进程引用丢失
+    rdstag = get_redis_and_rdstag()
+    program_info_key = f"{rdstag}:program_info"
+    running, info, pid, _, _ = check_and_clean_zombie_process()
+    remote_host = None
+    if running and pid:
+        host = (info or {}).get("hostname")
+        if not host or host == socket.gethostname():
+            terminate_pid(pid)
+            stopped_pid = stopped_pid or pid
+        else:
+            remote_host = host
+            print(f"跳过其他主机的进程（{host}, PID={pid}）")
+
+    current_realtime_process = None
+    current_realtime_source = None
+    _sync_legacy_globals()
+
+    if remote_host:
+        return {
+            "message": f"运行中的实时更新进程位于其他主机（{remote_host}），未停止",
+            "pid": pid,
+            "source": (info or {}).get("source"),
+            "success": False,
+        }
+
+    r.delete(program_info_key)
+
+    if stopped_pid:
+        print(f"实时更新进程已停止（PID={stopped_pid}）")
+        return {
+            "message": f"实时更新进程已停止（PID={stopped_pid}）",
+            "pid": stopped_pid,
+            "source": None,
+            "success": True,
+        }
+    return {
+        "message": "未找到正在运行的实时更新进程，已停止",
+        "pid": None,
+        "source": None,
+        "success": True,
+    }
+
+
+# 兼容旧接口：按配置的数据源启动/停止
+def ensure_zeromq_started():
+    return ensure_realtime_started()
 
 
 def ensure_zeromq_stopped():
-    """确保ZeroMQ进程已停止"""
-    global zeromq_process_started, current_zeromq_process
-
-    # 检查当前进程引用
-    if current_zeromq_process:
-        if current_zeromq_process.is_alive():
-            # 直接终止进程
-            try:
-                current_zeromq_process.terminate()  # 使用terminate方法而不是os.kill
-                current_zeromq_process.join(timeout=5)  # 等待进程结束，最多等待5秒
-
-                # 如果进程仍然存活，则强制终止
-                if current_zeromq_process.is_alive():
-                    current_zeromq_process.kill()  # 强制终止
-                    current_zeromq_process.join()
-
-                # 清理Redis中的程序信息
-                rdstag = get_redis_and_rdstag()
-                program_info_key = f"{rdstag}:program_info"
-                _, _, _, pid = get_program_info()
-                if pid:
-                    try:
-                        if os.name == "nt":
-                            import ctypes
-
-                            PROCESS_TERMINATE = 1
-                            handle = ctypes.windll.kernel32.OpenProcess(
-                                PROCESS_TERMINATE, False, pid
-                            )
-                            if handle:
-                                ctypes.windll.kernel32.TerminateProcess(handle, 1)
-                                ctypes.windll.kernel32.CloseHandle(handle)
-                        else:
-                            os.kill(pid, 9)
-                    except Exception:
-                        pass
-                r.delete(program_info_key)
-
-                zeromq_process_started = False
-                current_zeromq_process = None
-
-                return {
-                    "message": "ZeroMQ Map Update进程已停止",
-                    "pid": current_zeromq_process.pid
-                    if current_zeromq_process
-                    else None,
-                }
-            except Exception as e:
-                # 进程可能已经不存在
-                rdstag = get_redis_and_rdstag()
-                program_info_key = f"{rdstag}:program_info"
-                r.delete(program_info_key)
-                current_zeromq_process = None
-                zeromq_process_started = False
-                return {
-                    "message": f"进程停止时出现异常: {str(e)}",
-                    "pid": current_zeromq_process.pid
-                    if current_zeromq_process
-                    else None,
-                }
-        else:
-            # 进程已死亡，清理引用
-            current_zeromq_process = None
-
-    # 清理Redis中的程序信息
-    rdstag = get_redis_and_rdstag()
-    program_info_key = f"{rdstag}:program_info"
-    _, _, _, pid = get_program_info()
-    if pid:
-        try:
-            if os.name == "nt":
-                import ctypes
-
-                PROCESS_TERMINATE = 1
-                handle = ctypes.windll.kernel32.OpenProcess(
-                    PROCESS_TERMINATE, False, pid
-                )
-                if handle:
-                    ctypes.windll.kernel32.TerminateProcess(handle, 1)
-                    ctypes.windll.kernel32.CloseHandle(handle)
-            else:
-                os.kill(pid, 9)
-        except Exception:
-            pass
-    r.delete(program_info_key)
-    print("ZeroMQ Map Update进程已停止")
-    zeromq_process_started = False
-    return {"message": "未找到正在运行的ZeroMQ Map Update进程", "pid": None}
+    return ensure_realtime_stopped()
 
 
-def check_and_manage_zeromq_process(has_active_websocket=False, timeout=False):
-    """检查并管理ZeroMQ进程状态"""
-    phas = False
-    if r.exists(get_redis_and_rdstag() + ":program_info"):
-        phas = True
-    # 如果有WebSocket连接，确保ZeroMQ进程已启动
+def check_and_manage_realtime_process(has_active_websocket=False, timeout=False):
+    """检查并管理实时更新进程状态（按配置的数据源）。"""
+    running, info, _, _, _ = check_and_clean_zombie_process()
+    configured = get_configured_realtime_source()
+
     if has_active_websocket:
-        if phas:
-            return {"message": "ZeroMQ进程已在运行"}
-        else:
+        if running:
+            running_source = (info or {}).get("source", DEFAULT_REALTIME_SOURCE)
+            if running_source == configured:
+                return {
+                    "message": f"{source_label(configured)} 实时更新进程已在运行",
+                    "source": running_source,
+                }
             if cfg.get("zmq_auto"):
-                print("检测到活跃的WebSocket连接，启动ZeroMQ进程")
-                return ensure_zeromq_started()
-            else:
-                return {"message": "ZeroMQ自动启停管理已禁用"}
-    else:
-        # 如果没有WebSocket连接，停止进程
-        if phas and timeout:
-            return ensure_zeromq_stopped()
+                print(
+                    f"检测到数据源配置变更（{running_source} -> {configured}），"
+                    "切换实时更新进程"
+                )
+                return ensure_realtime_started()
+            return {
+                "message": (
+                    f"运行中的数据源 {source_label(running_source)} 与配置 "
+                    f"{source_label(configured)} 不一致，且自动启停已禁用"
+                ),
+                "source": running_source,
+            }
+        if cfg.get("zmq_auto"):
+            print(
+                f"检测到活跃的WebSocket连接，启动 {source_label(configured)} 实时更新进程"
+            )
+            return ensure_realtime_started()
+        return {"message": "实时自动启停管理已禁用"}
 
-    return {"message": "ZeroMQ进程状态正常"}
+    # 如果没有WebSocket连接，空闲超时后停止进程
+    if running and timeout:
+        return ensure_realtime_stopped()
+
+    return {"message": "实时更新进程状态正常"}
+
+
+# 兼容旧接口
+def check_and_manage_zeromq_process(has_active_websocket=False, timeout=False):
+    return check_and_manage_realtime_process(has_active_websocket, timeout)
 
 
 rcms_router = APIRouter(
@@ -406,32 +542,53 @@ def get_maplist_api():
     return rapi.maplist
 
 
+@rcms_router.post("/start_realtime_map_update")
+def start_realtime_map_update(source: str | None = None):
+    """启动实时数据进程（默认按 [realtime] source 配置）。"""
+    return ensure_realtime_started(source)
+
+
+@rcms_router.post("/stop_realtime_map_update")
+def stop_realtime_map_update():
+    """停止实时数据进程（ZeroMQ / EXMQ 均可）。"""
+    return ensure_realtime_stopped()
+
+
 @rcms_router.post("/start_zeromq_map_update")
 def start_zeromq_map_update(map_index: int = 0, interval: float = 0.01):
-    """启动ZeroMQ Map Info Update进程"""
-    return ensure_zeromq_started()
+    """兼容旧接口：启动配置中指定的实时数据进程"""
+    return ensure_realtime_started()
 
 
 @rcms_router.post("/stop_zeromq_map_update")
 def stop_zeromq_map_update(map_index: int = 0):
-    """停止ZeroMQ Map Info Update进程"""
-    return ensure_zeromq_stopped()
+    """兼容旧接口：停止实时数据进程"""
+    return ensure_realtime_stopped()
+
+
+@rcms_router.get("/realtime_program_info")
+def get_realtime_program_info():
+    """获取实时数据进程信息"""
+    _, info_data, _, _, _ = check_and_clean_zombie_process()
+    configured_source = get_configured_realtime_source()
+    running_source = (info_data or {}).get("source") if info_data else None
+    base = {
+        "configured_source": configured_source,
+        "running_source": running_source,
+        "sources": list(REALTIME_SOURCES),
+        "zmq_auto": cfg.get("zmq_auto"),
+        "zmq_auto_kill_timedelta": cfg.get("zmq_auto_kill_timedelta"),
+    }
+
+    if info_data:
+        return {"message": "程序信息获取成功", "info": info_data, **base}
+    return {"message": "未找到程序信息", "info": None, **base}
 
 
 @rcms_router.get("/zeromq_program_info")
 def get_zeromq_program_info():
-    """获取ZeroMQ程序信息"""
-    _, _, info_data, _ = get_program_info()
-
-    if info_data:
-        return {
-            "message": "程序信息获取成功",
-            "info": info_data,
-            "zmq_auto": cfg.get("zmq_auto"),
-            "zmq_auto_kill_timedelta": cfg.get("zmq_auto_kill_timedelta"),
-        }
-    else:
-        return {"message": "未找到程序信息", "info": None}
+    """兼容旧接口：获取实时数据进程信息"""
+    return get_realtime_program_info()
 
 
 # 创建异常日志数据库实例

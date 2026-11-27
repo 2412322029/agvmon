@@ -76,7 +76,7 @@
               { name: '后端框架', tech: 'Python 3.12+ / FastAPI' },
               { name: 'ASGI 服务器', tech: 'uvicorn' },
               { name: '前端', tech: 'Vue 3 + Vite + Naive UI' },
-              { name: '实时推送', tech: 'ZeroMQ + WebSocket' },
+              { name: '实时推送', tech: 'ZeroMQ / EXMQ (MQTT) + WebSocket' },
               { name: '消息队列', tech: 'RabbitMQ' },
               { name: '缓存 / 存储', tech: 'Redis / SQLite' },
               { name: '数据解析', tech: 'lxml (XML) / orjson (JSON)' },
@@ -106,6 +106,7 @@ agvmon [--test] {build,run,tools} ...
 <strong>run</strong>
   web       启动 FastAPI Web 服务
   zeromq    启动 ZeroMQ 实时地图更新
+  exmq      启动 EXMQ (MQTT) 实时地图更新
   rabbitmq  启动 RabbitMQ 消息消费
 
 <strong>tools</strong>
@@ -130,7 +131,8 @@ uv run python main.py build genmap
 
 # 启动服务
 uv run python main.py run web        # → http://localhost:8000
-uv run python main.py run zeromq     # 实时地图推送
+uv run python main.py run zeromq     # ZeroMQ 实时地图推送
+uv run python main.py run exmq       # EXMQ (MQTT) 实时地图推送
 uv run python main.py run rabbitmq   # 消息队列消费
 
 # 工具

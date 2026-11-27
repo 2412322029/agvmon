@@ -1,7 +1,7 @@
 <script setup>
 import RedisInfo from '@/components/redis.vue'
 import { NButton, NCard, NCheckbox, NResult, useMessage } from 'naive-ui'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 // Build from Cache
 const cacheLoading = ref(false)
@@ -123,6 +123,19 @@ const zmq_auto = ref(null)
 const zmq_auto_kill_timedelta = ref(null)
 const zeromqStatus = ref('stopped') // stopped, running, error
 const isStopActionPending = ref(false)
+const configuredSource = ref('zeromq')
+const runningSource = ref(null)
+
+const sourceLabel = (source) => {
+  if (source === 'exmq') return 'EXMQ (MQTT)'
+  if (source === 'zeromq') return 'ZeroMQ'
+  return '-'
+}
+
+const isRunning = computed(() => zeromqStatus.value === 'running')
+const needsSourceSwitch = computed(
+  () => isRunning.value && !!runningSource.value && runningSource.value !== configuredSource.value
+)
 
 // Helper functions
 const hasErrorInResult = (result) => {
@@ -135,29 +148,35 @@ const getResultTitle = (result) => {
   return '信息';
 }
 
-// Get ZeroMQ program info
+// Get realtime program info
 const getZeromqInfo = async () => {
   try {
-    const response = await fetch('/api/rcms/zeromq_program_info')
+    const response = await fetch('/api/rcms/realtime_program_info')
     const data = await response.json()
+
+    configuredSource.value = data.configured_source || data.realtime_source || 'zeromq'
+    zmq_auto.value = data.zmq_auto
+    zmq_auto_kill_timedelta.value = data.zmq_auto_kill_timedelta
 
     if (data.message === '程序信息获取成功') {
       zeromqInfo.value = data.info
-      zmq_auto.value = data.zmq_auto
-      zmq_auto_kill_timedelta.value = data.zmq_auto_kill_timedelta
+      runningSource.value = data.running_source || data.info?.source || null
       message.success(data.message)
       zeromqStatus.value = 'running'
     } else if (data.message === '未找到程序信息') {
       zeromqInfo.value = null
+      runningSource.value = null
       message.success(data.message)
       zeromqStatus.value = 'stopped'
     } else {
       zeromqInfo.value = null
+      runningSource.value = null
       message.error(JSON.stringify(data))
       zeromqStatus.value = 'error'
     }
   } catch (error) {
     zeromqInfo.value = null
+    runningSource.value = null
     zeromqStatus.value = 'error'
     message.info(error)
   }
@@ -170,7 +189,7 @@ const startZeromqProcess = async () => {
   zeromqResult.value = null
 
   try {
-    const response = await fetch('/api/rcms/start_zeromq_map_update', {
+    const response = await fetch('/api/rcms/start_realtime_map_update', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
@@ -184,6 +203,7 @@ const startZeromqProcess = async () => {
     if (data.message.includes('已启动') || data.message.includes('已存在')) {
       message.success(data.message)
       zeromqStatus.value = 'running'
+      runningSource.value = data.source || configuredSource.value
     } else {
       message.warning(data.message)
     }
@@ -206,7 +226,7 @@ const stopZeromqProcess = async () => {
   zeromqResult.value = null
 
   try {
-    const response = await fetch('/api/rcms/stop_zeromq_map_update', {
+    const response = await fetch('/api/rcms/stop_realtime_map_update', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
@@ -220,6 +240,7 @@ const stopZeromqProcess = async () => {
     if (data.message.includes('已停止')) {
       message.success(data.message)
       zeromqStatus.value = 'stopped'
+      runningSource.value = null
     } else {
       message.warning(data.message)
     }
@@ -337,15 +358,15 @@ onMounted(() => {
         </div>
       </NCard>
 
-      <!-- ZeroMQ Process Management Card -->
-      <NCard title="ZeroMQ 进程管理" :bordered="true" class="service-card">
+      <!-- Realtime Process Management Card -->
+      <NCard title="实时数据进程管理" :bordered="true" class="service-card">
         <div class="service-content">
-          <p>管理 ZeroMQ 地图更新进程。</p>
+          <p>管理 ZeroMQ / EXMQ 实时数据进程。数据源在设置页 <code>realtime.source</code> 中选择。</p>
           <div class="zeromq-controls">
             <NButton type="success" @click="startZeromqProcess" :loading="zeromqLoading && !isStopActionPending"
-              :disabled="zeromqStatus === 'running'" size="small">启动进程</NButton>
+              :disabled="isRunning && runningSource === configuredSource" size="small">启动进程</NButton>
             <NButton type="error" @click="stopZeromqProcess" :loading="zeromqLoading && isStopActionPending"
-              :disabled="zeromqStatus !== 'running'" size="small">停止进程</NButton>
+              :disabled="!isRunning" size="small">停止进程</NButton>
             <NButton @click="getZeromqInfo" :loading="zeromqLoading" size="small">刷新</NButton>
           </div>
           <div class="status-indicator">
@@ -353,9 +374,19 @@ onMounted(() => {
               状态: {{ zeromqStatus }}
             </span>
           </div>
+          <div class="source-summary">
+            配置数据源: {{ sourceLabel(configuredSource) }}
+            <span v-if="runningSource"> · 运行数据源: {{ sourceLabel(runningSource) }}</span>
+          </div>
+          <div v-if="needsSourceSwitch" class="switch-hint">
+            配置数据源已更改为 {{ sourceLabel(configuredSource) }}，点击“启动进程”将停止当前
+            {{ sourceLabel(runningSource) }} 并切换。
+          </div>
           <div v-if="zeromqInfo" class="zeromq-info">
             <table class="info-table">
               <tbody>
+                <tr><td class="info-label">配置数据源</td><td class="info-value">{{ sourceLabel(configuredSource) }}</td></tr>
+                <tr><td class="info-label">运行数据源</td><td class="info-value">{{ sourceLabel(runningSource) }}</td></tr>
                 <tr><td class="info-label">PID</td><td class="info-value">{{ zeromqInfo.pid }}</td></tr>
                 <tr><td class="info-label">启动时间</td><td class="info-value">{{ zeromqInfo.start_time }}</td></tr>
                 <tr><td class="info-label">最后更新</td><td class="info-value">{{ zeromqInfo.last_update }}</td></tr>
@@ -474,6 +505,19 @@ onMounted(() => {
 
 .status-indicator {
   margin: 15px 0;
+}
+
+.source-summary {
+  font-size: 13px;
+  text-align: center;
+  margin-top: -5px;
+}
+
+.switch-hint {
+  font-size: 12px;
+  color: #f0a020;
+  text-align: center;
+  margin-top: 5px;
 }
 
 .status-badge {

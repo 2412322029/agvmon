@@ -97,3 +97,16 @@ parser = "python"
 #   反向代理场景下来源是代理的 IP，需要把代理 IP 加入白名单。
 [restart]
 allowed_hosts = []
+
+# 实时数据源：zeromq = RCS ZeroMQ 消息端口；exmq = RCS EXMQ(MQTT) 消息队列
+# 同一时间只运行一个；服务仪表盘与 WebSocket 自动启停按此配置启动
+[realtime]
+source = "zeromq"
+
+# EXMQ MQTT（source = "exmq" 时使用）
+[EXMQ]
+host = "192.168.6.21"
+port = 32106
+username = "robot_client"
+password = "robot_client321++"
+topic = "pubmsg/amr/#"

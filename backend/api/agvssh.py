@@ -11,7 +11,7 @@ import PIL.Image as Image
 from fastapi import APIRouter, Body, File, Response, UploadFile
 from fastapi.responses import StreamingResponse
 
-from util.core.config import cfg, r
+from util.core.config import r
 # from util.codec.dmdecoder import all_size, decode_dmdtx, encode_dmdtx, encode_dmdtx_svg
 from util.net.ssh import SSHManager, validate_local_path, validate_remote_path
 from util.codec.yuv2png import y_only_to_rgb, y_only_to_rgb_stream
@@ -57,19 +57,26 @@ def json_response(error, code=202):
 async def connect_agv(
     host: str = Body(...),
     port: int = Body(22, description="SSH端口，默认22"),
-    username: str = Body(cfg.get("agv.usernames")[0], description="ssh用户名"),
-    password: str = Body(cfg.get("agv.passwords")[0], description="ssh密码"),
+    username: str | None = Body(
+        None, description="ssh用户名，留空时使用配置中的账号列表"
+    ),
+    password: str | None = Body(
+        None, description="ssh密码，留空时使用配置中的密码列表"
+    ),
 ):
-    if not username:
-        username = cfg.get("agv.usernames")[0]
-    if not password:
-        password = cfg.get("agv.passwords")[0]
     if not port:
         port = 22
-    # print(f"connect_agv: {host}, {port}, {username}, {password}")
 
-    ssh_manager = SSHManager(host, username, password, port)
-    success, error = await ssh_manager.connect()
+    ssh_manager = SSHManager(host, username or "", password or "", port)
+    if username and password:
+        success, error = await ssh_manager.connect()
+    else:
+        # 未显式提供账号密码时，使用 config.toml [agv] 中的账号列表依次尝试
+        try:
+            success, error = await ssh_manager.agv_auto_connect()
+        except Exception as e:
+            success, error = False, str(e)
+
     if success:
         return {"message": "连接成功", "id": ssh_manager.id}
     else:

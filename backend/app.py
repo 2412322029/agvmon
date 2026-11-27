@@ -197,13 +197,29 @@ async def websocket_tcp_client(websocket: WebSocket, session_id: str):
     await websocket_tcp_client_endpoint(websocket, session_id)
 
 
+# uvicorn Server 实例（run_api_server 启动时保存），供网页重启触发优雅停机
+_server: uvicorn.Server | None = None
+
+
+def graceful_shutdown() -> bool:
+    """通知 uvicorn 优雅停机：完成在途请求、正常走完 lifespan 后退出。
+
+    返回 False 表示当前进程没有 uvicorn Server 实例（非 uvicorn 托管场景）。
+    """
+    if _server is None:
+        return False
+    _server.should_exit = True
+    return True
+
+
 def run_api_server():
     """运行FastAPI WebSocket服务器"""
-    uvicorn.run(
+    global _server
+    config = uvicorn.Config(
         "backend.app:app",
         **cfg.get("web"),
         timeout_keep_alive=10,  # 连接保持时间
-        timeout_graceful_shutdown=5.0,  # 关闭超时
+        timeout_graceful_shutdown=5.0,  # 优雅停机最长等 5 秒，之后强制断开
         # 性能限制
         limit_concurrency=1000,  # 最大并发连接数
         # limit_max_requests=10000,  # 防内存泄漏
@@ -215,3 +231,5 @@ def run_api_server():
         ws_ping_interval=15.0,  # WebSocket ping间隔
         ws_ping_timeout=30.0,  # WebSocket ping超时
     )
+    _server = uvicorn.Server(config)
+    _server.run()

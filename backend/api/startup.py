@@ -7,7 +7,7 @@ from fastapi import FastAPI
 
 from backend.api.other import cleanup_expired_files
 from backend.api.rcmsapi import rapi
-from backend.api.websocket import broadcast_robot_status, start_zeromq_management_task
+from backend.api.websocket import broadcast_robot_status, start_realtime_management_task
 from util.core.config import cfg
 from util.net.gossip import get_local_info, get_node, stop_default
 
@@ -116,10 +116,10 @@ def setup_startup_event(app: FastAPI):
         task = asyncio.create_task(broadcast_robot_status(rdstag))
         task.set_name("broadcast_robot_status")
         # t/ask.result
-        # 启动ZeroMQ管理任务
+        # 启动实时数据进程管理任务（ZeroMQ / EXMQ 由 [realtime] source 决定）
         # print(f"cfg.get('zmq_auto'): {cfg.get('zmq_auto')}")``
         if cfg.get("zmq_auto"):
-            asyncio.create_task(start_zeromq_management_task())
+            asyncio.create_task(start_realtime_management_task())
         rapi.build_from_cache()
 
         # 启动 gossip 节点（独立线程）

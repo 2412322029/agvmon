@@ -12,6 +12,7 @@ import {
 } from 'naive-ui'
 import { UAParser } from 'ua-parser-js'
 import { computed, h, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useTimeOffset } from '@/composables/timeOffset'
 const robotImgUrl = computed(() => location.origin + '/api/robot_img/online.png')
 const robotoffImgUrl = computed(() => location.origin + '/api/robot_img/offline.png')
 const robot_fullImgUrl = computed(() => location.origin + '/api/robot_img/full.png')
@@ -51,6 +52,7 @@ const canvasWidth = ref((drawerWidth.value === '500px') ? 450 : 350)
 // 初始化loading bar
 const loadingBar = useLoadingBar()
 const message = useMessage()
+const { timeOffsetSeconds } = useTimeOffset()
 const isConnected = ref(false)
 const ws = ref(null)
 // 状态管理
@@ -114,8 +116,9 @@ const showRobotDetail = (robot) => {
       // drawerContent.focus()
     }
   }, 100)
-  sshConfig.username = "root"
-  sshConfig.password = robot.version.includes('V4.') ? 'Hik@1234' : 'hiklinux'
+  // SSH 账号密码由后端读取 config.toml [agv] 依次尝试，前端不再按版本猜密码
+  sshConfig.username = ''
+  sshConfig.password = ''
 }
 
 // 关闭机器人详细信息
@@ -248,9 +251,13 @@ const submitExceptionRecord = async () => {
   }
 }
 const timeage = (time) => {
-  const now = new Date()
-  const then = new Date(time)
+  // 用“服务器时间 - 本地时间”的偏移修正浏览器与服务器时钟差，避免误判断线
+  const now = Date.now() + Number(timeOffsetSeconds.value || 0) * 1000
+  const then = typeof time === 'number' ? time : new Date(time).getTime()
   const diff = now - then
+  if (!Number.isFinite(diff)) {
+    return ''
+  }
 
   // 转换为秒
   const diffSeconds = Math.floor(diff / 1000)

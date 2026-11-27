@@ -1,5 +1,6 @@
 import logging
 import os
+import socket
 import sys
 import threading
 import time
@@ -11,6 +12,7 @@ import orjson
 import zmq
 
 from util.core.config import cfg, r
+from util.core.process import pid_is_running
 from util.codec.dataparse import Robot_msg_decode
 from util.net.rcms_api import RcmsApi
 from util.codec.xml2json import safe_lxml_parse
@@ -175,8 +177,15 @@ def Map_info_update(
         if existing_info:
             existing_info = orjson.loads(existing_info)
             existing_pid = existing_info.get("pid")
-            logger.info(f"已存在运行中的实例，PID: {existing_pid}")
-            sys.exit(0)
+            if existing_pid and pid_is_running(existing_pid):
+                logger.info(
+                    f"已存在运行中的实例（source={existing_info.get('source', 'zeromq')}），"
+                    f"PID: {existing_pid}"
+                )
+                sys.exit(0)
+            # 旧进程已退出，清理僵尸 program_info 后继续启动
+            r.delete(program_info_key)
+            logger.warning(f"清理僵尸 program_info（PID: {existing_pid}）")
 
         # Record program start time
         start_time = datetime.now()
@@ -197,6 +206,8 @@ def Map_info_update(
                 try:
                     program_info = {
                         "pid": pid,
+                        "source": "zeromq",
+                        "hostname": socket.gethostname(),
                         "start_time": start_time.strftime("%Y-%m-%d %H:%M:%S"),
                         "last_update": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "msg_dict": msg_dict.copy(),  # 复制当前的msg_dict

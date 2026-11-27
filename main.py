@@ -66,6 +66,11 @@ def main():
         "-i", "--interval", type=float, default=None, help="更新间隔时间（秒）"
     )
 
+    # run exmq
+    run_subparsers.add_parser(
+        "exmq", help="运行EXMQ(MQTT)更新以刷新Redis地图信息"
+    )
+
     # run rabbitmq
     run_subparsers.add_parser("rabbitmq", help="运行RabbitMQ更新服务器")
 
@@ -274,6 +279,12 @@ def main():
                 Map_info_update(rapi, interval=args.interval)
             else:
                 Map_info_update(rapi)
+
+        # -- run exmq --
+        case ("run", "exmq"):
+            from util.net.exmq import Exmq_info_update
+
+            Exmq_info_update()
 
         # -- run rabbitmq --
         case ("run", "rabbitmq"):

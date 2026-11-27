@@ -151,6 +151,8 @@ class SSHManager:
                 known_hosts=None,
                 connect_timeout=5,
             )
+            # 自动尝试账号列表时 username 会变化，成功后同步显示名
+            self.name = f"{self.username}@{self.host}"
             if not self._registered:
                 SSHManager.all_ssh_managers.append(
                     {
@@ -171,9 +173,15 @@ class SSHManager:
             return False, str(e)
     async def agv_auto_connect(self):
         """自动连接AGV"""
-        for index, username in enumerate(cfg.get("agv.usernames")):
+        usernames = cfg.get("agv.usernames") or []
+        passwords = cfg.get("agv.passwords") or []
+        if not usernames:
+            msg = "未配置 agv.usernames，请先在设置中添加 AGV SSH 账号"
+            logger.error(msg)
+            return False, msg
+        for index, username in enumerate(usernames):
             self.username = username
-            self.password = cfg.get("agv.passwords")[index]
+            self.password = passwords[index] if index < len(passwords) else ""
             iscon,why = await self.connect()
             if why and "Permission denied" in why:
                 continue
@@ -568,9 +576,9 @@ class SSHManager:
 
 
 async def main():
-    host = "172.27.145.183"
+    host = "192.168.5.112"
     username = "root"
-    password = "hiklinux"
+    password = "Hik@1234"
 
     ssh_manager = SSHManager(host, username, password)
 
@@ -580,7 +588,7 @@ async def main():
             logger.error(f"连接失败: {error}")
             return
         _, o = await ssh_manager.run_command(
-            "sh -c 'export PATH=$PATH:/usr/sbin && castor_show_log_record_monitor'"
+            "sh -c 'export PATH=$PATH:/usr/sbin && pwd'"
         )
         print(o)
     finally:

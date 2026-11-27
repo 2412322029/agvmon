@@ -10,7 +10,7 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 | ASGI 服务器 | uvicorn |
 | 前端 | Vue 3 + Vite 8 + Naive UI |
 | 代码编辑器 | Monaco Editor（VS Code 内核，用户脚本页按需加载） |
-| 消息队列 | ZeroMQ（实时状态）、RabbitMQ（任务队列） |
+| 消息队列 | ZeroMQ / EXMQ(MQTT)（实时状态，可配置切换）、RabbitMQ（任务队列） |
 | 缓存/存储 | Redis / SQLite |
 | 数据解析 | lxml (XML)、orjson (JSON) |
 | 用户脚本沙箱 | lupa（Lua 5.5）+ 独立 worker 子进程 + 宿主代理外部 HTTP |
@@ -49,6 +49,7 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 │   │   ├── wcs.py          # WCS 接口
 │   │   ├── rabbitmq.py     # RabbitMQ 客户端
 │   │   ├── zeromq.py       # ZeroMQ 订阅
+│   │   ├── exmq.py         # EXMQ (MQTT) 订阅
 │   │   ├── tcp_client.py   # TCP 调试客户端（连接管理 / 收发记录）
 │   │   ├── gossip.py       # 设备发现
 │   │   └── showrobot.py    # 机器人状态展示
@@ -130,6 +131,18 @@ db = 0
 host = "0.0.0.0"
 port = 8000
 
+# 实时数据源：zeromq | exmq；同一时间只运行一个
+[realtime]
+source = "zeromq"
+
+# EXMQ MQTT（source = "exmq" 时使用）
+[EXMQ]
+host = "192.168.1.100"
+port = 32106
+username = "robot_client"
+password = "your_password"
+topic = "pubmsg/amr/#"
+
 # 用户 Lua 脚本：外部 HTTP 权限（脚本里 http.* 的能力边界）
 [user_script.http]
 enabled = true                 # 关掉后所有请求返回 error_type = http_disabled
@@ -154,6 +167,8 @@ python main.py run web
 
 # 启动实时地图更新（ZeroMQ）
 agvmon run zeromq
+# 或使用 EXMQ (MQTT)
+agvmon run exmq
 
 # 构建地图缓存
 agvmon build raw
@@ -411,6 +426,7 @@ build:
 run:
   web        启动 FastAPI Web 服务
   zeromq     启动 ZeroMQ 实时地图更新
+  exmq       启动 EXMQ (MQTT) 实时地图更新
   rabbitmq   启动 RabbitMQ 消息消费
 
 tools:

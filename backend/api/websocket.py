@@ -101,8 +101,8 @@ last_websocket_activity = datetime.now()
 zeromq_stopped_due_to_timeout = False
 
 
-async def start_zeromq_management_task():
-    """启动ZeroMQ进程管理定时任务"""
+async def start_realtime_management_task():
+    """启动实时数据进程管理定时任务（按 [realtime] source 配置）。"""
     global last_websocket_activity, zeromq_stopped_due_to_timeout
     timeout = cfg.get("zmq_auto_kill_timedelta")
     while True:
@@ -117,24 +117,28 @@ async def start_zeromq_management_task():
             )
 
             try:
-                rcmsapi.check_and_manage_zeromq_process(
+                rcmsapi.check_and_manage_realtime_process(
                     has_active_websocket, timeout=idle_time > timedelta(minutes=timeout)
                 )
                 if should_stop_due_to_idle:
                     if not zeromq_stopped_due_to_timeout:
                         print(
-                            f"系统已空闲 {idle_time.total_seconds() / 60:.1f} 分钟且无活跃连接，停止ZeroMQ进程"
+                            f"系统已空闲 {idle_time.total_seconds() / 60:.1f} 分钟且无活跃连接，停止实时数据进程"
                         )
                         zeromq_stopped_due_to_timeout = True
                 else:
                     if zeromq_stopped_due_to_timeout:
                         zeromq_stopped_due_to_timeout = False
             except Exception as e:
-                print(f"定时检查管理ZeroMQ进程时出错: {e}")
+                print(f"定时检查管理实时数据进程时出错: {e}")
 
         except Exception as e:
-            print(f"ZeroMQ管理任务出错: {e}")
+            print(f"实时数据管理任务出错: {e}")
             await asyncio.sleep(10)
+
+
+# 兼容旧名称
+start_zeromq_management_task = start_realtime_management_task
 
 
 async def broadcast_robot_status(rdstag):
@@ -213,11 +217,11 @@ async def websocket_robot_status_endpoint(websocket: WebSocket, rdstag):
     zeromq_stopped_due_to_timeout = False
 
     try:
-        result = rcmsapi.check_and_manage_zeromq_process(True)
+        result = rcmsapi.check_and_manage_realtime_process(True)
         print(f"新的WebSocket连接，当前连接数: {ws_get_connection_count()}")
-        print(f"ZeroMQ进程状态: {result['message']}")
+        print(f"实时数据进程状态: {result['message']}")
     except Exception as e:
-        print(f"管理ZeroMQ进程时出错: {e}")
+        print(f"管理实时数据进程时出错: {e}")
 
     try:
         # robot_status = r.hgetall(f"{rdstag}:ROBOT_STATUS")
