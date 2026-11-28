@@ -60,13 +60,13 @@ export async function applyBodyBg(overrides = {}, { bustCache } = {}) {
         filter: ${filterValue};
         opacity: 1;
       }
-      .n-card, .n-modal, .n-data-table, .n-collapse-item, .n-alert {
+      .n-card, .n-modal, .n-data-table, .n-collapse-item, .n-alert, .panel, .save-bar {
         opacity: var(--body-opacity, 1);
       }
     `
   } else {
     style.textContent = `
-      .n-card, .n-modal, .n-data-table, .n-collapse-item, .n-alert {
+      .n-card, .n-modal, .n-data-table, .n-collapse-item, .n-alert, .panel, .save-bar {
         opacity: var(--body-opacity, 1);
       }
     `

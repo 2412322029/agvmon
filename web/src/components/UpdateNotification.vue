@@ -167,7 +167,7 @@ function cancelDownload() {
   padding: 0 4px;
 }
 .update-alert {
-  border-radius: 0;
+  border-radius: 10px;
 }
 .size-hint {
   font-weight: normal;

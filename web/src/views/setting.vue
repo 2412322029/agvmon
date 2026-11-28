@@ -1,144 +1,224 @@
 <template>
-  <div class="setting-page">
+  <div class="setting-page" :style="{ '--accent': accentColor || '#18a058' }">
+
+    <header class="page-head">
+      <div class="page-head-text">
+        <h1 class="page-title">设置</h1>
+        <p class="page-subtitle">管理本机偏好、界面外观与服务端运行参数</p>
+      </div>
+      <span class="env-pill" :class="isLocalhost ? 'is-local' : 'is-remote'">
+        <span class="env-dot" />
+        {{ isLocalhost ? '本机 · 可编辑' : '远程访问 · 只读' }}
+      </span>
+    </header>
 
     <!-- ── 客户端设置 ── -->
-    <n-card size="small" title="客户端设置" :bordered="false">
-      <div class="local-grid">
-        <div class="local-item">
-          <div class="local-info">
-            <span class="local-label">主题</span>
-            <span class="local-desc">深色 / 浅色主题</span>
-          </div>
-          <n-switch v-model:value="darkMode" @update:value="saveDarkMode" size="small">
-            <template #checked>暗色</template>
-            <template #unchecked>亮色</template>
-          </n-switch>
+    <section class="panel">
+      <header class="panel-head">
+        <span class="panel-icon"><n-icon :component="LaptopOutline" /></span>
+        <div class="panel-heading">
+          <h2>客户端</h2>
+          <p>仅作用于当前浏览器</p>
         </div>
-        <div class="local-item">
-          <div class="local-info">
-            <span class="local-label">背景图片</span>
-            <span class="local-desc">关闭不影响其他客户端</span>
+      </header>
+
+      <div class="row-list">
+        <div class="setting-row">
+          <div class="row-text">
+            <span class="row-title">主题</span>
+            <span class="row-desc">深色 / 浅色外观，仅保存在本机</span>
           </div>
-          <n-switch v-model:value="hasCustomBg" size="small" />
+          <div class="row-control">
+            <n-radio-group :value="darkMode" size="small" @update:value="onThemeChange">
+              <n-radio-button :value="false">
+                <span class="seg-option"><n-icon :component="SunnyOutline" />亮色</span>
+              </n-radio-button>
+              <n-radio-button :value="true">
+                <span class="seg-option"><n-icon :component="MoonOutline" />暗色</span>
+              </n-radio-button>
+            </n-radio-group>
+          </div>
         </div>
-        <div class="local-item">
-          <div class="local-info">
-            <span class="local-label">时间偏移</span>
-            <span class="local-desc">服务器时间 − 本地时间（秒）；服务器比本地快填正数。用于修正掉线时间判断</span>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <span class="row-title">背景图片</span>
+            <span class="row-desc">关闭不影响其他客户端</span>
           </div>
-          <n-input-number v-model:value="timeOffsetSeconds" size="small" :step="1" style="width: 150px"
-            @update:value="saveTimeOffset">
-            <template #suffix>秒</template>
-          </n-input-number>
+          <div class="row-control">
+            <n-tooltip :disabled="bgExists" trigger="hover">
+              <template #trigger>
+                <span class="switch-wrap">
+                  <n-switch v-model:value="hasCustomBg" size="small" :disabled="!bgExists" />
+                </span>
+              </template>
+              请先在下方「外观」中上传背景图片
+            </n-tooltip>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <span class="row-title">时间偏移</span>
+            <span class="row-desc">服务器时间 − 本地时间（秒）；服务器比本地快填正数，用于修正掉线时间判断</span>
+          </div>
+          <div class="row-control">
+            <n-input-number v-model:value="timeOffsetSeconds" size="small" :step="1" class="time-offset-input"
+              @update:value="saveTimeOffset">
+              <template #suffix>秒</template>
+            </n-input-number>
+          </div>
         </div>
       </div>
-    </n-card>
+    </section>
 
     <!-- ── 外观设置 ── -->
-    <n-card size="small" title="外观设置" :bordered="false" style="margin-top:16px">
-      <div class="bg-section">
-        <div class="section-header">
-          <span class="bg-label">自定义背景</span>
+    <section class="panel">
+      <header class="panel-head">
+        <span class="panel-icon"><n-icon :component="ColorPaletteOutline" /></span>
+        <div class="panel-heading">
+          <h2>外观</h2>
+          <p>背景图片、滤镜与强调色</p>
         </div>
-        <div class="bg-body">
-          <div class="bg-left">
-            <div class="bg-preview-wrap" v-if="bgPreview || bgExists">
-              <img :src="bgPreview || bgCurrentUrl" class="bg-preview" />
-              <span class="bg-status" :class="{ 'is-new': bgPreview }">{{ bgPreview ? '待保存' : '已应用' }}</span>
-            </div>
-            <span v-if="!bgPreview && !bgExists" class="bg-hint">未设置</span>
-            <n-button size="small" secondary @click="triggerFileInput">
-              {{ bgExists ? '更换图片' : '选择图片' }}
-            </n-button>
-            <input ref="fileInputRef" type="file" accept="image/*" style="display:none" @change="onBgFileChange" />
+        <div v-if="appearanceDirty" class="panel-actions">
+          <n-button size="small" type="primary" :loading="bgSaving" @click="saveAppearance">保存外观</n-button>
+        </div>
+      </header>
+
+      <div class="panel-body appearance-body">
+        <div class="block">
+          <div class="block-head">
+            <span class="block-title">背景图片</span>
+            <span v-if="bgDirty" class="dirty-chip">未保存</span>
+            <span class="block-desc">图片保存在服务端，是否显示由上方开关控制</span>
           </div>
-          <div class="bg-right" v-if="bgPreview || bgExists">
-            <div class="slider-row">
-              <span class="slider-label">前景透明度</span>
-              <n-slider v-model:value="bgBodyOpacity" :min="0.5" :max="1" :step="0.05" class="slider-flex"
-                @update:value="onBgSettingChange" />
-              <span class="slider-val">{{ Math.round(bgBodyOpacity * 100) }}%</span>
+
+          <div class="bg-body">
+            <div class="bg-left">
+              <div class="bg-preview-wrap" @click="triggerFileInput">
+                <img v-if="bgPreview || bgExists" :src="bgPreview || bgCurrentUrl" class="bg-preview" />
+                <div v-else class="bg-empty">
+                  <n-icon :component="ImageOutline" :size="24" />
+                  <span>选择一张图片</span>
+                </div>
+                <span v-if="bgPreview" class="bg-status is-new">待保存</span>
+                <span v-else-if="bgExists" class="bg-status">{{ hasCustomBg ? '已应用' : '已上传' }}</span>
+                <span class="bg-hover-hint">{{ bgPreview || bgExists ? '点击更换图片' : '点击选择图片' }}</span>
+              </div>
+              <div class="bg-actions">
+                <n-button size="small" secondary @click="triggerFileInput">
+                  {{ bgPreview || bgExists ? '更换图片' : '选择图片' }}
+                </n-button>
+                <n-button v-if="bgExists" size="small" quaternary @click="resetBg">移除</n-button>
+              </div>
+              <input ref="fileInputRef" type="file" accept="image/*" style="display:none" @change="onBgFileChange" />
             </div>
-            <div class="slider-row">
-              <span class="slider-label">滤镜效果</span>
-              <n-select v-model:value="bgFilter" :options="filterOptions" size="small" style="width:85px;flex-shrink:0"
-                @update:value="onBgSettingChange" />
-              <template v-if="bgFilter !== 'none'">
-                <n-slider v-model:value="bgFilterStrength" :min="filterStrengthMin" :max="filterStrengthMax"
-                  :step="filterStrengthStep" class="slider-flex" @update:value="onBgSettingChange" />
-                <span class="slider-val">{{ Math.round(bgFilterStrength) }}{{ filterStrengthUnit }}</span>
-              </template>
+
+            <div v-if="bgPreview || bgExists" class="bg-right">
+              <div class="slider-row">
+                <span class="slider-label">前景透明度</span>
+                <n-slider v-model:value="bgBodyOpacity" :min="0.5" :max="1" :step="0.05" class="slider-flex"
+                  @update:value="onBgSettingChange" />
+                <span class="slider-val">{{ Math.round(bgBodyOpacity * 100) }}%</span>
+              </div>
+              <div class="slider-row">
+                <span class="slider-label">滤镜效果</span>
+                <n-select v-model:value="bgFilter" :options="filterOptions" size="small" class="filter-select"
+                  @update:value="onBgSettingChange" />
+                <template v-if="bgFilter !== 'none'">
+                  <n-slider v-model:value="bgFilterStrength" :min="filterStrengthMin" :max="filterStrengthMax"
+                    :step="filterStrengthStep" class="slider-flex" @update:value="onBgSettingChange" />
+                  <span class="slider-val">{{ Math.round(bgFilterStrength) }}{{ filterStrengthUnit }}</span>
+                </template>
+              </div>
+              <p class="block-note">滤镜与透明度会实时预览，点击右上角「保存外观」后写入服务端。</p>
             </div>
-            <div class="bg-actions">
-              <n-button v-if="bgExists" size="small" @click="resetBg" secondary>恢复默认</n-button>
-              <n-button v-show="bgHasChanges()" size="small" @click="saveBg" type="primary"
-                :loading="bgSaving">保存</n-button>
+
+            <div v-else class="bg-right bg-right-empty">
+              <span>支持 JPG / PNG / WebP，建议使用 16:9 的横图。</span>
             </div>
+          </div>
+        </div>
+
+        <div class="block-divider" />
+
+        <div class="block">
+          <div class="block-head">
+            <span class="block-title">强调色</span>
+            <span v-if="accentDirty" class="dirty-chip">未保存</span>
+            <span class="block-desc">用于按钮、开关与选中态</span>
+            <n-button v-if="accentColor" text size="tiny" class="block-reset" @click="resetAccent">恢复默认</n-button>
+          </div>
+
+          <div class="accent-row">
+            <button v-for="c in accentPresets" :key="c" class="accent-swatch" :class="{ active: accentColor === c }"
+              :style="{ background: c, '--swatch': c, color: swatchCheckColor(c) }" :title="c" @click="onAccentPick(c)">
+              <n-icon v-if="accentColor === c" :component="CheckmarkOutline" />
+            </button>
+            <label class="accent-custom" :class="{ active: isCustomAccent }" title="自定义颜色">
+              <input type="color" :value="accentColor || '#18a058'" aria-label="自定义强调色"
+                @input="onAccentChange($event.target.value)" />
+            </label>
+            <span v-if="accentColor" class="accent-hex">{{ accentColor }}</span>
           </div>
         </div>
       </div>
-
-      <n-divider />
-      <div class="accent-section">
-        <div class="section-header">
-          <span class="bg-label">强调色</span>
-        </div>
-        <n-space align="center" size="small" style="margin-top:8px" wrap>
-          <button v-for="c in accentPresets" :key="c" class="accent-swatch" :class="{ active: accentColor === c }"
-            :style="{ background: c }" @click="onAccentPick(c)" />
-          <div class="accent-picker"> <n-color-picker :value="accentColor || undefined" @update:value="onAccentChange"
-              size="small" /></div>
-
-          <n-button v-if="accentColor !== accentSaved" size="small" type="primary" @click="saveAccent">保存</n-button>
-          <n-button v-if="accentColor" size="small" secondary @click="resetAccent">重置</n-button>
-        </n-space>
-      </div>
-    </n-card>
+    </section>
 
     <!-- ── 系统设置 ── -->
-    <n-card size="small" title="系统设置" :bordered="false" style="margin-top:16px">
-      <UpdateNotification />
-      <template #header-extra>
-        <n-space align="center" wrap>
-          <n-text depth="3" style="font-size:12px;">v{{ currentVersion }}</n-text>
-          <n-button size="small" @click="handleCheckUpdate" :loading="checkingUpdate" secondary>
-            {{ checkingUpdate ? '检查中...' : '检查更新' }}
+    <section class="panel">
+      <header class="panel-head">
+        <span class="panel-icon"><n-icon :component="SettingsOutline" /></span>
+        <div class="panel-heading">
+          <h2>系统设置</h2>
+          <p>config.toml · 保存后需重启服务生效</p>
+        </div>
+        <div class="panel-actions">
+          <span v-if="versionLabel || currentVersion" class="version-chip">v{{ versionLabel || currentVersion }}</span>
+          <n-button size="small" secondary :loading="checkingUpdate" @click="handleCheckUpdate">
+            <template #icon><n-icon :component="CloudDownloadOutline" /></template>
+            {{ checkingUpdate ? '检查中…' : '检查更新' }}
           </n-button>
-          <n-button size="small" @click="reloadConfig" :loading="loading" secondary>重新加载</n-button>
-          <span v-if="changedCount" class="pending-count">未保存 {{ changedCount }} 项</span>
-          <n-tooltip v-if="!isLocalhost" trigger="hover">
-            <template #trigger><n-button size="small" type="primary" disabled>保存全部</n-button></template>
-            非本机不可修改配置
-          </n-tooltip>
-          <n-button v-else size="small" @click="saveAllConfig" type="primary" :loading="saving">保存全部</n-button>
-        </n-space>
-      </template>
+          <n-button size="small" secondary :loading="loading" @click="onReloadClick">
+            <template #icon><n-icon :component="RefreshOutline" /></template>
+            重新加载
+          </n-button>
+        </div>
+      </header>
 
-      <n-collapse v-model:expanded-names="expandedNames">
-        <n-collapse-item v-for="group in configGroups" :key="group.name" :name="group.name">
-          <template #header>
-            <div class="category-head">
-              <span class="category-dot" :style="{ background: categoryColor(group.name) }" />
-              <span class="section-title">{{ group.name }}</span>
-              <span class="section-count">{{ group.subgroups.length }} 组 · {{ group.count }} 项</span>
-            </div>
-          </template>
+      <UpdateNotification class="config-update" />
 
-          <n-collapse
-            class="sub-collapse"
-            :expanded-names="expandedSubNames[group.name] || []"
-            @update:expanded-names="(names) => (expandedSubNames[group.name] = names)"
-          >
-            <n-collapse-item
-              v-for="sub in group.subgroups"
-              :key="sub.name"
-              :name="sub.name"
-              class="sub-section"
-              :style="{ '--sub-title-color': categoryColor(group.name) }"
-            >
+      <div class="config-toolbar">
+        <n-input v-model:value="searchQuery" size="small" clearable placeholder="搜索名称、key 或说明"
+          class="config-search">
+          <template #prefix><n-icon :component="SearchOutline" /></template>
+        </n-input>
+        <div class="toolbar-meta">
+          <span v-if="loading && !totalCount">加载中…</span>
+          <span v-else-if="isSearching">匹配 {{ filteredCount }} 项</span>
+          <span v-else>共 {{ totalCount }} 项配置</span>
+          <span v-if="changedCount" class="dirty-chip">{{ changedCount }} 项待保存</span>
+        </div>
+      </div>
+
+      <div class="config-body">
+        <div v-for="group in filteredGroups" :key="group.name" class="category">
+          <div class="category-head">
+            <span class="category-icon" :style="{ '--cat': categoryColor(group.name) }">
+              <n-icon :component="categoryIcon(group.name)" />
+            </span>
+            <span class="category-title">{{ group.name }}</span>
+            <span class="category-count">{{ group.subgroups.length }} 组 · {{ group.count }} 项</span>
+          </div>
+
+          <n-collapse class="sub-collapse" arrow-placement="right"
+            :expanded-names="expandedSubNamesFor(group)"
+            @update:expanded-names="(names) => onSubExpand(group, names)">
+            <n-collapse-item v-for="sub in group.subgroups" :key="sub.name" :name="sub.name" class="sub-section">
               <template #header>
                 <div class="sub-header">
                   <div class="sub-heading">
+                    <span class="sub-dot" :style="{ background: categoryColor(group.name) }" />
                     <span class="sub-title">{{ sub.name }}</span>
                     <span class="sub-count">{{ sub.fields.length }}</span>
                   </div>
@@ -148,16 +228,19 @@
 
               <div class="sub-fields">
                 <div v-for="field in sub.fields" :key="field.key" class="field-block"
-                  :class="{ 'is-modified': isFieldModified(field.key) }">
-                  <div class="field-head">
+                  :class="{
+                    'is-modified': isFieldModified(field.key),
+                    'is-stacked': field.type === 'list' || field.type === 'object',
+                  }">
+                  <div class="field-meta">
                     <div class="field-title">
-                      <span class="field-label">{{ metaOf(field.key).label }}</span>
+                      <span class="field-label">{{ field.meta.label }}</span>
                       <span v-if="isFieldModified(field.key)" class="modified-badge">未保存</span>
-                      <code class="field-key">{{ field.key }}</code>
                     </div>
-                    <div class="field-help">
-                      <div class="field-desc" v-if="metaOf(field.key).desc">{{ metaOf(field.key).desc }}</div>
-                      <div class="field-hint" v-if="metaOf(field.key).hint">{{ metaOf(field.key).hint }}</div>
+                    <div v-if="field.meta.desc" class="field-desc">{{ field.meta.desc }}</div>
+                    <div class="field-foot">
+                      <code class="field-key">{{ field.key }}</code>
+                      <span v-if="field.meta.hint" class="field-hint">{{ field.meta.hint }}</span>
                     </div>
                   </div>
 
@@ -171,11 +254,11 @@
 
                     <!-- 整数 -->
                     <n-input-number v-else-if="field.type === 'int'" v-model:value="editData[field.key]" size="small"
-                      style="width:100%" :disabled="!isLocalhost" />
+                      :disabled="!isLocalhost" />
 
                     <!-- 浮点数 -->
                     <n-input-number v-else-if="field.type === 'float'" v-model:value="editData[field.key]" size="small"
-                      :step="0.1" style="width:100%" :disabled="!isLocalhost" />
+                      :step="0.1" :disabled="!isLocalhost" />
 
                     <!-- 列表 -->
                     <div v-else-if="field.type === 'list'" class="list-editor">
@@ -188,22 +271,18 @@
                           :disabled="!isLocalhost" />
                         <n-button v-if="isLocalhost" size="tiny" circle secondary
                           @click="removeListItem(field.key, idx)" :disabled="editData[field.key].length <= 1">
-                          <template #icon><n-icon>
-                              <RemoveOutline />
-                            </n-icon></template>
+                          <template #icon><n-icon><RemoveOutline /></n-icon></template>
                         </n-button>
                       </div>
                       <n-button v-if="isLocalhost" size="tiny" dashed @click="addListItem(field.key, field.itemType)">
-                        <template #icon><n-icon>
-                            <AddOutline />
-                          </n-icon></template>
+                        <template #icon><n-icon><AddOutline /></n-icon></template>
                         添加
                       </n-button>
                     </div>
 
                     <!-- 实时数据源 -->
                     <n-select v-else-if="field.key === 'realtime.source'" v-model:value="editData[field.key]"
-                      :options="realtimeSourceOptions" size="small" style="width:100%" :disabled="!isLocalhost" />
+                      :options="realtimeSourceOptions" size="small" :disabled="!isLocalhost" />
 
                     <!-- 字符串 -->
                     <n-input v-else-if="field.type === 'str'" v-model:value="editData[field.key]" size="small"
@@ -217,45 +296,92 @@
               </div>
             </n-collapse-item>
           </n-collapse>
-        </n-collapse-item>
-      </n-collapse>
+        </div>
 
-      <div class="restart-row">
-        <n-alert type="info" size="small" class="restart-alert">修改需重启服务后生效</n-alert>
-        <n-button size="small" type="warning" secondary :loading="restartPending" @click="confirmRestart">
-          {{ restartPending ? '重启中…' : '重启服务' }}
-        </n-button>
+        <div v-if="!filteredGroups.length" class="empty-state">
+          <template v-if="loading">
+            <n-spin size="small" />
+            <p>正在加载配置…</p>
+          </template>
+          <template v-else-if="isSearching">
+            <n-icon :component="SearchOutline" :size="26" />
+            <p>没有找到匹配「{{ searchQuery }}」的配置</p>
+            <n-button text type="primary" size="small" @click="searchQuery = ''">清除搜索</n-button>
+          </template>
+          <template v-else>
+            <p>暂无配置数据</p>
+            <n-button text type="primary" size="small" @click="reloadConfig">重新加载</n-button>
+          </template>
+        </div>
+
+        <div class="restart-strip">
+          <div class="restart-info">
+            <span class="restart-icon"><n-icon :component="PowerOutline" /></span>
+            <div class="restart-text">
+              <span class="restart-title">修改需重启服务后生效</span>
+              <span class="restart-desc">重启期间页面会短暂断开，恢复后自动重新加载配置</span>
+            </div>
+          </div>
+          <n-button size="small" type="warning" secondary :loading="restartPending" @click="confirmRestart">
+            {{ restartPending ? '重启中…' : '重启服务' }}
+          </n-button>
+        </div>
+        <div v-if="restartHint" class="restart-hint">{{ restartHint }}</div>
       </div>
-      <div v-if="restartHint" class="restart-hint">{{ restartHint }}</div>
-    </n-card>
+    </section>
+
+    <!-- 未保存变更悬浮条 -->
+    <Transition name="save-bar-fade">
+      <div v-if="changedCount" class="save-bar">
+        <div class="save-info">
+          <span class="save-dot" />
+          <span><strong>{{ changedCount }}</strong> 项未保存</span>
+          <button class="save-link" type="button" @click="previewChanges">查看变更</button>
+        </div>
+        <div class="save-actions">
+          <n-button size="small" quaternary :disabled="saving" @click="discardChanges">放弃更改</n-button>
+          <n-button size="small" type="primary" :loading="saving" @click="saveAllConfig">保存全部</n-button>
+        </div>
+      </div>
+    </Transition>
 
     <!-- 确认变更模态框 -->
-    <n-modal v-model:show="showChangesModal" preset="card" title="确认保存" style="max-width:520px">
-      <n-descriptions label-placement="left" :column="1" size="small" class="diff-desc">
-        <n-descriptions-item v-for="change in changesData" :key="change.key"
-          :label="metaOf(change.key).label || change.key">
-          <span class="old-val">{{ formatValue(change.old) }}</span>
-          <n-icon size="14" name="arrow-right" />
-          <span class="new-val">{{ formatValue(change.new) }}</span>
-        </n-descriptions-item>
-      </n-descriptions>
+    <n-modal v-model:show="showChangesModal" preset="card" title="确认保存配置" class="changes-modal"
+      style="max-width:560px">
+      <p class="modal-sub">以下修改将写入 config.toml，重启服务后生效。</p>
+      <div class="diff-list">
+        <div v-for="change in changesData" :key="change.key" class="diff-row">
+          <div class="diff-label">
+            <span>{{ metaOf(change.key).label || change.key }}</span>
+            <code>{{ change.key }}</code>
+          </div>
+          <div class="diff-values">
+            <span class="old-val">{{ formatValue(change.old) }}</span>
+            <n-icon :component="ArrowForwardOutline" :size="14" />
+            <span class="new-val">{{ formatValue(change.new) }}</span>
+          </div>
+        </div>
+      </div>
       <template #footer>
-        <n-space justify="end">
+        <div class="modal-footer">
           <n-button size="small" @click="cancelSave">取消</n-button>
-          <n-button size="small" @click="confirmSave" type="primary">确认</n-button>
-        </n-space>
+          <n-button size="small" type="primary" :loading="saving" @click="confirmSave">确认保存</n-button>
+        </div>
       </template>
     </n-modal>
   </div>
 </template>
 
 <script setup>
-import { AddOutline, RemoveOutline } from '@vicons/ionicons5'
+import { CloudServerOutlined, LinkOutlined, ToolOutlined } from '@vicons/antd'
 import {
-  NAlert, NButton, NCard, NCollapse, NCollapseItem, NColorPicker,
-  NDescriptions, NDescriptionsItem, NDivider,
-  NIcon,
-  NInput, NInputNumber, NModal, NSelect, NSlider, NSpace, NSwitch, NText, NTooltip,
+  AddOutline, ArrowForwardOutline, CheckmarkOutline, CloudDownloadOutline,
+  ColorPaletteOutline, ImageOutline, LaptopOutline, MoonOutline, PowerOutline,
+  RefreshOutline, RemoveOutline, SearchOutline, SettingsOutline, SunnyOutline,
+} from '@vicons/ionicons5'
+import {
+  NButton, NCollapse, NCollapseItem, NIcon,
+  NInput, NInputNumber, NModal, NRadioButton, NRadioGroup, NSelect, NSlider, NSpin, NSwitch, NTooltip,
   useDialog, useMessage
 } from 'naive-ui'
 import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
@@ -268,6 +394,16 @@ import { useUpdate } from '../composables/useUpdate'
 const { currentVersion, checkForUpdates } = useUpdate()
 
 const checkingUpdate = ref(false)
+const versionLabel = ref('')
+
+async function loadVersion() {
+  try {
+    const res = await fetch('/api/util/version')
+    if (!res.ok) return
+    const data = await res.json()
+    versionLabel.value = data.version || ''
+  } catch { /* 离线时忽略 */ }
+}
 
 async function handleCheckUpdate() {
   checkingUpdate.value = true
@@ -286,22 +422,19 @@ const accentPresets = [
   '#ec4899', '#14b8a6', '#6366f1', '#d946ef', '#0ea5e9',
 ]
 
-const isCustomAccent = computed(() => accentColor.value && !accentPresets.includes(accentColor.value))
+const isCustomAccent = computed(() => !!accentColor.value && !accentPresets.includes(accentColor.value))
 
 function onAccentPick(v) { setAccent(v) }
 function onAccentChange(v) { setAccent(v) }
 function resetAccent() { resetAccentColor() }
 
-async function saveAccent() {
-  try {
-    await fetch('/api/util/background/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ accent_color: accentColor.value }),
-    })
-    accentSaved.value = accentColor.value
-    message.success('强调色已保存')
-  } catch { message.error('保存失败') }
+// 根据背景色亮度选择对勾颜色，保证浅色色块上也清晰可见
+function swatchCheckColor(hex) {
+  const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || '')
+  if (!m) return '#fff'
+  const [r, g, b] = [m[1], m[2], m[3]].map((v) => parseInt(v, 16) / 255)
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  return luminance > 0.62 ? '#111' : '#fff'
 }
 
 const message = useMessage()
@@ -363,15 +496,16 @@ async function doRestart() {
 
 onUnmounted(() => clearInterval(restartPollTimer))
 
-const loading = ref(false)
+const loading = ref(true)
 const saving = ref(false)
 const showChangesModal = ref(false)
 const changesData = ref([])
 const editData = reactive({})
 const originalData = ref({})
-const expandedNames = ref([])
 // 二级分类折叠状态：{ 一级分类名: [二级分类名, ...] }
 const expandedSubNames = reactive({})
+// 配置搜索
+const searchQuery = ref('')
 
 // ── 本机检测 ──
 const isLocalhost = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
@@ -379,6 +513,10 @@ const isLocalhost = ['localhost', '127.0.0.1', '::1'].includes(window.location.h
 // ── 主题 ──
 const darkMode = inject('darkMode', ref(localStorage.getItem('dark_mode') === 'true'))
 function saveDarkMode(v) { localStorage.setItem('dark_mode', v) }
+function onThemeChange(v) {
+  darkMode.value = v
+  saveDarkMode(v)
+}
 
 // ── 客户端时间偏移（服务器时间 - 本地时间，秒） ──
 const { timeOffsetSeconds, setTimeOffset } = useTimeOffset()
@@ -413,13 +551,14 @@ const filterStrengthMax = computed(() => FILTER_META[bgFilter.value]?.max ?? 100
 const filterStrengthStep = computed(() => FILTER_META[bgFilter.value]?.step ?? 5)
 const filterStrengthUnit = computed(() => FILTER_META[bgFilter.value]?.unit ?? '%')
 
-function bgHasChanges() {
-  return bgPreview.value
-    || bgBodyOpacity.value !== bgSettingsSaved.value.body_opacity
-    || bgFilter.value !== bgSettingsSaved.value.filter
-    || bgFilterStrength.value !== bgSettingsSaved.value.strength
-    || accentColor.value !== accentSaved.value
-}
+const bgDirty = computed(() =>
+  !!bgPreview.value
+  || bgBodyOpacity.value !== bgSettingsSaved.value.body_opacity
+  || bgFilter.value !== bgSettingsSaved.value.filter
+  || bgFilterStrength.value !== bgSettingsSaved.value.strength,
+)
+const accentDirty = computed(() => accentColor.value !== accentSaved.value)
+const appearanceDirty = computed(() => bgDirty.value || accentDirty.value)
 
 function triggerFileInput() { fileInputRef.value?.click() }
 
@@ -451,33 +590,49 @@ function onBgFileChange(e) {
   reader.readAsDataURL(file)
 }
 
-async function saveBg() {
+async function saveAppearance() {
+  if (bgSaving.value) return
   bgSaving.value = true
   try {
+    const uploadedNew = !!bgFile.value
     // 有新图片则上传
-    if (bgFile.value) {
+    if (uploadedNew) {
       const form = new FormData()
       form.append('file', bgFile.value)
       const res = await fetch('/api/util/background', { method: 'POST', body: form })
       if (!res.ok) { message.error('上传失败'); return }
       bgFile.value = null
+      bgExists.value = true
     }
-    // 保存设置
-    await fetch('/api/util/background/settings', {
+    // 保存背景参数与强调色
+    const settingsRes = await fetch('/api/util/background/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ body_opacity: bgBodyOpacity.value, filter: bgFilter.value, strength: bgFilterStrength.value, accent_color: accentColor.value }),
+      body: JSON.stringify({
+        body_opacity: bgBodyOpacity.value,
+        filter: bgFilter.value,
+        strength: bgFilterStrength.value,
+        accent_color: accentColor.value,
+      }),
     })
-    localStorage.setItem('has_custom_bg', '1')
-    hasCustomBg.value = true
-    bgExists.value = true
+    if (!settingsRes.ok) throw new Error('服务端返回 ' + settingsRes.status)
     bgPreview.value = ''
-    bgFile.value = null
     refreshBgPreview()
-    bgSettingsSaved.value = { body_opacity: bgBodyOpacity.value, filter: bgFilter.value, strength: bgFilterStrength.value }
+    bgSettingsSaved.value = {
+      body_opacity: bgBodyOpacity.value,
+      filter: bgFilter.value,
+      strength: bgFilterStrength.value,
+    }
     accentSaved.value = accentColor.value
-    applyBodyBg({ body_opacity: bgBodyOpacity.value, filter: bgFilter.value, strength: bgFilterStrength.value }, { bustCache: true })
-    message.success('背景已保存')
+    // 新上传的图片默认启用；仅改参数时沿用当前开关状态
+    if (uploadedNew) hasCustomBg.value = true
+    if (hasCustomBg.value) {
+      applyBodyBg(
+        { body_opacity: bgBodyOpacity.value, filter: bgFilter.value, strength: bgFilterStrength.value },
+        { bustCache: true },
+      )
+    }
+    message.success('外观已保存')
   } catch (e) {
     message.error('保存失败: ' + e.message)
   } finally {
@@ -495,12 +650,18 @@ watch(hasCustomBg, (v) => {
 async function resetBg() {
   try {
     await fetch('/api/util/background', { method: 'DELETE' })
-    // 同时重置服务器端背景设置（保留强调色）
-    await fetch('/api/util/background/settings', {
+    // DELETE 会连同 bg-settings.json 一起删除，这里把已保存的强调色写回
+    const res = await fetch('/api/util/background/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ body_opacity: 1, filter: 'none', strength: 0 }),
+      body: JSON.stringify({
+        body_opacity: 1,
+        filter: 'none',
+        strength: 0,
+        accent_color: accentSaved.value,
+      }),
     })
+    if (!res.ok) throw new Error('服务端返回 ' + res.status)
     resetBodyBg()
     hasCustomBg.value = false
     bgExists.value = false
@@ -645,6 +806,16 @@ const CATEGORY_COLORS = {
 
 function categoryColor(name) {
   return CATEGORY_COLORS[name] || '#18a058'
+}
+
+const CATEGORY_ICONS = {
+  'RCS 4.x 连接': LinkOutlined,
+  '服务与运行': CloudServerOutlined,
+  '工具与扩展': ToolOutlined,
+  '其他': ToolOutlined,
+}
+function categoryIcon(name) {
+  return CATEGORY_ICONS[name] || ToolOutlined
 }
 
 // 二级分类：显式字段优先，其余按 section 归组
@@ -835,7 +1006,7 @@ const configGroups = computed(() => {
 
     const val = editData[key]
     const type = inferType(val)
-    const field = { key, type }
+    const field = { key, type, meta: metaOf(key) }
     if (type === 'list') field.itemType = inferItemType(val)
     map[category][subName].push(field)
   }
@@ -872,6 +1043,56 @@ watch(configGroups, (groups) => {
   }
 }, { immediate: true })
 
+// ── 配置搜索 ──
+const isSearching = computed(() => searchQuery.value.trim().length > 0)
+const filteredGroups = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return configGroups.value
+
+  const hit = (value) => String(value ?? '').toLowerCase().includes(q)
+  return configGroups.value
+    .map((group) => {
+      const subgroups = group.subgroups
+        .map((sub) => {
+          const subHit = hit(sub.name) || hit(sub.desc)
+          const fields = subHit
+            ? sub.fields
+            : sub.fields.filter((field) =>
+              hit(field.key) || hit(field.meta.label) || hit(field.meta.desc) || hit(field.meta.hint))
+          return { ...sub, fields }
+        })
+        .filter((sub) => sub.fields.length)
+      return {
+        ...group,
+        subgroups,
+        count: subgroups.reduce((total, sub) => total + sub.fields.length, 0),
+      }
+    })
+    .filter((group) => group.subgroups.length)
+})
+const filteredCount = computed(() => filteredGroups.value.reduce((total, group) => total + group.count, 0))
+const totalCount = computed(() => configGroups.value.reduce((total, group) => total + group.count, 0))
+
+// 搜索时自动展开命中的二级分类，同时允许手动收起；搜索结果变化时重置
+const searchCollapsed = reactive({})
+function expandedSubNamesFor(group) {
+  if (!isSearching.value) return expandedSubNames[group.name] || []
+  const collapsed = searchCollapsed[group.name] || []
+  return group.subgroups.map((sub) => sub.name).filter((name) => !collapsed.includes(name))
+}
+function onSubExpand(group, names) {
+  if (!isSearching.value) {
+    expandedSubNames[group.name] = names
+    return
+  }
+  searchCollapsed[group.name] = group.subgroups
+    .map((sub) => sub.name)
+    .filter((name) => !names.includes(name))
+}
+watch(searchQuery, () => {
+  for (const key of Object.keys(searchCollapsed)) delete searchCollapsed[key]
+})
+
 // ── 列表操作 ──
 function addListItem(key, itemType) {
   if (!Array.isArray(editData[key])) editData[key] = []
@@ -896,8 +1117,6 @@ async function loadConfig() {
       for (const k of Object.keys(editData)) delete editData[k]
       Object.assign(editData, flat)
       originalData.value = JSON.parse(JSON.stringify(flat))
-      // 一级分类默认全部展开；二级分类默认折叠，按需点开
-      expandedNames.value = [...CATEGORY_ORDER]
     } else {
       message.error('加载配置失败')
     }
@@ -910,12 +1129,34 @@ async function loadConfig() {
 
 function reloadConfig() { loadConfig().then(() => message.success('已重新加载')) }
 
+function onReloadClick() {
+  if (!changedCount.value) { reloadConfig(); return }
+  dialog.warning({
+    title: '放弃未保存的修改？',
+    content: `重新加载会丢弃当前 ${changedCount.value} 项未保存的改动。`,
+    positiveText: '放弃并重新加载',
+    negativeText: '取消',
+    onPositiveClick: () => reloadConfig(),
+  })
+}
+
 // ── 保存 ──
+function previewChanges() {
+  const changes = getChanges()
+  if (!changes.length) return
+  changesData.value = changes
+  showChangesModal.value = true
+}
+
 function saveAllConfig() {
   const changes = getChanges()
   if (!changes.length) { message.warning('没有修改'); return }
   changesData.value = changes
   showChangesModal.value = true
+}
+
+function discardChanges() {
+  loadConfig().then(() => message.success('已放弃未保存的修改'))
 }
 
 async function confirmSave() {
@@ -973,19 +1214,25 @@ function formatValue(v) {
 
 onMounted(async () => {
   loadConfig()
+  loadVersion()
 
-  // Always check server background (independent of local toggle)
+  // Always check server background settings (independent of local toggle)
   try {
     const res = await fetch('/api/util/background/settings')
     if (res.ok) {
       const s = await res.json()
-      bgExists.value = true
       bgBodyOpacity.value = s.body_opacity ?? 1
       bgFilter.value = s.filter ?? 'none'
       bgFilterStrength.value = s.strength ?? s.blur ?? 0
       bgSettingsSaved.value = { body_opacity: bgBodyOpacity.value, filter: bgFilter.value, strength: bgFilterStrength.value }
     }
   } catch { /* no server bg */ }
+
+  // settings 接口总会返回默认值，因此用图片加载结果判断是否存在可用背景
+  const probe = new Image()
+  probe.onload = () => { bgExists.value = true }
+  probe.onerror = () => { bgExists.value = false }
+  probe.src = '/api/util/background?' + bgCacheKey.value
 
   // Only apply background to body if locally enabled
   if (hasCustomBg.value) {
@@ -998,111 +1245,636 @@ onMounted(async () => {
 
 <style scoped>
 .setting-page {
-  max-width: 860px;
-  margin: 24px auto;
+  --accent: #18a058;
+  --control-w: 320px;
+  /* Naive 的主题变量只注入到组件内部，自定义面板需要自带一套 */
+  --n-color: #fff;
+  --n-color-embedded: #f5f6f8;
+  --n-border-color: #ebebf0;
+  --n-text-color-1: rgb(31, 34, 37);
+  --n-text-color-2: rgb(51, 54, 57);
+  --n-text-color-3: rgb(118, 124, 130);
+  max-width: 900px;
+  margin: 22px auto 48px;
   padding: 0 16px;
 }
 
-/* ── 重启服务行 ── */
-.restart-row {
+[data-theme='dark'] .setting-page {
+  --n-color: #18181c;
+  --n-color-embedded: rgba(255, 255, 255, 0.07);
+  --n-border-color: rgba(255, 255, 255, 0.12);
+  --n-text-color-1: rgba(255, 255, 255, 0.9);
+  --n-text-color-2: rgba(255, 255, 255, 0.82);
+  --n-text-color-3: rgba(255, 255, 255, 0.52);
+}
+
+/* ── 页头 ── */
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 4px 18px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.page-subtitle {
+  margin: 5px 0 0;
+  font-size: 13px;
+  color: var(--n-text-color-3);
+}
+
+.env-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.env-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.env-pill.is-local {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.env-pill.is-remote {
+  color: #f0a020;
+  background: rgba(240, 160, 32, 0.09);
+  border-color: rgba(240, 160, 32, 0.22);
+}
+
+/* ── 面板 ── */
+.panel {
+  background: var(--n-color);
+  border: 1px solid var(--n-border-color);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 16px 36px -28px rgba(16, 24, 40, 0.45);
+  overflow: hidden;
+  animation: panel-in 0.35s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.panel + .panel {
   margin-top: 16px;
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.panel-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--n-border-color);
+  background: color-mix(in srgb, var(--n-color) 94%, var(--accent) 2%);
 }
-.restart-alert {
+
+.panel-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  font-size: 17px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.panel-heading {
+  min-width: 0;
   flex: 1;
 }
-.restart-hint {
-  margin-top: 8px;
+
+.panel-heading h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.panel-heading p {
+  margin: 2px 0 0;
   font-size: 12px;
   color: var(--n-text-color-3);
 }
 
-.pending-count {
-  font-size: 12px;
-  color: #f0a020;
+.panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.version-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--n-text-color-3);
+  background: var(--n-color-embedded);
   white-space: nowrap;
+}
+
+/* ── 客户端行 ── */
+.row-list {
+  padding: 6px 10px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 10px;
+  border-radius: 9px;
+  transition: background-color 0.15s ease;
+}
+
+.setting-row:hover {
+  background: var(--n-color-embedded);
+}
+
+.setting-row + .setting-row {
+  border-top: 1px solid var(--n-border-color);
+}
+
+.row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.row-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.row-desc {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--n-text-color-3);
+}
+
+.row-control {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.seg-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.seg-option .n-icon {
+  font-size: 14px;
+}
+
+.time-offset-input {
+  width: 150px;
+}
+
+.switch-wrap {
+  display: inline-flex;
+}
+
+/* ── 外观 ── */
+.panel-body {
+  padding: 16px 20px 18px;
+}
+
+.appearance-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.block-title {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.block-desc {
+  font-size: 12px;
+  color: var(--n-text-color-3);
+}
+
+.block-reset {
+  margin-left: auto;
+}
+
+.dirty-chip {
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 18px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  white-space: nowrap;
+}
+
+.block-divider {
+  height: 1px;
+  background: var(--n-border-color);
+}
+
+.bg-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+}
+
+.bg-left {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+  width: 250px;
+}
+
+.bg-preview-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--n-border-color);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--n-color-embedded);
+  cursor: pointer;
+}
+
+.bg-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.35s ease;
+}
+
+.bg-preview-wrap:hover .bg-preview {
+  transform: scale(1.03);
+}
+
+.bg-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--n-text-color-3);
+}
+
+.bg-status {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(6px);
+}
+
+.bg-status.is-new {
+  background: var(--accent);
+}
+
+.bg-hover-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 20px 10px 7px;
+  font-size: 11px;
+  color: #fff;
+  text-align: center;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.55));
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  pointer-events: none;
+}
+
+.bg-preview-wrap:hover .bg-hover-hint {
+  opacity: 1;
+}
+
+.bg-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bg-right {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.bg-right-empty {
+  justify-content: center;
+  min-height: 120px;
+  font-size: 12px;
+  color: var(--n-text-color-3);
+}
+
+.slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.slider-label {
+  width: 64px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--n-text-color-3);
+}
+
+.slider-flex {
+  flex: 1;
+  min-width: 0;
+}
+
+.slider-val {
+  width: 42px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--n-text-color-2);
+}
+
+.filter-select {
+  width: 104px;
+  flex-shrink: 0;
+}
+
+.block-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--n-text-color-3);
+}
+
+.accent-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.accent-swatch {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.accent-swatch:hover {
+  transform: translateY(-1px) scale(1.05);
+}
+
+.accent-swatch.active {
+  box-shadow: 0 0 0 2px var(--n-color), 0 0 0 3.5px var(--swatch);
+}
+
+.accent-swatch .n-icon {
+  font-size: 15px;
+}
+
+.accent-custom {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  margin-left: 6px;
+  border-radius: 50%;
+  cursor: pointer;
+  flex-shrink: 0;
+  background: conic-gradient(from 210deg, #e04040, #f0a020, #18a058, #2080f0, #8b5cf6, #ec4899, #e04040);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.accent-custom::after {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: var(--n-color);
+  pointer-events: none;
+}
+
+.accent-custom:hover {
+  transform: translateY(-1px) scale(1.05);
+}
+
+.accent-custom.active {
+  box-shadow: 0 0 0 2px var(--n-color), 0 0 0 3.5px var(--accent);
+}
+
+.accent-custom input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.accent-hex {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--n-text-color-3);
+}
+
+/* ── 系统设置 ── */
+.config-update {
+  padding: 12px 20px 0 !important;
+  margin: 0 !important;
+  max-width: none !important;
+}
+
+.config-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px 4px;
+}
+
+.config-search {
+  max-width: 340px;
+}
+
+.toolbar-meta {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--n-text-color-3);
+  white-space: nowrap;
+}
+
+.config-body {
+  padding: 10px 20px 18px;
+}
+
+.category + .category {
+  margin-top: 20px;
 }
 
 .category-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  gap: 9px;
+  padding: 0 2px 10px;
 }
 
-.category-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #18a058;
+.category-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   flex-shrink: 0;
+  font-size: 16px;
+  color: var(--cat);
+  background: color-mix(in srgb, var(--cat) 11%, transparent);
 }
 
-/* 二级分类折叠：标题使用一级分类色，与一级标题区分 */
-.sub-collapse {
-  margin-top: 2px;
+.category-title {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.category-count {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--n-text-color-3);
+  background: var(--n-color-embedded);
+  white-space: nowrap;
 }
 
 .sub-collapse :deep(.n-collapse-item) {
-  margin-bottom: 10px;
+  border: 1px solid var(--n-border-color);
+  border-radius: 10px;
+  background: var(--n-color);
+  overflow: hidden;
+  transition: border-color 0.16s ease;
+}
+
+.sub-collapse :deep(.n-collapse-item + .n-collapse-item) {
+  margin-top: 7px;
+}
+
+.sub-collapse :deep(.n-collapse-item:hover) {
+  border-color: color-mix(in srgb, var(--n-border-color) 55%, var(--accent) 25%);
 }
 
 .sub-collapse :deep(.n-collapse-item__header) {
-  padding: 6px 0;
+  padding: 0 14px;
+  min-height: 42px;
 }
 
 .sub-collapse :deep(.n-collapse-item__header-main) {
   width: 100%;
+  min-width: 0;
 }
 
-.sub-collapse :deep(.n-collapse-item__content-inner) {
-  padding-top: 6px;
-}
-
-.section-title {
-  font-weight: 600;
-  font-size: 14px;
-  letter-spacing: 0.3px;
-}
-
-.section-count {
-  font-size: 12px;
-  color: var(--n-text-color-3);
-}
-
-/* ── 二级分类 ── */
-.sub-section {
-  margin-bottom: 0;
+.sub-collapse :deep(.n-collapse-item__content-wrapper .n-collapse-item__content-inner) {
+  padding: 0 14px 6px;
 }
 
 .sub-header {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  margin-bottom: 8px;
-  padding-bottom: 6px;
-  border-bottom: 1px dashed var(--n-border-color);
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
 }
 
 .sub-heading {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sub-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .sub-title {
   font-size: 13px;
   font-weight: 600;
-  color: var(--sub-title-color, var(--n-text-color-1));
 }
 
 .sub-count {
   min-width: 18px;
   padding: 0 6px;
-  border-radius: 9px;
+  border-radius: 999px;
   font-size: 11px;
   line-height: 17px;
   text-align: center;
@@ -1114,43 +1886,50 @@ onMounted(async () => {
   margin-left: auto;
   font-size: 12px;
   color: var(--n-text-color-3);
-  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sub-fields {
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 
-/* ── 字段卡片 ── */
 .field-block {
-  padding: 10px 12px;
-  border: 1px solid var(--n-border-color);
-  border-radius: 6px;
-  background: var(--n-color-embedded);
-  transition: border-color .15s, box-shadow .15s;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--control-w);
+  align-items: center;
+  gap: 6px 28px;
+  padding: 12px 2px;
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.field-block + .field-block {
+  border-top: 1px solid var(--n-border-color);
 }
 
 .field-block.is-modified {
-  border-color: rgba(24, 160, 88, 0.45);
-  box-shadow: inset 3px 0 0 #18a058;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent);
+  border-radius: 4px 8px 8px 4px;
 }
 
-.field-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 8px;
+.field-block.is-stacked {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.field-meta {
+  min-width: 0;
 }
 
 .field-title {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 6px;
-  min-width: 0;
+  gap: 6px;
 }
 
 .field-label {
@@ -1159,41 +1938,62 @@ onMounted(async () => {
 }
 
 .modified-badge {
-  padding: 0 5px;
-  border-radius: 3px;
+  padding: 0 6px;
+  border-radius: 999px;
   font-size: 10px;
   line-height: 16px;
-  color: #18a058;
-  background: rgba(24, 160, 88, 0.12);
-}
-
-.field-key {
-  font-size: 11px;
-  font-family: monospace;
-  color: var(--n-text-color-3);
-}
-
-.field-help {
-  max-width: 62%;
-  min-width: 0;
-  text-align: right;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  white-space: nowrap;
 }
 
 .field-desc {
+  margin-top: 3px;
   font-size: 12px;
-  color: var(--n-text-color-2);
-  line-height: 1.5;
+  line-height: 1.55;
+  color: var(--n-text-color-3);
+}
+
+.field-foot {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.field-key {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--n-text-color-3);
+  background: var(--n-color-embedded);
 }
 
 .field-hint {
-  margin-top: 2px;
   font-size: 11px;
-  font-family: monospace;
   color: var(--n-text-color-3);
 }
 
 .field-control {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.field-control :deep(.n-input),
+.field-control :deep(.n-input-number),
+.field-control :deep(.n-select) {
   width: 100%;
+}
+
+.field-control :deep(.n-switch) {
+  flex-shrink: 0;
+}
+
+.field-block.is-stacked .field-control {
+  justify-content: flex-start;
 }
 
 .list-editor {
@@ -1209,274 +2009,349 @@ onMounted(async () => {
   gap: 6px;
 }
 
-.diff-desc .old-val {
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 44px 0 34px;
+  font-size: 13px;
+  color: var(--n-text-color-3);
+}
+
+.empty-state p {
+  margin: 0;
+}
+
+/* ── 重启提示 ── */
+.restart-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #f0a020 25%, var(--n-border-color));
+  background: color-mix(in srgb, #f0a020 6%, transparent);
+}
+
+.restart-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.restart-icon {
+  display: flex;
+  font-size: 18px;
+  color: #f0a020;
+}
+
+.restart-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.restart-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.restart-desc {
+  font-size: 11.5px;
+  color: var(--n-text-color-3);
+}
+
+.restart-hint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--n-text-color-3);
+}
+
+/* ── 悬浮保存条 ── */
+.save-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 10px 12px 10px 18px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--n-border-color));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--n-color) 86%, transparent);
+  backdrop-filter: blur(14px) saturate(1.25);
+  box-shadow: 0 14px 36px -14px rgba(16, 24, 40, 0.4);
+}
+
+.save-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.save-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.save-link {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.save-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.save-bar-fade-enter-active,
+.save-bar-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.save-bar-fade-enter-from,
+.save-bar-fade-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+/* ── 保存确认弹窗 ── */
+.modal-sub {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: var(--n-text-color-3);
+}
+
+.diff-list {
+  max-height: 46vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.diff-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 2px;
+}
+
+.diff-row + .diff-row {
+  border-top: 1px solid var(--n-border-color);
+}
+
+.diff-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.diff-label code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 400;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--n-text-color-3);
+  background: var(--n-color-embedded);
+}
+
+.diff-values {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.diff-values .n-icon {
+  color: var(--n-text-color-3);
+  flex-shrink: 0;
+}
+
+.old-val {
   color: var(--n-text-color-3);
   text-decoration: line-through;
   word-break: break-all;
 }
 
-.diff-desc .new-val {
-  color: #18a058;
+.new-val {
+  color: var(--accent);
   font-weight: 600;
   word-break: break-all;
 }
 
-.bg-section {
-  padding: 4px 0;
-}
-
-.bg-label {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.bg-body {
+.modal-footer {
   display: flex;
-  gap: 24px;
-  align-items: flex-start;
-}
-
-.bg-left {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.bg-right {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
+  justify-content: flex-end;
   gap: 8px;
-  min-width: 0;
 }
 
-.bg-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.bg-preview-wrap {
-  position: relative;
-  display: inline-block;
-}
-
-.bg-preview {
-  width: 220px;
-  height: 110px;
-  border-radius: 6px;
-  border: 1px solid var(--n-border-color);
-  object-fit: cover;
-  display: block;
-}
-
-.bg-status {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, .5);
-  color: #fff;
-}
-
-.bg-status.is-new {
-  background: #18a058;
-}
-
-.bg-hint {
-  font-size: 12px;
-  color: var(--n-text-color-3);
-}
-
-.slider-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.slider-label {
-  font-size: 12px;
-  color: var(--n-text-color-3);
-  width: 60px;
-  flex-shrink: 0;
-}
-
-/* ── 客户端设置 ── */
-.local-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.local-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--n-color-embedded);
-}
-
-.local-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.local-label {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.local-desc {
-  font-size: 11px;
-  color: var(--n-text-color-3);
-}
-
-/* ── 区块标题 ── */
-.section-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-
-.accent-section {
-  display: flex;
-  flex-direction: column;
-  padding: 4px 0;
-}
-
-.accent-label {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.accent-hex {
-  font-size: 12px;
-  font-family: monospace;
-  color: var(--n-text-color-2);
-  background: var(--n-color-embedded);
-  padding: 2px 6px;
-  border-radius: 3px;
-}
-
-.accent-swatch {
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
-  border: 1px solid var(--n-border-color);
-  cursor: pointer;
-  transition: transform .15s, border-color .15s;
-}
-
-.accent-swatch:hover {
-  transform: scale(1.1);
-}
-
-.accent-swatch.active {
-  border-color: var(--n-text-color);
-  border-width: 2px;
-}
-
-.accent-reset {
-  position: relative;
-  background: var(--n-color-embedded) !important;
-}
-
-.accent-reset::after {
-  content: '';
-  position: absolute;
-  inset: 2px;
-  border-radius: 2px;
-  background: conic-gradient(#18a058 0deg 90deg, #2080f0 90deg 180deg, #f0a020 180deg 270deg, #e04040 270deg 360deg);
-}
-
-.slider-flex {
-  flex: 1;
-  min-width: 0;
-}
-
-.slider-val {
-  font-size: 12px;
-  font-family: monospace;
-  color: var(--n-text-color-2);
-  width: 40px;
-  text-align: right;
-  flex-shrink: 0;
-}
-
-.diff-desc .n-icon {
-  margin: 0 6px;
-  flex-shrink: 0;
-}
-
-.accent-picker {
-  width: 200px;
-}
-
-@media (max-width: 640px) {
-  .setting-page {
-    margin: 12px auto;
-    padding: 0 10px;
+/* ── 响应式 ── */
+@media (max-width: 760px) {
+  .page-head {
+    align-items: flex-start;
   }
 
-  .setting-page :deep(.n-card__content) {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-
-  .setting-page :deep(.n-card-header) {
-    flex-wrap: wrap;
-  }
-
-  .setting-page :deep(.n-card-header__extra) {
-    width: 100%;
-  }
-
-  .setting-page :deep(.n-card-header__extra .n-space) {
-    width: 100%;
-    flex-wrap: wrap;
+  .page-title {
+    font-size: 22px;
   }
 
   .bg-body {
     flex-direction: column;
-    gap: 14px;
+    gap: 16px;
   }
 
-  .bg-left,
-  .bg-right {
+  .bg-left {
     width: 100%;
+    max-width: 360px;
   }
 
-  .bg-preview {
-    width: 100%;
-    max-width: 320px;
-    height: 130px;
+  .bg-right-empty {
+    min-height: 0;
   }
 
-  .accent-picker {
-    width: min(200px, 100%);
+  .field-block {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    gap: 8px;
   }
 
-  .field-head {
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .field-help {
-    max-width: 100%;
-    text-align: left;
+  .field-control {
+    justify-content: flex-start;
   }
 
   .sub-desc {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .setting-page {
+    margin: 14px auto 32px;
+    padding: 0 10px;
+  }
+
+  .page-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding-bottom: 14px;
+  }
+
+  .panel-head {
+    flex-wrap: wrap;
+    padding: 13px 14px;
+  }
+
+  .panel-actions {
     width: 100%;
+    justify-content: flex-start;
+  }
+
+  .panel-body {
+    padding: 14px;
+  }
+
+  .row-list {
+    padding: 4px 6px;
+  }
+
+  .setting-row {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 8px;
+  }
+
+  .row-control {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .config-update {
+    padding: 10px 14px 0 !important;
+  }
+
+  .config-toolbar {
+    flex-wrap: wrap;
+    padding: 12px 14px 2px;
+  }
+
+  .config-search {
+    max-width: none;
+    width: 100%;
+  }
+
+  .toolbar-meta {
     margin-left: 0;
-    text-align: left;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .config-body {
+    padding: 8px 14px 14px;
+  }
+
+  .restart-strip {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .save-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px 14px;
+    bottom: 10px;
+  }
+
+  .save-actions {
+    justify-content: flex-end;
+  }
+
+  .time-offset-input {
+    width: 100% !important;
+  }
+
+  .row-control :deep(.n-input-number) {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel {
+    animation: none;
+  }
+
+  .bg-preview,
+  .accent-swatch,
+  .setting-row,
+  .field-block,
+  .save-bar-fade-enter-active,
+  .save-bar-fade-leave-active {
+    transition: none;
   }
 }
 </style>
