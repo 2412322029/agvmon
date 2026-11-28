@@ -16,6 +16,15 @@ logger = logging.getLogger("gossip.state")
 # 通知桥接：gossip 线程 -> asyncio WebSocket 广播
 gossip_notification_queue: asyncio.Queue = asyncio.Queue(maxsize=200)
 
+# 启动时创建的后台任务，停机时需要先取消，避免 shutdown_event 停掉 gossip 后
+# 这些循环又调用 get_node() 把 gossip 重新拉起来。
+_background_tasks: list[asyncio.Task] = []
+
+
+def _track_task(task: asyncio.Task) -> asyncio.Task:
+    _background_tasks.append(task)
+    return task
+
 
 def _on_gossip_notification(notif: dict):
     """由 gossip 接收线程调用，将通知入队到 asyncio 侧。"""
@@ -112,15 +121,20 @@ def setup_startup_event(app: FastAPI):
         cleanup_expired_files()
 
         # 启动广播任务
+        _background_tasks.clear()
         rdstag = cfg.get_with_reload("rcms.host").split("://")[1].replace(":", "-")
-        task = asyncio.create_task(broadcast_robot_status(rdstag))
+        task = _track_task(asyncio.create_task(broadcast_robot_status(rdstag)))
         task.set_name("broadcast_robot_status")
         # t/ask.result
         # 启动实时数据进程管理任务（ZeroMQ / EXMQ 由 [realtime] source 决定）
         # print(f"cfg.get('zmq_auto'): {cfg.get('zmq_auto')}")``
         if cfg.get("zmq_auto"):
-            asyncio.create_task(start_realtime_management_task())
-        rapi.build_from_cache()
+            _track_task(asyncio.create_task(start_realtime_management_task()))
+        # 只刷新轻量缓存；完整拓扑地图按需加载，避免重复解析大 JSON
+        rapi.build_from_cache(include_map=False)
+
+        # 封锁区由 EXMQ 实时数据进程按 rcms.monitor_udp_interval
+        # 周期性通过 UDP 采样（见 util/net/exmq.py），这里不再常驻监听。
 
         # 启动 gossip 节点（独立线程）
         threading.Thread(
@@ -139,14 +153,23 @@ def setup_startup_event(app: FastAPI):
 
         threading.Thread(target=_wire_gossip, daemon=True, name="gossip-wire").start()
 
-        notif_task = asyncio.create_task(_broadcast_gossip_notifications())
+        notif_task = _track_task(asyncio.create_task(_broadcast_gossip_notifications()))
         notif_task.set_name("gossip-notification-broadcast")
 
-        state_task = asyncio.create_task(_broadcast_gossip_state())
+        state_task = _track_task(asyncio.create_task(_broadcast_gossip_state()))
         state_task.set_name("gossip-state-broadcast")
 
     @app.on_event("shutdown")
     async def shutdown_event():
+        # 先取消后台循环，再停 gossip；否则循环里的 get_node() 会在
+        # stop_default() 之后把 gossip 单例重新启动。
+        tasks = [t for t in _background_tasks if not t.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        _background_tasks.clear()
+
         stop_default()
         # 关闭所有 TCP 客户端会话（管理 → TCP 客户端）
         try:

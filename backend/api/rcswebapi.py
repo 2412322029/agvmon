@@ -1,10 +1,15 @@
+import json
+import time
+import uuid
+from datetime import datetime
 from functools import wraps
 from typing import Any
 
+import orjson
 from fastapi import APIRouter, Body
 
 from backend.api.redis_client import get_all_robot_status
-from util.core.config import cfg
+from util.core.config import cfg, r
 from util.net.rcs_web_api import RcsWebApi
 
 rcs_web_router = APIRouter(
@@ -32,6 +37,66 @@ def _robot_category(amr_code):
         return str(status.get("amr_category") or status.get("amrCategory") or "").strip().upper()
     except Exception:
         return ""
+
+
+def _move_task_key():
+    return f"{_rdstag()}:MOVE_TASK"
+
+
+def _parse_control_data(raw):
+    """RCS amrControlBS 的 data 字段是字符串形式的 JSON。"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _remember_move_task(amr_code, task_uid, map_code, x_mm, y_mm):
+    """记录本系统最近下发的移动任务，供刷新页面后仍可取消。"""
+    if not amr_code or not task_uid:
+        return
+    payload = {
+        "amrCode": str(amr_code),
+        "taskUid": str(task_uid),
+        "mapCode": str(map_code or ""),
+        "xMm": x_mm,
+        "yMm": y_mm,
+        "sentAt": time.time(),
+        "sentAtText": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    try:
+        key = _move_task_key()
+        r.hset(key, str(amr_code), orjson.dumps(payload))
+        r.expire(key, 24 * 3600)
+    except Exception:
+        pass
+
+
+def _load_move_task(amr_code):
+    if not amr_code:
+        return None
+    try:
+        raw = r.hget(_move_task_key(), str(amr_code))
+        if not raw:
+            return None
+        data = orjson.loads(raw)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _clear_move_task(amr_code, task_uid=""):
+    if not amr_code:
+        return
+    current = _load_move_task(amr_code)
+    if current and task_uid and str(current.get("taskUid") or "") != str(task_uid):
+        return
+    try:
+        r.hdel(_move_task_key(), str(amr_code))
+    except Exception:
+        pass
 
 
 def handle_rcs_exception():
@@ -527,6 +592,8 @@ async def move_robot_api(
         return {"success": False, "message": "地图代码不能为空"}
     x_mm = int(round(float(x) * 1000))
     y_mm = int(round(float(y) * 1000))
+    # 使用调用方生成的 taskUid，RCS 会在 TASK_RSP 中原样返回，取消时复用
+    task_uid = uuid.uuid4().hex
     async with rcs_api:
         result = await rcs_api.move_amr(
             amr_code=amr_code,
@@ -534,15 +601,82 @@ async def move_robot_api(
             x_mm=x_mm,
             y_mm=y_mm,
             amr_category=amr_category or "LMR",
+            task_uid=task_uid,
         )
+    inner = _parse_control_data(result)
+    inner_code = str(inner.get("code", "")).strip()
+    if inner_code and inner_code != "0":
+        return {
+            "success": False,
+            "message": "移动任务下发失败："
+            + (str(inner.get("message") or "") or f"code={inner_code}"),
+            "data": result,
+            "mapCode": map_code,
+            "taskUid": task_uid,
+            "x_mm": x_mm,
+            "y_mm": y_mm,
+        }
+    _remember_move_task(amr_code, task_uid, map_code, x_mm, y_mm)
     return {
         "success": True,
         "message": f"已向 {amr_code} 下发移动任务",
         "data": result,
         "mapCode": map_code,
+        "taskUid": task_uid,
         "x_mm": x_mm,
         "y_mm": y_mm,
     }
+
+
+@rcs_web_router.get("/move_task")
+@handle_rcs_exception()
+async def get_move_task_api(amr_code: str = ""):
+    """查询本系统最近为某台机器人下发的移动任务（只读）。"""
+    task = _load_move_task(amr_code.strip())
+    return {"success": bool(task), "data": task}
+
+
+@rcs_web_router.post("/cancel_move_robot")
+@handle_rcs_exception()
+async def cancel_move_robot_api(
+    amr_code: str = Body("", embed=True, description="机器人代码"),
+    task_uid: str = Body("", embed=True, description="下发时返回的 taskUid"),
+    map_code: str = Body("", embed=True, description="地图代码"),
+):
+    """取消本系统下发的移动任务（CANCEL_TASK_REQ）。
+
+    前端必须在用户二次确认后调用；未传 task_uid 时使用后端记录的最近任务。
+    RCS 返回“任务不存在”等已结束提示时，同样清除本地记录并返回 taskGone。
+    """
+    code = str(amr_code or "").strip()
+    if not code:
+        return {"success": False, "code": -1, "message": "未指定机器人", "data": None}
+    task = _load_move_task(code)
+    uid = str(task_uid or "").strip() or str((task or {}).get("taskUid") or "")
+    if not uid:
+        return {
+            "success": False,
+            "code": -1,
+            "message": "没有找到可取消的移动任务",
+            "data": None,
+        }
+    default_map = (
+        str(map_code or "").strip()
+        or str((task or {}).get("mapCode") or "")
+        or str(cfg.get("rcms.map_code") or "")
+    )
+    async with rcs_api:
+        result = await rcs_api.cancel_move_task(
+            amr_code=code,
+            task_uid=uid,
+            map_code=default_map,
+        )
+    # RCS 报告任务已不存在（已完成/已取消）时也要移除本地记录，
+    # 否则页面会一直显示“当前移动任务/可取消”。
+    if result.get("success") or result.get("taskGone"):
+        _clear_move_task(code, uid)
+    result.setdefault("taskUid", uid)
+    return result
 
 
 @rcs_web_router.post("/getPort")

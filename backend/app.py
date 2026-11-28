@@ -236,4 +236,10 @@ def run_api_server():
         ws_ping_timeout=30.0,  # WebSocket ping超时
     )
     _server = uvicorn.Server(config)
-    _server.run()
+    try:
+        _server.run()
+    except KeyboardInterrupt:
+        # uvicorn 收到 SIGINT 完成优雅停机后，capture_signals 会把信号重新
+        # 抛出；直接调用 Server.run() 时没有 uvicorn CLI 那层捕获，会打印
+        # 一大段 KeyboardInterrupt 堆栈。这里按 CLI 的行为安静退出。
+        pass

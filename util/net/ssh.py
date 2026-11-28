@@ -588,7 +588,7 @@ async def main():
             logger.error(f"连接失败: {error}")
             return
         _, o = await ssh_manager.run_command(
-            "sh -c 'export PATH=$PATH:/usr/sbin && pwd'"
+            "sh -c 'export PATH=$PATH:/usr/sbin && castor_help'"
         )
         print(o)
     finally:

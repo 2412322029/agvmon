@@ -52,6 +52,7 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 │   │   ├── rabbitmq.py     # RabbitMQ 客户端
 │   │   ├── zeromq.py       # ZeroMQ 订阅
 │   │   ├── exmq.py         # EXMQ (MQTT) 订阅
+│   │   ├── rcs_udp_monitor.py # 封锁区 UDP 周期采样（配合 EXMQ）
 │   │   ├── tcp_client.py   # TCP 调试客户端（连接管理 / 收发记录）
 │   │   ├── gossip.py       # 设备发现
 │   │   └── showrobot.py    # 机器人状态展示
@@ -123,6 +124,13 @@ cd ..
 host = "192.168.1.100"
 rcms_url = "http://192.168.1.100:8080"
 mapcode = "your_map_code"
+
+# 封锁区不在 EXMQ/MQTT 中：实时进程按间隔通过 UDP 采样（不常驻监听；
+# 连续收不到报文时指数退避，最长 120 秒）
+monitor_udp_enabled = true
+monitor_udp_host = "192.168.1.100"
+monitor_udp_port = 8990
+monitor_udp_interval = 15
 
 [redis]
 host = "127.0.0.1"

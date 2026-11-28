@@ -5,12 +5,12 @@ import pathlib
 
 import httpx
 
-from util.codec.xml2json import safe_lxml_parse
-
 from util.core.config import cfg
 from util.core.paths import DATA_DIR
-from util.codec.dataparse import generate_map_image, parse_ShareMapInfo
 from util.net.rcs4_api import Rcs4Api, build_sharemap_from_rcs4
+
+# 旧 3.x XML 解析（lxml）和地图图片生成（Pillow）只在对应功能使用时才导入，
+# 避免 Web 服务启动就加载这两套较大的依赖。
 
 logger = logging.getLogger(__name__)
 
@@ -211,17 +211,23 @@ class RcmsApi:
         self.maplinedata = ""
         return method, ""
 
-    def get_share_map_data_info(self, map_code: str, typen: int = 1):
+    def get_share_map_data_info(
+        self, map_code: str, typen: int = 1, keep_dict: bool = True
+    ):
         """
         获取共享地图数据信息（RCS 4.x elcMap/exportContent）
 
         与 3.x 不同，4.x 返回的是拓扑 JSON（mapInfo/pointList/edgeList/areaList）。
         ``sharemapdata`` 保存为旧 MapComponent 可用的区域结构，
         ``sharemapdata_dict`` 保存完整 4.x JSON，供拓扑页/缓存使用。
+
+        ``keep_dict=False`` 时只保留轻量的 ``sharemapdata``，避免把完整
+        拓扑 JSON 常驻在 Web 进程里（几十 MB）。
         """
         method = "getShareMapInfoByMapCode"
         content = self.api4.export_map_content(map_code)
-        self.sharemapdata_dict = content
+        if keep_dict:
+            self.sharemapdata_dict = content
         self.sharemapdata = build_sharemap_from_rcs4(content)
         return method, ""
 
@@ -287,13 +293,16 @@ class RcmsApi:
         self.auto_set_dynamic_cfg()
         self.cache_data()
 
-    def build_from_cache(self):
-        """
-        从缓存数据构建API对象
+    def build_from_cache(self, include_map: bool = True):
+        """从缓存数据构建 API 对象。
+
+        ``include_map=False`` 时只加载机器人/地图列表等轻量缓存，跳过
+        ``sharemapdata_dict.json``（完整拓扑 JSON，解析后常占几十 MB）。
+        地图数据由 :meth:`load_map_from_cache` 在真正需要时按需加载。
         """
         retmsg = []
         # logger.info(f"从缓存目录 {self.current_cache_path} 加载数据...")
-        for d in [
+        fields = [
             "rcsdata",
             "maplist",
             "devicelist",
@@ -301,8 +310,10 @@ class RcmsApi:
             "alarmtype",
             "rabbitmqdata",
             "mapdata",
-            "sharemapdata_dict",
-        ]:
+        ]
+        if include_map:
+            fields.append("sharemapdata_dict")
+        for d in fields:
             file_path = self.current_cache_path / f"{d}.json"
             if not file_path.exists():
                 # logger.warning(f"缓存文件不存在: {file_path}")
@@ -312,20 +323,44 @@ class RcmsApi:
             with open(file_path, "r", encoding="utf-8") as f:
                 setattr(self, d, json.load(f))
 
-        # 4.x 缓存：sharemapdata.json 为 MapRetCfg，sharemapdata_dict.json 为完整拓扑 JSON
+        if include_map:
+            retmsg.extend(self.load_map_from_cache(load_dict=True))
+        # logger.info("从缓存数据构建API对象完成！")
+        return retmsg
+
+    def load_map_from_cache(self, load_dict: bool = False) -> list[str]:
+        """按需加载地图缓存（4.x JSON / 3.x XML），返回缺失提示。
+
+        ``load_dict=True`` 时会额外加载完整拓扑 JSON；普通页面只需要
+        MapRetCfg，保持 False 可以避免常驻几十 MB 的解析结果。
+        """
+        retmsg = []
         sharemap_json = self.current_cache_path / "sharemapdata.json"
         map_data_path = self.current_cache_path / "sharemapdata.xml"
-        if sharemap_json.exists():
-            with open(sharemap_json, "r", encoding="utf-8") as f:
-                self.sharemapdata = json.load(f)
-        elif map_data_path.exists():
-            with open(map_data_path, "r", encoding="utf-8") as f:
-                self.sharemapdata = f.read()
+        if not self.sharemapdata:
+            if sharemap_json.exists():
+                with open(sharemap_json, "r", encoding="utf-8") as f:
+                    self.sharemapdata = json.load(f)
+            elif map_data_path.exists():
+                with open(map_data_path, "r", encoding="utf-8") as f:
+                    self.sharemapdata = f.read()
+            else:
+                logger.warning(
+                    f"地图数据缓存文件不存在: {sharemap_json} / {map_data_path}"
+                )
+                retmsg.append(
+                    f"地图数据缓存文件不存在: {sharemap_json} / {map_data_path}"
+                )
+
+        if load_dict and not self.sharemapdata_dict:
+            dict_json = self.current_cache_path / "sharemapdata_dict.json"
+            if dict_json.exists():
+                with open(dict_json, "r", encoding="utf-8") as f:
+                    self.sharemapdata_dict = json.load(f)
+            elif isinstance(self.sharemapdata, str) and self.sharemapdata:
+                from util.codec.xml2json import safe_lxml_parse
+
                 self.sharemapdata_dict = safe_lxml_parse(xml_string=self.sharemapdata)
-        else:
-            logger.warning(f"地图数据缓存文件不存在: {sharemap_json} / {map_data_path}")
-            retmsg.append(f"地图数据缓存文件不存在: {sharemap_json} / {map_data_path}")
-        # logger.info("从缓存数据构建API对象完成！")
         return retmsg
 
     def fake_data(self, method: str):
@@ -348,6 +383,8 @@ class RcmsApi:
         if not isinstance(self.sharemapdata, str):
             logger.warning("RCS 4.x 地图为拓扑 JSON，暂不支持生成 3.x 风格地图图片")
             return
+        from util.codec.dataparse import generate_map_image, parse_ShareMapInfo
+
         try:
             # Parse the XML content
             json_result = parse_ShareMapInfo(self.sharemapdata)

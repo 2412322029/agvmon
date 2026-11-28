@@ -27,13 +27,26 @@ from util.core.config import cfg
 
 # pywinpty 仅提供 Windows 轮子（ConPTY），Linux/macOS 上 import winpty 会抛
 # ModuleNotFoundError。允许导入失败，平台不支持时禁用 WebShell 功能即可。
-try:
-    from winpty import PtyProcess
+# 延迟到第一次访问 WebShell 接口时再导入，避免启动时加载 winpty。
+PtyProcess = None  # type: ignore[assignment]
+_PTY_AVAILABLE = False
+_PTY_IMPORT_FAILED = False
 
-    _PTY_AVAILABLE = True
-except ImportError:  # pragma: no cover - 平台相关分支
-    PtyProcess = None  # type: ignore[assignment]
-    _PTY_AVAILABLE = False
+
+def _load_pty() -> bool:
+    """按需导入 pywinpty；返回当前平台是否可用。"""
+    global PtyProcess, _PTY_AVAILABLE, _PTY_IMPORT_FAILED
+    if _PTY_AVAILABLE or _PTY_IMPORT_FAILED:
+        return _PTY_AVAILABLE
+    try:
+        from winpty import PtyProcess as _PtyProcess
+
+        PtyProcess = _PtyProcess
+        _PTY_AVAILABLE = True
+    except ImportError:  # pragma: no cover - 平台相关分支
+        _PTY_AVAILABLE = False
+        _PTY_IMPORT_FAILED = True
+    return _PTY_AVAILABLE
 
 # ---------------------------------------------------------------------------
 # PTY 读写线程池 — 避免占用 FastAPI 默认线程池
@@ -48,7 +61,7 @@ _pty_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="pty-")
 
 def is_webshell_enabled() -> bool:
     """全局启用/禁用，默认禁用；平台不支持 PTY 时（Linux）恒为禁用"""
-    if not _PTY_AVAILABLE:
+    if not _load_pty():
         return False
     v = cfg.get("webshell.enabled")
     return v if v is not None else False
@@ -202,7 +215,7 @@ def _new_sid() -> str:
 
 def _spawn_shell() -> PtyProcess:
     """创建带伪终端的 PowerShell 进程（仅 Windows 可用）"""
-    if not _PTY_AVAILABLE or sys.platform != "win32":
+    if not _load_pty() or sys.platform != "win32":
         raise HTTPException(
             status_code=503, detail="WebShell 仅在 Windows 上可用（缺少 pywinpty）"
         )
@@ -331,7 +344,7 @@ shell_router = APIRouter(prefix="/api/shell", tags=["shell"])
 
 
 def _require_enabled() -> None:
-    if not _PTY_AVAILABLE:
+    if not _load_pty():
         raise HTTPException(
             status_code=503, detail="WebShell 仅在 Windows 上可用（缺少 pywinpty）"
         )
@@ -342,7 +355,7 @@ def _require_enabled() -> None:
 @shell_router.get("/status")
 async def api_status():
     """前端查询是否启用"""
-    return {"enabled": is_webshell_enabled(), "available": _PTY_AVAILABLE}
+    return {"enabled": is_webshell_enabled(), "available": _load_pty()}
 
 
 @shell_router.post("/sessions")
@@ -377,7 +390,7 @@ async def websocket_shell_endpoint(websocket: WebSocket, session_id: str) -> Non
     """WebSocket shell 端点 — 接入已有 PTY 会话"""
 
     # ---------- 平台 / 全局禁用检查 ----------
-    if not _PTY_AVAILABLE:
+    if not _load_pty():
         await websocket.accept()
         await websocket.send_json({
             "type": "forbidden",

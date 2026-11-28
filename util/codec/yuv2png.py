@@ -5,8 +5,10 @@ from pathlib import Path
 from typing import AsyncGenerator
 
 import aiofiles
-import numpy as np
 from PIL import Image
+
+# numpy 只在真正解码 YUV 时才会用到，延迟到函数内导入：
+# 顶层导入会让 Web 进程常驻 numpy（约 10MB 工作集 + 大量提交内存）。
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,8 @@ async def y_only_to_rgb(
     :param height: 图像高度
     :return: RGB图像的PIL图像对象
     """
+    import numpy as np
+
     if y_data_file is None and y_data is None:
         logger.warning("y_data_file和y_data都为None")
         return None

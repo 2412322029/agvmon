@@ -34,6 +34,9 @@ const loading = ref(false)
 const mapFiles = ref([])
 const currentMapId = ref(null)
 const serverOk = ref(true)
+// 地图列表来源：rcs4（实时接口）/ cache（离线本地缓存）
+const mapSource = ref('')
+const mapSourceError = ref('')
 const mapLabel = ref('')
 // RCS 4.x 地图元素代码 → 名称（/api/json_topology/map_elements）
 const elementNames = ref({})
@@ -68,6 +71,11 @@ const hover = ref(null)
 const cursorWorld = ref(null)
 const target = ref(null) // { x, y, node, link, label, code }
 const moveLoading = ref(false)
+// 封锁区快照来自后端 UDP 周期采样（RCS$ type=300），坐标为米
+const blockCells = ref([])
+// 本系统最近下发的移动任务（后端 Redis 记录，刷新页面后仍可取消）
+const moveTask = ref(null)
+const cancelTaskLoading = ref(false)
 
 let robotWs = null
 let reconnectTimer = 0
@@ -79,6 +87,13 @@ let autoFitRobotsDone = false
 const meta = computed(() => topo.value?.meta ?? null)
 const mapCode = computed(() => String(meta.value?.mapCode ?? '').trim())
 const mapCodeUpper = computed(() => mapCode.value.toUpperCase())
+const visibleBlockCells = computed(() => {
+  const map = mapCodeUpper.value
+  if (!map) return blockCells.value
+  return blockCells.value.filter(
+    (zone) => !zone.mapCode || zone.mapCode.toUpperCase() === map,
+  )
+})
 
 const selectedRobot = computed(
   () => robots.value.find((robot) => robot.id === selectedRobotId.value) ?? null,
@@ -98,7 +113,9 @@ function openRobotModal(robot = selectedRobot.value) {
 }
 // 暂停 / 继续
 const controlLoading = ref('')
-const actionBusy = computed(() => Boolean(controlLoading.value) || moveLoading.value)
+const actionBusy = computed(
+  () => Boolean(controlLoading.value) || moveLoading.value || cancelTaskLoading.value,
+)
 const selectedPaused = computed(() => {
   const robot = selectedRobot.value
   if (!robot) return false
@@ -595,6 +612,8 @@ const palette = computed(() =>
         nodeHover: '#38bdf8', label: '#e2e8f0', labelBg: 'rgba(2,6,23,0.82)', hint: '#94a3b8',
         target: '#f59e0b', targetBg: 'rgba(245,158,11,0.16)', robotBg: 'rgba(2,6,23,0.8)',
         pathSelected: '#22d3ee', pathOther: 'rgba(96,165,250,0.45)', iconBg: 'rgba(15,20,26,0.78)',
+        blockFill: 'rgba(244,63,94,0.20)', blockStroke: 'rgba(248,113,113,0.95)',
+        blockHatch: 'rgba(248,113,113,0.38)', blockLabel: '#fff1f2', blockLabelBg: 'rgba(190,18,60,0.92)',
       }
     : {
         bg: '#ffffff', grid: 'rgba(15,23,42,0.05)', axis: 'rgba(15,23,42,0.28)',
@@ -602,6 +621,8 @@ const palette = computed(() =>
         nodeHover: '#0284c7', label: '#0f172a', labelBg: 'rgba(255,255,255,0.88)', hint: '#64748b',
         target: '#d97706', targetBg: 'rgba(217,119,6,0.12)', robotBg: 'rgba(255,255,255,0.9)',
         pathSelected: '#0891b2', pathOther: 'rgba(37,99,235,0.38)', iconBg: 'rgba(255,255,255,0.82)',
+        blockFill: 'rgba(244,63,94,0.14)', blockStroke: 'rgba(225,29,72,0.85)',
+        blockHatch: 'rgba(244,63,94,0.28)', blockLabel: '#fff1f2', blockLabelBg: 'rgba(190,18,60,0.9)',
       },
 )
 
@@ -645,12 +666,120 @@ function draw() {
 
   drawGrid(ctx, w, h)
   drawAreas(ctx, t)
+  drawBlockCells(ctx, w, h)
   drawLinks(ctx, t)
   drawNodes(ctx, t)
   drawPaths(ctx)
+  drawBlockLabels(ctx)
   drawAreaLabels(ctx, t)
   drawTarget(ctx)
   drawRobots(ctx)
+}
+
+/** 封锁区底色 / 斜线 / 虚线边框，绘制在地图节点下方。 */
+function drawBlockCells(ctx, w, h) {
+  const zones = visibleBlockCells.value
+  if (!zones.length) return
+  const c = palette.value
+  ctx.save()
+  for (const zone of zones) {
+    const p1 = toScreen(zone.minX, zone.maxY)
+    const p2 = toScreen(zone.maxX, zone.minY)
+    const x = Math.min(p1.x, p2.x)
+    const y = Math.min(p1.y, p2.y)
+    const width = Math.abs(p2.x - p1.x)
+    const height = Math.abs(p2.y - p1.y)
+    if (width < 1 || height < 1) continue
+    if (x > w || y > h || x + width < 0 || y + height < 0) continue
+
+    ctx.fillStyle = c.blockFill
+    ctx.fillRect(x, y, width, height)
+
+    // 斜线纹理，密集区域也能和普通区域区分开；只画视口内的部分
+    const vx0 = Math.max(0, x)
+    const vy0 = Math.max(0, y)
+    const vx1 = Math.min(w, x + width)
+    const vy1 = Math.min(h, y + height)
+    if (vx1 > vx0 && vy1 > vy0) {
+      const vw = vx1 - vx0
+      const vh = vy1 - vy0
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(vx0, vy0, vw, vh)
+      ctx.clip()
+      ctx.strokeStyle = c.blockHatch
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      const step = 12
+      for (let offset = -vh; offset < vw; offset += step) {
+        ctx.moveTo(vx0 + offset, vy1)
+        ctx.lineTo(vx0 + offset + vh, vy0)
+      }
+      ctx.stroke()
+      ctx.restore()
+    }
+
+    ctx.strokeStyle = c.blockStroke
+    ctx.lineWidth = 1.5
+    ctx.setLineDash([6, 4])
+    ctx.strokeRect(
+      Math.round(x) + 0.5,
+      Math.round(y) + 0.5,
+      Math.max(1, Math.round(width) - 1),
+      Math.max(1, Math.round(height) - 1),
+    )
+    ctx.setLineDash([])
+  }
+  ctx.restore()
+}
+
+/** 封锁区标签：固定屏幕字号，贴在区域左上角。 */
+function drawBlockLabels(ctx) {
+  const zones = visibleBlockCells.value
+  if (!zones.length) return
+  const c = palette.value
+  ctx.save()
+  ctx.font = '600 11px system-ui, -apple-system, Segoe UI, sans-serif'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  const placed = []
+  for (const zone of zones) {
+    const p1 = toScreen(zone.minX, zone.maxY)
+    const p2 = toScreen(zone.maxX, zone.minY)
+    const x = Math.min(p1.x, p2.x)
+    const y = Math.min(p1.y, p2.y)
+    const width = Math.abs(p2.x - p1.x)
+    const height = Math.abs(p2.y - p1.y)
+    if (width < 1 || height < 1) continue
+    if (x < -4 || x > size.w + 4 || y < -4 || y > size.h + 4) continue
+    const label = zone.remark ? `封锁区 ${zone.remark}` : '封锁区'
+    const textW = ctx.measureText(label).width
+    const padX = 5
+    const boxH = 18
+    const bx = Math.max(4, Math.min(size.w - textW - padX * 2 - 4, x + 4))
+    const by = Math.max(4, Math.min(size.h - boxH - 4, y + 4))
+    const box = { x: bx, y: by, w: textW + padX * 2, h: boxH }
+    // 封锁区可能密集相邻：标签互相重叠时只保留第一个，放大后再显示其余标签
+    if (
+      placed.some(
+        (other) =>
+          box.x < other.x + other.w &&
+          box.x + box.w > other.x &&
+          box.y < other.y + other.h &&
+          box.y + box.h > other.y,
+      )
+    ) {
+      continue
+    }
+    placed.push(box)
+    ctx.globalAlpha = 0.94
+    ctx.fillStyle = c.blockLabelBg
+    ctx.fillRect(bx, by, box.w, boxH)
+    ctx.fillStyle = c.blockLabel
+    ctx.fillText(label, bx + padX, by + 3)
+    ctx.globalAlpha = 1
+  }
+  ctx.restore()
 }
 
 function drawGrid(ctx, w, h) {
@@ -872,6 +1001,34 @@ function normalizeRobot(key, payload) {
     path: extractPath(payload.paths ?? payload.Paths ?? payload.path ?? payload.Path),
     raw: payload,
   }
+}
+
+/** 后端 UDP 周期采样推送的封锁区快照（坐标为米）。 */
+function applyBlockCells(payload) {
+  const list = Array.isArray(payload?.blocks) ? payload.blocks : []
+  const map = String(payload?.mapCode || '').trim()
+  const zones = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const minX = Number(item.minX)
+    const minY = Number(item.minY)
+    const maxX = Number(item.maxX)
+    const maxY = Number(item.maxY)
+    if (![minX, minY, maxX, maxY].every(Number.isFinite)) continue
+    if (maxX <= minX || maxY <= minY) continue
+    zones.push({
+      areaName: String(item.areaName || ''),
+      minX,
+      minY,
+      maxX,
+      maxY,
+      blockType: item.blockType,
+      remark: String(item.remark || ''),
+      mapCode: map || String(item.mapCode || ''),
+    })
+  }
+  blockCells.value = zones
+  scheduleDraw()
 }
 
 function tracePath(ctx, points) {
@@ -1195,10 +1352,30 @@ function groundCodeOf(x, y) {
   return makeGroundCode(x, y, mapCode.value, { pad: 6 })
 }
 
+let moveTaskRequestId = 0
+async function loadMoveTask(robotId) {
+  const requestId = ++moveTaskRequestId
+  if (!robotId) {
+    moveTask.value = null
+    return
+  }
+  try {
+    const resp = await fetch(
+      `/api/rcs_web/move_task?amr_code=${encodeURIComponent(robotId)}`,
+    )
+    const data = await resp.json()
+    if (requestId !== moveTaskRequestId || selectedRobotId.value !== robotId) return
+    moveTask.value = data?.success && data?.data?.taskUid ? data.data : null
+  } catch {
+    if (requestId === moveTaskRequestId) moveTask.value = null
+  }
+}
+
 function selectRobotById(id, force = false) {
   if (!force && selectedRobotId.value === id) return
   selectedRobotId.value = id
   target.value = null
+  loadMoveTask(id)
   const robot = robots.value.find((item) => item.id === id)
   if (robot && size.w) {
     // 机器人不在当前视口内时，选中后自动把它带到视野中心
@@ -1451,6 +1628,10 @@ function connectRobotWs() {
       try {
         const payload = JSON.parse(event.data)
         if (!payload || payload.type === 'heartbeat') return
+        // 即使暂时没有机器人数据，也要更新封锁区
+        if (Object.prototype.hasOwnProperty.call(payload, 'blockCells')) {
+          applyBlockCells(payload.blockCells)
+        }
         const raw = payload.data
         if (!raw || typeof raw !== 'object') return
         const list = []
@@ -1554,6 +1735,18 @@ async function sendMove() {
     }
     const data = await resp.json()
     if (data.success) {
+      if (data.taskUid) {
+        moveTask.value = {
+          amrCode: robot.id,
+          taskUid: data.taskUid,
+          mapCode: data.mapCode || robot.mapCode || mapCode.value,
+          xMm: data.x_mm,
+          yMm: data.y_mm,
+          sentAtText: new Date().toLocaleString('zh-CN', { hour12: false }),
+        }
+      } else {
+        loadMoveTask(robot.id)
+      }
       message.success(data.message || '移动任务已下发')
     } else {
       message.error(data.message || '移动任务下发失败')
@@ -1562,6 +1755,54 @@ async function sendMove() {
     message.error(`移动任务下发失败：${e.message}`)
   } finally {
     moveLoading.value = false
+  }
+}
+
+function confirmCancelMove() {
+  const robot = selectedRobot.value
+  const task = moveTask.value
+  if (!robot || cancelTaskLoading.value) return
+  if (!task?.taskUid) {
+    message.info('当前没有可取消的移动任务')
+    return
+  }
+  dialog.warning({
+    title: '取消移动任务',
+    content: `确认取消机器人 ${robot.id} 的移动任务？任务号 ${task.taskUid}，取消后机器人会停止当前移动。`,
+    positiveText: '确认取消',
+    negativeText: '返回',
+    onPositiveClick: () => cancelMoveTask(),
+  })
+}
+
+async function cancelMoveTask() {
+  const robot = selectedRobot.value
+  const task = moveTask.value
+  if (!robot || !task?.taskUid || cancelTaskLoading.value) return
+  cancelTaskLoading.value = true
+  try {
+    const resp = await fetch('/api/rcs_web/cancel_move_robot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        amr_code: robot.id,
+        task_uid: task.taskUid,
+        map_code: task.mapCode || robot.mapCode || mapCode.value,
+      }),
+    })
+    const data = await resp.json()
+    if (data?.success || data?.taskGone) {
+      // 任务已结束时后端会返回 taskGone：同样移除当前移动任务卡片
+      moveTask.value = null
+      if (data.taskGone) message.info(data.message || '移动任务已不存在，已移除当前移动任务')
+      else message.success(data.message || '移动任务已取消')
+    } else {
+      message.error(data?.message || '取消移动任务失败')
+    }
+  } catch (e) {
+    message.error(`取消移动任务失败：${e.message}`)
+  } finally {
+    cancelTaskLoading.value = false
   }
 }
 
@@ -1635,10 +1876,14 @@ async function refreshMapFiles() {
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
     const data = await resp.json()
     mapFiles.value = data.files ?? []
+    mapSource.value = String(data.source ?? '')
+    mapSourceError.value = String(data.error ?? '')
     serverOk.value = true
     return mapFiles.value
   } catch {
     serverOk.value = false
+    mapSource.value = ''
+    mapSourceError.value = ''
     mapFiles.value = []
     return []
   }
@@ -1752,6 +1997,8 @@ watch(robots, (list) => {
   if (selectedRobotId.value && !list.some((robot) => robot.id === selectedRobotId.value)) {
     selectedRobotId.value = null
     target.value = null
+    moveTaskRequestId += 1
+    moveTask.value = null
   }
 })
 
@@ -1787,11 +2034,17 @@ onBeforeUnmount(() => {
           <NTag v-if="meta" class="map-meta-tag" size="small" :bordered="false" type="info">
             地图代码 {{ meta.mapCode || '-' }} · 版本 {{ meta.version || '-' }}
           </NTag>
+          <NTag v-if="mapSource === 'cache'" size="small" :bordered="false" type="warning">
+            离线缓存地图
+          </NTag>
           <NTag size="small" :bordered="false" :type="wsConnected ? 'success' : 'error'">
             {{ wsConnected ? '实时连接' : '未连接' }}
           </NTag>
           <NTag size="small" :bordered="false">
             机器人 {{ visibleRobots.length }}<template v-if="robots.length !== visibleRobots.length"> / {{ robots.length }}</template>
+          </NTag>
+          <NTag v-if="visibleBlockCells.length" size="small" :bordered="false" type="error">
+            封锁区 {{ visibleBlockCells.length }}
           </NTag>
         </div>
       </template>
@@ -1832,6 +2085,15 @@ onBeforeUnmount(() => {
 
       <NAlert v-if="!serverOk" type="warning" :bordered="false" style="margin-bottom: 10px">
         地图接口不可用（/api/json_topology/list），请检查 RCS 4.x 登录配置或本地缓存。
+      </NAlert>
+      <NAlert
+        v-else-if="mapSource === 'cache'"
+        type="info"
+        :bordered="false"
+        style="margin-bottom: 10px"
+      >
+        当前无法连接 RCS，已显示本地缓存的地图（{{ mapFiles.length }} 张）。
+        实时机器人、路径和移动操作需要 RCS 恢复后才有数据；地图属性仍可查看。
       </NAlert>
 
       <!-- 移动端：选中机器人后，操作放在地图上方，避免滚到页面底部 -->
@@ -1874,6 +2136,18 @@ onBeforeUnmount(() => {
             @click="confirmPause(!selectedPaused)"
           >
             {{ selectedPaused ? '继续' : '暂停' }}
+          </NButton>
+          <NButton
+            v-if="moveTask"
+            size="tiny"
+            class="mmb-action mmb-cancel-task"
+            type="error"
+            secondary
+            :disabled="actionBusy"
+            :loading="cancelTaskLoading"
+            @click="confirmCancelMove"
+          >
+            取消移动
           </NButton>
           <NButton
             v-if="selectedIsLmr"
@@ -2000,10 +2274,10 @@ onBeforeUnmount(() => {
               <template v-if="view.scale < 6"> · 放大显示普通点</template>
             </span>
             <span class="hint desktop-hint">
-              左键拖动平移 · 滚轮缩放 · 点击机器人选中 · 选中后点击点位设置目标（不能选线路） · Esc 取消目标 · F 适应 · 方向键平移 · ＋/－ 缩放
+              左键拖动平移 · 滚轮缩放 · 点击机器人选中 · 选中后点击点位设置目标（不能选线路） · 红色虚线框为封锁区 · Esc 取消目标 · F 适应 · 方向键平移 · ＋/－ 缩放
             </span>
             <span class="hint mobile-hint">
-              单指平移 · 双指缩放 · 右下角缩放 · 点点位设目标（线路无效）
+              单指平移 · 双指缩放 · 红框=封锁区 · 点点位设目标（线路无效）
             </span>
           </div>
         </div>
@@ -2116,6 +2390,29 @@ onBeforeUnmount(() => {
             >
               该机器人当前上报为离线，不能下发移动。
             </NText>
+            <div v-if="moveTask" class="move-task-card">
+              <div class="move-task-head">
+                <span>当前移动任务</span>
+                <NTag size="tiny" :bordered="false" type="error">可取消</NTag>
+              </div>
+              <div class="move-task-uid mono" :title="moveTask.taskUid">{{ moveTask.taskUid }}</div>
+              <div class="move-task-meta">
+                <template v-if="Number.isFinite(Number(moveTask.xMm))">
+                  目标 X {{ formatMeters(Number(moveTask.xMm) / 1000) }} / Y {{ formatMeters(Number(moveTask.yMm) / 1000) }} m
+                </template>
+                <template v-if="moveTask.sentAtText"> · {{ moveTask.sentAtText }}</template>
+              </div>
+              <NButton
+                size="small"
+                type="error"
+                secondary
+                :loading="cancelTaskLoading"
+                :disabled="actionBusy"
+                @click="confirmCancelMove"
+              >
+                取消移动任务
+              </NButton>
+            </div>
             <template v-if="target">
               <div class="target-card">
                 <div class="target-head">{{ targetTitle }}</div>
@@ -2469,6 +2766,36 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+.move-task-card {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(244, 63, 94, 0.08);
+  border: 1px solid rgba(244, 63, 94, 0.35);
+}
+
+.move-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.move-task-uid {
+  font-size: 11px;
+  word-break: break-all;
+  color: var(--n-text-color-2, #444);
+}
+
+.move-task-meta {
+  margin: 3px 0 7px;
+  font-size: 11px;
+  color: var(--n-text-color-3, #666);
+}
+
 .empty-text {
   font-size: 12px;
   padding: 6px 2px;
@@ -2747,6 +3074,11 @@ onBeforeUnmount(() => {
 
   .mmb-actions .mmb-move {
     flex: 1.5 1 0;
+  }
+
+  .mmb-actions .mmb-cancel-task {
+    flex: 1.35 1 0;
+    font-size: 11px;
   }
 
   /* 移动端改用顶部操作条，底部移动面板 / 详情面板不再重复显示 */

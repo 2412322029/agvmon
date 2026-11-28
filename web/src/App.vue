@@ -265,7 +265,7 @@ const menuOptions = computed(() => [
         onClick: () => router.push('/task-query')
       },
       {
-        label: '地图',
+        label: 'TOP 地图属性',
         key: '/map',
         icon: renderIcon(MapMarkedAlt),
         onClick: () => router.push('/map')

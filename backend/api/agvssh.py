@@ -5,16 +5,28 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote
 
-import PIL.Image as Image
-
 # 导入弃用警告装饰器DeprecationWarning
 from fastapi import APIRouter, Body, File, Response, UploadFile
 from fastapi.responses import StreamingResponse
 
 from util.core.config import r
 # from util.codec.dmdecoder import all_size, decode_dmdtx, encode_dmdtx, encode_dmdtx_svg
-from util.net.ssh import SSHManager, validate_local_path, validate_remote_path
-from util.codec.yuv2png import y_only_to_rgb, y_only_to_rgb_stream
+
+
+class _LazySSH:
+    """按需导入 asyncssh 封装，避免未使用 SSH 功能时在 Web 进程常驻。
+
+    asyncssh 及其 cryptography 依赖导入约占 20MB 工作集；这里只在真正
+    访问 SSH 相关接口时才加载。
+    """
+
+    def __getattr__(self, name):
+        from util.net import ssh
+
+        return getattr(ssh, name)
+
+
+_ssh = _LazySSH()
 
 agv_web_router = APIRouter(
     prefix="/agv",
@@ -67,7 +79,7 @@ async def connect_agv(
     if not port:
         port = 22
 
-    ssh_manager = SSHManager(host, username or "", password or "", port)
+    ssh_manager = _ssh.SSHManager(host, username or "", password or "", port)
     if username and password:
         success, error = await ssh_manager.connect()
     else:
@@ -86,7 +98,7 @@ async def connect_agv(
 @agv_web_router.get("/disconnect")
 async def disconnect_agv(id: str):
     """断开AGV连接"""
-    ssh_manager = SSHManager.get_ssh_manager(id)
+    ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
     if not ssh_manager:
         return {"success": False, "error": "连接失败, id不存在"}
     await ssh_manager.disconnect()
@@ -96,16 +108,16 @@ async def disconnect_agv(id: str):
 @agv_web_router.get("/list_ssh")
 async def list_ssh():
     """列出所有SSH连接"""
-    return {"data": SSHManager.get_all_ssh_managers(), "success": True}
+    return {"data": _ssh.SSHManager.get_all_ssh_managers(), "success": True}
 
 
 @agv_web_router.post("/list_dir")
 async def list_dir(id: str = Body(...), path: str = Body(".")):
     """列出目录内容"""
-    ssh_manager = SSHManager.get_ssh_manager(id)
+    ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
     if not ssh_manager:
         return {"success": False, "error": "连接失败, id不存在"}
-    if not validate_remote_path(path):
+    if not _ssh.validate_remote_path(path):
         return {"success": False, "error": f"无效的路径: {path}"}
     try:
         ls_output = await ssh_manager.list_directory(path)
@@ -118,10 +130,10 @@ async def list_dir(id: str = Body(...), path: str = Body(".")):
 @agv_web_router.get("/download")
 async def download_file(id: str, filepath: str):
     """下载文件到本地（保留原有功能）"""
-    ssh_manager = SSHManager.get_ssh_manager(id)
+    ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
     if not ssh_manager:
         return {"success": False, "error": "连接失败, id不存在"}
-    if not validate_remote_path(filepath):
+    if not _ssh.validate_remote_path(filepath):
         return {"success": False, "error": f"无效的路径: {filepath}"}
     try:
         await ssh_manager.download_file(filepath, download_path)
@@ -133,10 +145,10 @@ async def download_file(id: str, filepath: str):
 @agv_web_router.post("/stream_download")
 async def stream_download_file(id: str = Body(...), filepath: str = Body(...)):
     """流式下载文件到浏览器"""
-    ssh_manager = SSHManager.get_ssh_manager(id)
+    ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
     if not ssh_manager:
         return json_response(error="连接失败, id不存在")
-    if not validate_remote_path(filepath):
+    if not _ssh.validate_remote_path(filepath):
         return json_response(error=f"无效的路径: {filepath}")
 
     # 获取文件名
@@ -221,9 +233,11 @@ async def yuv2pngfile(filename):
     :param filename: 已下载到本地的 YUV 文件名（不含路径）
     :return: PNG 图像流
     """
+    from util.codec.yuv2png import y_only_to_rgb_stream
+
     if not filename.endswith(".yuv"):
         return json_response(error=f"仅支持yuv文件格式: {filename}")
-    if not validate_local_path(filename) or "/" in filename or "\\" in filename:
+    if not _ssh.validate_local_path(filename) or "/" in filename or "\\" in filename:
         return json_response(error=f"无效的路径: {filename}")
     file = download_path / filename
     if not file.exists():
@@ -246,13 +260,15 @@ async def remote_file_view(
     :param astxt: 是否将文件内容作为文本返回
     :return: 文件内容流或png图像流
     """
+    from util.codec.yuv2png import y_only_to_rgb_stream
+
     file_ext = pathlib.PurePath(filepath).suffix
     if file_ext == ".yuv":
         yuv2png = True
-    ssh_manager = SSHManager.get_ssh_manager(id)
+    ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
     if not ssh_manager:
         return json_response(error="连接失败, id不存在")
-    if not validate_remote_path(filepath):
+    if not _ssh.validate_remote_path(filepath):
         return json_response(error=f"无效的路径: {filepath}")
     if yuv2png and not filepath.endswith(".yuv"):
         return json_response(error=f"仅支持yuv文件格式: {filepath}")
@@ -314,10 +330,10 @@ async def decode_dmdtx_file(file: UploadFile = File(...)):
 @agv_web_router.post("/decode_remote_dmdtx_file")
 async def decode_remote_dmdtx_file(id: str = Body(...), filepath: str = Body(...)):
     return json_response(error="该接口已弃用", code=200)
-    ssh_manager = SSHManager.get_ssh_manager(id)
+    ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
     if not ssh_manager:
         return json_response(error="连接失败, id不存在")
-    if not validate_remote_path(filepath):
+    if not _ssh.validate_remote_path(filepath):
         return json_response(error=f"无效的路径: {filepath}")
 
     try:
@@ -391,7 +407,7 @@ async def cam_get_yuv(id: str = Body(...), idx: int = Body(0)):
         idx = int(idx)
         if idx < 0:
             return {"success": False, "error": "未知 idx"}
-        ssh_manager = SSHManager.get_ssh_manager(id)
+        ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
         if not ssh_manager:
             return {"success": False, "error": "连接失败, id不存在"}
 
@@ -405,7 +421,7 @@ async def cam_get_yuv(id: str = Body(...), idx: int = Body(0)):
 async def rm_tdcl(id: str = Body(..., embed=True)):
     """删除yuv"""
     try:
-        ssh_manager = SSHManager.get_ssh_manager(id)
+        ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
         if not ssh_manager:
             return {"success": False, "error": "连接失败, id不存在"}
         success, output = await ssh_manager.rm_tdcl()

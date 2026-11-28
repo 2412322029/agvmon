@@ -13,7 +13,8 @@ from util.core.logger import logger
 from util.core.paths import DATA_DIR, TOOL_DIR, UTIL_DIR
 from util.logs.parse_agvlog import output_name_for, parse_file
 from util.net.rcs_web_api import RcsWebApi
-from util.net.ssh import SSHManager
+# SSHManager 依赖 asyncssh，只有下载 AGV 日志 / 远程列目录时才需要，
+# 延迟到对应函数内导入，避免仅打开日志分析页就加载整套 SSH 库。
 
 agv_log_dir = os.path.join(DATA_DIR, "agvlog")
 if not os.path.exists(agv_log_dir):
@@ -483,6 +484,8 @@ async def download_agv_logs(
     : prefix: 日志文件路径前缀，默认"/mnt/agv_log/"
     :return: 下功下载的文件列表
     """
+    from util.net.ssh import SSHManager
+
     if "." not in ip_or_carid and 0 < len(ip_or_carid) < 6:
         ip = await getip_from_carid(ip_or_carid)
     else:
@@ -563,6 +566,8 @@ async def download_agv_logs(
 
 async def lsagv(ip_or_carid, path="/mnt"):
     #TODO path需做安全过滤
+    from util.net.ssh import SSHManager
+
     if "." not in ip_or_carid and 0 < len(ip_or_carid) < 6:
         ip = await getip_from_carid(ip_or_carid)
     else:

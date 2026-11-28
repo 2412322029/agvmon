@@ -10,6 +10,7 @@ from fastapi.websockets import WebSocketDisconnect
 
 from backend.api import rcmsapi
 from util.core.config import cfg, r
+from util.net.rcs_udp_monitor import get_block_cells
 
 logger = logging.getLogger(__name__)
 
@@ -188,13 +189,17 @@ async def broadcast_robot_status(rdstag):
                     except (orjson.JSONDecodeError, UnicodeDecodeError):
                         continue
 
-            if robots:
+            # RCS 4.x 封锁区来自 EXMQ 实时进程的 UDP 周期采样快照；没有实时车时也要推送
+            block_cells = get_block_cells(rdstag)
+
+            if robots or block_cells or local_connections:
                 message = orjson.dumps(
                     {
                         "type": "ROBOT_STATUS",
                         "timestamp": time.time(),
                         # "task": taskinfo,
                         "data": robots,
+                        "blockCells": block_cells,
                         "active_connections": ws_get_connection_count(),
                         "active_connections_detail": ws_detail_gen(),
                     }

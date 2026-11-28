@@ -9,6 +9,12 @@ host = "https://192.168.6.21"
 wcs_rest_api = "http://172.27.6.43:8090"
 wcs_log_base = "http://172.27.6.45:8096"
 map_code = "BB"
+# 封锁区由 RCS 监控服务的 UDP RCS$ 报文下发；EXMQ 实时进程按间隔周期采样
+monitor_udp_enabled = true
+monitor_udp_host = "192.168.6.24"
+monitor_udp_port = 8990
+# 采样间隔（秒）：每次注册接收端后短暂采集，不再常驻监听 UDP
+monitor_udp_interval = 15
 username = "twh"
 password = "Hik@123456"
 

@@ -194,7 +194,8 @@ def Map_info_update(
         if not api.rcsdata:
             logger.warning("rcs数据为空 重新构建缓存")
             api = RcmsApi()
-            api.build_from_cache()
+            # 实时进程只需要 RCS 列表，不需要完整拓扑地图
+            api.build_from_cache(include_map=False)
 
         rdstag = cfg.get("rcms.host").split("://")[1].replace(":", "-")
         message_count = 0

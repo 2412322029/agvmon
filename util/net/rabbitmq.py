@@ -197,5 +197,5 @@ def run_rabbitmq_server(api: RcmsApi):
 # 示例用法
 if __name__ == "__main__":
     api = RcmsApi()
-    api.build_from_cache()
+    api.build_from_cache(include_map=False)
     run_rabbitmq_server(api)

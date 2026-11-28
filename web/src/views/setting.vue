@@ -532,6 +532,10 @@ const FIELD_META = {
   'rcms.wcs_rest_api': { label: 'WCS REST API', desc: '旧 WCS 仓储控制系统接口地址（扩展工具使用）', hint: 'http(s)://host:port' },
   'rcms.wcs_log_base': { label: 'WCS 日志服务', desc: '旧 WCS 日志查询服务地址（扩展工具使用）', hint: 'http(s)://host:port' },
   'rcms.map_code': { label: '默认地图代码', desc: '首页/地图监控默认加载的地图，如 BB' },
+  'rcms.monitor_udp_enabled': { label: '封锁区 UDP 采样', desc: 'EXMQ 实时数据不含封锁区；启用后由实时进程周期性通过 UDP 采集封锁区，用于地图监控显示红色封锁区域' },
+  'rcms.monitor_udp_host': { label: '封锁区 UDP 地址', desc: 'RCS 监控服务地址（UDP RCS$ 报文的来源），通常是 RCS 服务器 IP', hint: '如 192.168.6.24' },
+  'rcms.monitor_udp_port': { label: '封锁区 UDP 端口', desc: 'RCS 监控服务注册端口', hint: '默认 8990' },
+  'rcms.monitor_udp_interval': { label: '封锁区采样间隔', desc: '使用 EXMQ 实时数据时，每隔多少秒通过 UDP 采样一次封锁区；连续收不到报文时按指数退避，最长 120 秒；其余时间不再常驻监听', hint: '单位：秒，默认 15' },
   'rcms.username': { label: 'RCS 4.x 用户名', desc: '登录 RCS Portal 的账号' },
   'rcms.password': { label: 'RCS 4.x 密码', desc: '登录 RCS Portal 的密码，非本机访问时隐藏' },
 
@@ -701,6 +705,10 @@ const FIELD_ORDER = {
   'rcms.username': 1,
   'rcms.password': 2,
   'rcms.map_code': 3,
+  'rcms.monitor_udp_enabled': 4,
+  'rcms.monitor_udp_host': 5,
+  'rcms.monitor_udp_port': 6,
+  'rcms.monitor_udp_interval': 7,
 
   'realtime.source': 10,
   'zmq_auto': 11,

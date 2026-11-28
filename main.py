@@ -548,4 +548,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        # Ctrl+C 发生在参数解析、构建或服务启动阶段时，默认会打印整段堆栈。
+        # 统一安静退出，130 是终端中断的惯用退出码。
+        try:
+            print("\n已中断", file=sys.stderr)
+        except Exception:
+            pass
+        sys.exit(130)

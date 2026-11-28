@@ -22,10 +22,11 @@ import json
 import logging
 import pathlib
 import re
+import socket
 import threading
 import time
 from datetime import datetime
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -55,6 +56,39 @@ _AMR_TYPES_TTL = 600.0
 _AMR_TYPES_LOCK = threading.Lock()
 # 这些 JSON 也包含 mapInfo/pointList，但不是独立地图文件
 _SKIP_NAMES = {"sharemapdata_dict.json", "mapdata.json"}
+# 离线时先探测 RCS 是否可达，避免每次打开地图都等 HTTP 连接超时（约 20 秒）
+_RCS_PROBE_TIMEOUT = 1.2
+
+
+def _rcs_target() -> tuple[str, int] | None:
+    """返回 RCS 服务的主机/端口（用于快速可达性探测）。"""
+    host = str(cfg.get("rcms.host") or cfg.get("rcms.rcms_rest_api") or "").strip()
+    if not host:
+        return None
+    if "://" not in host:
+        host = "https://" + host
+    try:
+        parts = urlsplit(host)
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.hostname, port
+
+
+def _rcs_reachable() -> bool:
+    """TCP 探测 RCS 是否可达；不可达时各接口直接走本地缓存。"""
+    target = _rcs_target()
+    if target is None:
+        return False
+    try:
+        with socket.create_connection(target, timeout=_RCS_PROBE_TIMEOUT):
+            return True
+    except OSError:
+        return False
 
 
 def _get_api4() -> Rcs4Api:
@@ -185,6 +219,9 @@ def _configured_host_label() -> str:
 
 def _live_map_entries() -> tuple[list[dict], str | None]:
     """从 RCS 4.x 查询地图列表；失败时返回 (None, 错误信息)。"""
+    if not _rcs_reachable():
+        logger.info("RCS 4.x 不可达，地图列表直接使用本地缓存")
+        return [], "RCS 服务不可达，已使用本地缓存地图"
     try:
         maps = _get_api4().find_map_list()
     except Exception as exc:  # 网络/登录失败时回退本地缓存
@@ -217,21 +254,46 @@ def _cached_map_path(map_code: str) -> pathlib.Path:
     return _CACHE_ROOT / _host_dir_name() / safe_code / "map.json"
 
 
+def _any_cached_map(map_code: str) -> pathlib.Path | None:
+    """在任意缓存目录中查找同代码地图（切换过 RCS 地址后仍能离线使用）。"""
+    safe_code = re.sub(r"[^A-Za-z0-9_.-]", "_", map_code) or "map"
+    candidates: list[pathlib.Path] = []
+    for path in _CACHE_ROOT.glob(f"*/{safe_code}/map.json"):
+        try:
+            if path.is_file() and _looks_like_json_topology(path):
+                candidates.append(path)
+        except OSError:
+            continue
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item.stat().st_mtime)
+
+
 def _fetch_live_map(map_code: str) -> pathlib.Path:
     """获取 RCS 4.x 地图并缓存为 map.json；失败时回退已有缓存。"""
     target = _cached_map_path(map_code)
+    if not _rcs_reachable():
+        cached = target if target.is_file() else _any_cached_map(map_code)
+        if cached is not None and _looks_like_json_topology(cached):
+            logger.info("RCS 4.x 不可达，地图 %s 使用本地缓存 %s", map_code, cached)
+            return cached
+        raise HTTPException(
+            status_code=503, detail=f"RCS 服务不可达，且本地没有地图 {map_code} 的缓存"
+        )
+
     with _MAP_FETCH_LOCK:
         try:
             content = _get_api4().export_map_content(map_code)
         except Exception as exc:
-            if target.is_file() and _looks_like_json_topology(target):
+            cached = target if target.is_file() else _any_cached_map(map_code)
+            if cached is not None and _looks_like_json_topology(cached):
                 logger.warning(
                     "获取 RCS 4.x 地图 %s 失败，使用本地缓存 %s: %s",
                     map_code,
-                    target,
+                    cached,
                     exc,
                 )
-                return target
+                return cached
             raise HTTPException(
                 status_code=502, detail=f"获取 RCS 4.x 地图 {map_code} 失败: {exc}"
             ) from exc
@@ -249,7 +311,13 @@ def list_json_topology_maps():
     """列出 RCS 4.x 地图；接口不可用时回退本地缓存（按修改时间倒序）。"""
     live, error = _live_map_entries()
     if live:
-        return {"files": live, "count": len(live), "source": "rcs4", "error": error}
+        return {
+            "files": live,
+            "count": len(live),
+            "source": "rcs4",
+            "offline": False,
+            "error": error,
+        }
 
     files = []
     for path in _iter_map_files():
@@ -258,7 +326,13 @@ def list_json_topology_maps():
         except OSError:
             continue
     files.sort(key=lambda item: item["mtime"], reverse=True)
-    return {"files": files, "count": len(files), "source": "cache", "error": error}
+    return {
+        "files": files,
+        "count": len(files),
+        "source": "cache",
+        "offline": True,
+        "error": error,
+    }
 
 
 @json_topology_router.get("/raw")
@@ -296,6 +370,13 @@ def get_json_topology_raw(
 @json_topology_router.get("/map_elements")
 def get_map_elements():
     """地图元素代码 → 名称（RCS 4.x mapEleConf/findAllMapElement）。"""
+    if not _rcs_reachable():
+        return {
+            "elements": {},
+            "count": 0,
+            "success": False,
+            "error": "RCS 服务不可达，使用前端内置元素名称",
+        }
     try:
         elements = _get_api4().find_map_elements()
         return {"elements": elements, "count": len(elements), "success": True}
@@ -319,6 +400,15 @@ def get_amr_types():
     with _AMR_TYPES_LOCK:
         if _AMR_TYPES and now - _AMR_TYPES_AT < _AMR_TYPES_TTL:
             return {"types": dict(_AMR_TYPES), "count": len(_AMR_TYPES), "success": True}
+    if not _rcs_reachable():
+        with _AMR_TYPES_LOCK:
+            cached = dict(_AMR_TYPES)
+        return {
+            "types": cached,
+            "count": len(cached),
+            "success": False,
+            "error": "RCS 服务不可达，使用缓存/默认机器人类型",
+        }
     try:
         raw = _get_api4().find_amr_types()
         types: dict[str, dict] = {}

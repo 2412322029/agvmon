@@ -57,6 +57,25 @@ def _legacy_task_status(status) -> str:
     return _TASK_STATUS_TO_LEGACY.get(str(status), str(status))
 
 
+# RCS 在任务已结束/不存在时返回的提示；此时本地记录的移动任务已失效
+_TASK_GONE_HINTS = (
+    "任务不存在",
+    "任务已不存在",
+    "不存在该任务",
+    "任务已结束",
+    "任务已完成",
+    "任务已取消",
+    "task not exist",
+    "task does not exist",
+    "task not found",
+)
+
+
+def _is_task_gone_message(message) -> bool:
+    text = str(message or "").lower()
+    return any(hint in text for hint in _TASK_GONE_HINTS)
+
+
 def _parse_dt(value):
     if not value:
         return None
@@ -144,8 +163,8 @@ def _map_sub_task(item: dict) -> dict:
 class RcsWebApi:
     """RCS 4.x 客户端（任务/AGV 查询 + 已确认的控制动作）。
 
-    已接入的控制：MOVE_AMR 移动、暂停/继续、举起/放下。
-    其他 3.x 控制接口（取消任务、强制释放等）仍未迁移，请使用 RCS Portal。
+    已接入的控制：MOVE_AMR 移动、暂停/继续、举起/放下、取消客户端任务。
+    其他 3.x 控制接口（强制释放等）仍未迁移，请使用 RCS Portal。
     """
 
     def __init__(self, base_url=None, username=None, password=None):
@@ -536,6 +555,7 @@ class RcsWebApi:
         x_mm: int,
         y_mm: int,
         amr_category: str = "LMR",
+        task_uid: str | None = None,
     ):
         """下发 MOVE_AMR 移动任务（RCS 4.x amrControlBS，参考 HAR）。"""
         return await asyncio.to_thread(
@@ -545,7 +565,77 @@ class RcsWebApi:
             x_mm,
             y_mm,
             amr_category,
+            task_uid,
         )
+
+    async def cancel_move_task(
+        self, amr_code="", task_uid="", map_code=""
+    ):
+        """取消由 agvmon / MonitorClient 下发的客户端任务。
+
+        参考 MonitorClient 4.4.2 实测报文（``CANCEL_TASK_REQ``）。优先走
+        RTAS 的 ``amrControlBS``（agvmon 下发任务使用同一通道），失败后再
+        尝试 MonitorClient 的 RCMS ``amrControl`` 通道。
+        """
+        code = str(amr_code or "").strip()
+        uid = str(task_uid or "").strip()
+        if not uid:
+            return {
+                "success": False,
+                "code": -1,
+                "message": "未指定要取消的任务编号",
+                "data": None,
+            }
+        default_map = str(map_code or cfg.get("rcms.map_code") or "")
+
+        def _sync():
+            errors: list[str] = []
+            for channel in ("rtas", "rcms"):
+                try:
+                    raw = self.api4.cancel_task(uid, default_map, channel)
+                except Exception as exc:
+                    errors.append(f"{channel}: {exc}")
+                    continue
+                inner = raw
+                if isinstance(raw, str):
+                    try:
+                        inner = json.loads(raw)
+                    except (TypeError, ValueError):
+                        inner = {}
+                inner = inner if isinstance(inner, dict) else {}
+                inner_code = str(inner.get("code", "")).strip()
+                detail = str(inner.get("message") or "").strip()
+                if inner_code and inner_code != "0":
+                    errors.append(
+                        f"{channel}: {detail or f'code={inner_code}'}"
+                    )
+                    continue
+                return {
+                    "success": True,
+                    "code": 0,
+                    "message": "已取消移动任务",
+                    "data": raw,
+                    "channel": channel,
+                }
+            # 任务已结束/不存在时 RCS 会返回“任务不存在”，此时取消已无意义：
+            # 视为完成并清掉本地记录，避免页面一直显示可取消的移动任务。
+            if errors and any(_is_task_gone_message(err) for err in errors):
+                return {
+                    "success": True,
+                    "code": 0,
+                    "taskGone": True,
+                    "message": "该移动任务已不存在（可能已完成或已取消），已移除当前移动任务",
+                    "data": {"amrCode": code, "taskUid": uid, "errors": errors},
+                }
+            return {
+                "success": False,
+                "code": -1,
+                "message": "取消移动任务失败："
+                + ("；".join(errors) if errors else "RCS 未返回成功"),
+                "data": {"amrCode": code, "taskUid": uid, "errors": errors},
+            }
+
+        return await asyncio.to_thread(_sync)
 
     async def check_is_rolling(self, trans_task_nums):
         """检查任务是否正在滚动执行（RCS 4.x 控制接口未接入）"""

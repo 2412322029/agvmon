@@ -41,7 +41,7 @@ const router = createRouter({
       path: '/map',
       name: 'map',
       meta: {
-        disc: '地图',
+        disc: 'TOP 地图属性',
       },
       component: () => import('../views/MapView.vue'),
     },

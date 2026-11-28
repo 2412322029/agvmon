@@ -9,7 +9,6 @@ from pydantic import BaseModel, Field
 # from backend.api.rcswebapi import refresh_rcs_api
 from util.core.config import cfg, r
 from util.core.process import pid_is_running, terminate_pid
-from util.codec.xml2json import safe_lxml_parse
 
 # 导入异常日志数据库
 from .exception_log import ExceptionLogDB
@@ -21,11 +20,12 @@ except RuntimeError:
     pass  # 如果已经设置过则跳过
 
 from util.net.rcms_api import RcmsApi
-from util.net.zeromq import Map_info_update
 
 # 创建RcmsApi实例
 rapi = RcmsApi()
-rapi.build_from_cache()
+# 启动时只加载轻量缓存；完整拓扑地图由 /sharemapdata 等接口按需读取，
+# 避免 12MB 的 sharemapdata_dict.json 常驻内存（解析后可达数十 MB）。
+rapi.build_from_cache(include_map=False)
 
 # 工具函数：获取Redis实例和rdstag
 def get_redis_and_rdstag():
@@ -78,10 +78,12 @@ def _sync_legacy_globals():
 
 # 全局函数，用于在子进程中启动Map_info_update（ZeroMQ 数据源）
 def start_map_update_process():
+    # ZeroMQ 实时进程不在地图页使用，延迟导入避免 Web 主进程常驻 zmq
+    from util.net.zeromq import Map_info_update
     from util.net.rcms_api import RcmsApi
 
     fresh_rapi = RcmsApi()
-    fresh_rapi.build_from_cache()
+    fresh_rapi.build_from_cache(include_map=False)
     Map_info_update(fresh_rapi, show_count=False)
 
 
@@ -460,6 +462,8 @@ def find_remove_agv_api():
 def build_rcms_from_cache_api():
     try:
         retmsg = rapi.build_from_cache()
+        # 完整拓扑 JSON 已验证可读；Web 进程只需要轻量结构，避免常驻数十 MB
+        rapi.sharemapdata_dict = {}
     except Exception as e:
         return {"message": "error", "errors": [str(e)]}
     if retmsg:
@@ -473,6 +477,8 @@ def build_rcms_from_raw_api(request: Request):
     try:
         rapi.fake = request.query_params.get("fake", default=False) == "true"
         rapi.build_from_raw()
+        # 缓存已写入磁盘，Web 进程不再保留完整拓扑 JSON
+        rapi.sharemapdata_dict = {}
     except Exception as e:
         return {"message": "error", "errors": [str(e)]}
     retmsg = []
@@ -495,7 +501,7 @@ def build_rcms_from_raw_api(request: Request):
 def genmap_api():
     """生成地图图片（PNG + SVG，仅 3.x XML 地图支持）"""
     try:
-        rapi.build_from_cache()
+        rapi.load_map_from_cache(load_dict=False)
         if not isinstance(rapi.sharemapdata, str):
             return {
                 "message": "RCS 4.x 地图为拓扑 JSON，暂不支持生成 3.x 风格地图图片",
@@ -536,6 +542,9 @@ def transport_api():
 @rcms_router.get("/sharemapdata")
 def get_sharemapdata_api():
     if not rapi.sharemapdata:
+        # 离线时优先使用本地缓存，避免每次都等 RCS 连接超时
+        rapi.load_map_from_cache(load_dict=False)
+    if not rapi.sharemapdata:
         try:
             if not rapi.maplist:
                 rapi.find_map_list_by_rcs_code("")
@@ -543,10 +552,13 @@ def get_sharemapdata_api():
                 (rapi.maplist or [{}])[0].get("code", "")
             )
             if map_code:
-                rapi.get_share_map_data_info(map_code)
+                # 只保留页面需要的轻量结构，不缓存完整拓扑 JSON
+                rapi.get_share_map_data_info(map_code, keep_dict=False)
         except Exception as e:
             return {"message": str(e), "success": False}
     if isinstance(rapi.sharemapdata, str):
+        from util.codec.xml2json import safe_lxml_parse
+
         return safe_lxml_parse(xml_string=rapi.sharemapdata)
     return rapi.sharemapdata
 

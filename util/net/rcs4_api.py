@@ -6,7 +6,7 @@
 - 通过 Portal ``/unify/basic/api`` 登录（protocolToken + challengeCode + login）
 - 提供地图、AMR、任务、报警、设备类型等**查询**接口
 - 仅实现现场已确认的控制报文：MOVE_AMR 移动、暂停/继续 AMR、
-  举起/放下 AMR（其他取消任务、强制释放等控制动作仍未接入）
+  举起/放下 AMR、取消客户端任务（其他强制释放等控制动作仍未接入）
 
 接口字段参考现场 HAR（``D:\\24123\\Desktop\\hik\\cfg``）以及 RCS 4.4 前端资源。
 """
@@ -486,6 +486,7 @@ class Rcs4Api:
         x_mm: int | str,
         y_mm: int | str,
         amr_category: str = "LMR",
+        task_uid: str | None = None,
     ):
         """下发 MOVE_AMR 移动任务（参考 HAR 的 amrControlBS 报文）。
 
@@ -497,6 +498,7 @@ class Rcs4Api:
             x_mm=x_mm,
             y_mm=y_mm,
             amr_category=amr_category,
+            task_uid=task_uid,
         )
         return self._request(
             "POST",
@@ -555,6 +557,38 @@ class Rcs4Api:
         return self._request(
             "POST",
             f"{RTAS_WEB}/clientService/amrControlBS",
+            json_body=payload,
+            timeout=max(self.timeout, 15.0),
+        )
+
+    def cancel_task(
+        self,
+        task_uid: str,
+        map_code: str = "",
+        channel: str = "rtas",
+    ):
+        """取消 MOVE_AMR 等客户端任务（``CANCEL_TASK_REQ``）。
+
+        ``channel="rtas"`` 使用 Web/agvmon 下发任务的通道
+        ``/rcs/rtas/web/clientService/amrControlBS``；``channel="rcms"``
+        使用 MonitorClient 的 ``/rcs/rcms/web/clientService/amrControl``。
+        两者请求体相同，需使用下发时返回的完整 ``taskUid``。
+
+        属于控制接口，调用方必须先经过界面确认。
+        """
+        uid = str(task_uid or "").strip()
+        if not uid:
+            raise Rcs4ApiError("取消任务缺少 taskUid")
+        code = str(map_code or cfg.get("rcms.map_code") or "").strip()
+        payload = build_cancel_task_payload(uid, code)
+        path = (
+            f"{RTAS_WEB}/clientService/amrControlBS"
+            if str(channel).lower() == "rtas"
+            else f"{RCMS_WEB}/clientService/amrControl"
+        )
+        return self._request(
+            "POST",
+            path,
             json_body=payload,
             timeout=max(self.timeout, 15.0),
         )
@@ -761,6 +795,33 @@ def build_move_amr_payload(
     }
 
 
+def build_cancel_task_payload(task_uid: str, map_code: str) -> dict:
+    """构造 RCS 4.x 取消任务报文（``CANCEL_TASK_REQ``）。
+
+    参考 MonitorClient 4.4.2 实测报文（``/amrControl``）::
+
+        {"content": "AMR任务取消:<taskUid>", "mapCode": "BB",
+         "requestMsg": "{\"data\":[{\"taskUid\":\"...\"}],
+                         \"mapCode\":\"BB\",\"msgType\":\"CANCEL_TASK_REQ\"}"}
+
+    ``taskUid`` 必须使用下发任务时返回的完整编号（MonitorClient 生成的
+    任务带 ``_CLS`` 后缀，agvmon 下发的为 32 位十六进制）。
+    """
+    uid = str(task_uid or "").strip()
+    request_msg = {
+        "data": [{"taskUid": uid}],
+        "mapCode": map_code,
+        "msgType": "CANCEL_TASK_REQ",
+    }
+    return {
+        "content": f"AMR任务取消:{uid}",
+        "mapCode": map_code,
+        "requestMsg": json.dumps(
+            request_msg, ensure_ascii=False, separators=(",", ":")
+        ),
+    }
+
+
 def build_lift_amr_payload(
     amr_code: str,
     map_code: str,
@@ -881,6 +942,7 @@ def _parse_area_color(raw: str) -> tuple[int, int, int, int]:
 __all__ = [
     "Rcs4Api",
     "Rcs4ApiError",
+    "build_cancel_task_payload",
     "build_move_amr_payload",
     "build_sharemap_from_rcs4",
 ]
