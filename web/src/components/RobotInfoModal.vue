@@ -6,11 +6,14 @@
  * - 静态信息：/api/rcs_web/robot_detail -> RCS 4.x amr/page
  * - 实时信息：同一个接口里的 robot/query，页面上的 WebSocket 数据优先
  * - 控制：/api/rcs_web/stopagv -> RCS 4.x amrMeddle/pauseAmr
+ *         /api/rcs_web/lift_amr -> RCS 4.x clientService/amrControlBS
+ *         （DIRECT_CONTROL_AMR_REQ，举起/放下）
  */
 import {
-  NAlert, NButton, NModal, NPopconfirm, NScrollbar, NSpin, NTag, NText, useMessage,
+  NAlert, NButton, NModal, NScrollbar, NSpin, NTag, NText, useDialog, useMessage,
 } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
+import { isLmrCategory } from '../composables/robotType.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -20,6 +23,7 @@ const props = defineProps({
 const emit = defineEmits(['update:show', 'changed'])
 
 const message = useMessage()
+const dialog = useDialog()
 const loading = ref(false)
 const acting = ref('')
 const detail = ref(null)
@@ -92,6 +96,8 @@ const category = computed(
     amr.value.amrCategory ||
     '-',
 )
+// 只有 LMR 潜伏机器人支持举升/下降
+const isLmr = computed(() => isLmrCategory(category.value))
 const mapLabel = computed(() => {
   const code = liveMapCode.value || '-'
   const name = amr.value.currentMapName || amr.value.mapName || ''
@@ -303,6 +309,70 @@ async function sendPause(stop) {
   }
 }
 
+async function sendLift(action) {
+  if (!robotId.value || acting.value) return
+  if (!isLmr.value) {
+    message.warning('仅 LMR 潜伏机器人支持举起/放下')
+    return
+  }
+  const label = action === 'lift' ? '举起' : '放下'
+  acting.value = action
+  try {
+    const resp = await fetch('/api/rcs_web/lift_amr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        amr_code: robotId.value,
+        action,
+        map_code: fallbackMapCode.value || liveMapCode.value,
+      }),
+    })
+    const data = await resp.json()
+    if (data?.code === 0 || data?.success) {
+      message.success(data.message || `已下发${label}指令`)
+      emit('changed', { amrCode: robotId.value, action })
+      await loadDetail()
+    } else {
+      message.error(data?.message || `${label}失败`)
+    }
+  } catch (error) {
+    message.error(`${label}失败：${error.message}`)
+  } finally {
+    acting.value = ''
+  }
+}
+
+function confirmPause(stop) {
+  if (!robotId.value || acting.value) return
+  dialog.warning({
+    title: stop ? '暂停 AMR' : '继续 AMR',
+    content: stop
+      ? `确认暂停机器人 ${robotId.value}？暂停后当前任务会停止执行。`
+      : `确认让机器人 ${robotId.value} 继续执行任务？`,
+    positiveText: stop ? '确认暂停' : '确认继续',
+    negativeText: '取消',
+    onPositiveClick: () => sendPause(stop),
+  })
+}
+
+function confirmLift(action) {
+  if (!robotId.value || acting.value) return
+  if (!isLmr.value) {
+    message.warning('仅 LMR 潜伏机器人支持举起/放下')
+    return
+  }
+  const label = action === 'lift' ? '举起' : '放下'
+  dialog.warning({
+    title: `${label} AMR`,
+    content: action === 'lift'
+      ? `确认对机器人 ${robotId.value} 执行「举起」？该指令会直接控制现场设备，请确认机器人周围安全。`
+      : `确认对机器人 ${robotId.value} 执行「放下」？请确认货架/载具已放稳，周围无人。`,
+    positiveText: `确认${label}`,
+    negativeText: '取消',
+    onPositiveClick: () => sendLift(action),
+  })
+}
+
 watch(
   [() => props.show, robotId],
   ([show]) => {
@@ -418,33 +488,47 @@ watch(
     <template #footer>
       <div class="footer-actions">
         <NButton size="small" secondary :loading="loading" @click="loadDetail">刷新</NButton>
+        <NButton
+          size="small"
+          type="warning"
+          :disabled="!isOnline || isPaused || Boolean(acting)"
+          :loading="acting === 'pause'"
+          @click="confirmPause(true)"
+        >
+          暂停
+        </NButton>
+        <NButton
+          size="small"
+          type="primary"
+          :disabled="!isOnline || !isPaused || Boolean(acting)"
+          :loading="acting === 'resume'"
+          @click="confirmPause(false)"
+        >
+          继续
+        </NButton>
+        <NButton
+          v-if="isLmr"
+          size="small"
+          type="warning"
+          secondary
+          :disabled="!isOnline || Boolean(acting)"
+          :loading="acting === 'lift'"
+          @click="confirmLift('lift')"
+        >
+          举起
+        </NButton>
+        <NButton
+          v-if="isLmr"
+          size="small"
+          type="warning"
+          secondary
+          :disabled="!isOnline || Boolean(acting)"
+          :loading="acting === 'lower'"
+          @click="confirmLift('lower')"
+        >
+          放下
+        </NButton>
         <NButton size="small" @click="visible = false">关闭</NButton>
-        <NPopconfirm @positive-click="sendPause(true)">
-          <template #trigger>
-            <NButton
-              size="small"
-              type="warning"
-              :disabled="!isOnline || isPaused || Boolean(acting)"
-              :loading="acting === 'pause'"
-            >
-              暂停
-            </NButton>
-          </template>
-          确认暂停机器人 {{ robotId || '-' }}？暂停后当前任务会停止执行。
-        </NPopconfirm>
-        <NPopconfirm @positive-click="sendPause(false)">
-          <template #trigger>
-            <NButton
-              size="small"
-              type="primary"
-              :disabled="!isOnline || !isPaused || Boolean(acting)"
-              :loading="acting === 'resume'"
-            >
-              继续
-            </NButton>
-          </template>
-          确认让机器人 {{ robotId || '-' }} 继续执行任务？
-        </NPopconfirm>
       </div>
     </template>
   </NModal>

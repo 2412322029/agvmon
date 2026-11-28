@@ -8,11 +8,12 @@ import {
   NDivider, NDrawer,
   NEmpty, NFlex,
   NForm,
-  NFormItem, NInput, NInputNumber, NModal, NPopconfirm, NProgress, NRadioButton, NRadioGroup, NScrollbar, NSelect,
-  NSpace, NSwitch, NTabPane, NTabs, NTag, NText, useLoadingBar, useMessage
+  NFormItem, NInput, NInputNumber, NModal, NProgress, NRadioButton, NRadioGroup, NScrollbar, NSelect,
+  NSpace, NSwitch, NTabPane, NTabs, NTag, NText, useDialog, useLoadingBar, useMessage
 } from 'naive-ui'
 import { UAParser } from 'ua-parser-js'
 import { computed, h, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { isLmrRobot } from '@/composables/robotType'
 import { useTimeOffset } from '@/composables/timeOffset'
 const robotImgUrl = computed(() => location.origin + '/api/robot_img/online.png')
 const robotoffImgUrl = computed(() => location.origin + '/api/robot_img/offline.png')
@@ -53,6 +54,7 @@ const canvasWidth = ref((drawerWidth.value === '500px') ? 450 : 350)
 // 初始化loading bar
 const loadingBar = useLoadingBar()
 const message = useMessage()
+const dialog = useDialog()
 const { timeOffsetSeconds } = useTimeOffset()
 const isConnected = ref(false)
 const ws = ref(null)
@@ -120,6 +122,8 @@ const selectedRobotPaused = computed(() => {
   if (robot.stop !== undefined) return Boolean(robot.stop)
   return String(robot.status || '').includes('暂停')
 })
+// 只有 LMR 潜伏机器人支持举升/下降
+const selectedRobotIsLmr = computed(() => isLmrRobot(selectedRobot.value, amrTypes.value))
 const selectedPathCount = computed(() => {
   const paths = selectedRobot.value?.paths
   const count =
@@ -706,6 +710,62 @@ const stopagv = async (agvcode = "", stop = false, mapcode = "") => {
     message.error(data.message || '操作失败')
   }
 }
+const liftagv = async (agvcode = "", action = "lift", mapcode = "") => {
+  if (!selectedRobotIsLmr.value) {
+    message.warning('仅 LMR 潜伏机器人支持举起/放下')
+    return
+  }
+  const label = action === "lift" ? "举起" : "放下"
+  const response = await fetch('/api/rcs_web/lift_amr', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      "amr_code": agvcode,
+      "action": action,
+      "map_code": mapcode
+    })
+  })
+  const data = await response.json()
+
+  if (data.code == 0 || data.success) {
+    message.success(data.message || `已下发${label}指令`)
+  } else {
+    message.error(data.message || `${label}失败`)
+  }
+}
+const confirmStopagv = (stop) => {
+  const robot = selectedRobot.value
+  if (!robot) return
+  dialog.warning({
+    title: stop ? '暂停机器人' : '继续机器人',
+    content: stop
+      ? `确认暂停机器人 ${robot.RobotId}？暂停后当前任务会停止执行。`
+      : `确认让机器人 ${robot.RobotId} 继续执行任务？`,
+    positiveText: stop ? '确认暂停' : '确认继续',
+    negativeText: '取消',
+    onPositiveClick: () => stopagv(robot.RobotId, stop, robot.map_code),
+  })
+}
+const confirmLiftagv = (action) => {
+  const robot = selectedRobot.value
+  if (!robot) return
+  if (!selectedRobotIsLmr.value) {
+    message.warning('仅 LMR 潜伏机器人支持举起/放下')
+    return
+  }
+  const label = action === "lift" ? "举起" : "放下"
+  dialog.warning({
+    title: `${label} AMR`,
+    content: action === "lift"
+      ? `确认对机器人 ${robot.RobotId} 执行「举起」？该指令会直接控制现场设备，请确认机器人周围安全。`
+      : `确认对机器人 ${robot.RobotId} 执行「放下」？请确认货架/载具已放稳，周围无人。`,
+    positiveText: `确认${label}`,
+    negativeText: '取消',
+    onPositiveClick: () => liftagv(robot.RobotId, action, robot.map_code),
+  })
+}
 const removeagv = async (agvcode = "") => {
   const response = await fetch('/api/rcms/remove_agv_status?robot_id=' + agvcode, {
     method: 'DELETE',
@@ -1093,28 +1153,28 @@ const freeagv = async (agvcode = "", stop = false) => {
                   <span class="value">{{ selectedRobot.alarm?.solution || '无' }}</span>
                 </div>
                 <NSpace>
-                  <NPopconfirm @positive-click="stopagv(selectedRobot.RobotId, true, selectedRobot.map_code)">
-                    <template #trigger>
-                      <NButton
-                        type="warning"
-                        :disabled="!selectedRobotOnline || selectedRobotPaused"
-                      >
-                        暂停
-                      </NButton>
-                    </template>
-                    确认暂停机器人 {{ selectedRobot.RobotId }}？
-                  </NPopconfirm>
-                  <NPopconfirm @positive-click="stopagv(selectedRobot.RobotId, false, selectedRobot.map_code)">
-                    <template #trigger>
-                      <NButton
-                        type="primary"
-                        :disabled="!selectedRobotOnline || !selectedRobotPaused"
-                      >
-                        继续
-                      </NButton>
-                    </template>
-                    确认让机器人 {{ selectedRobot.RobotId }} 继续执行？
-                  </NPopconfirm>
+                  <NButton
+                    type="warning"
+                    :disabled="!selectedRobotOnline || selectedRobotPaused"
+                    @click="confirmStopagv(true)"
+                  >
+                    暂停
+                  </NButton>
+                  <NButton
+                    type="primary"
+                    :disabled="!selectedRobotOnline || !selectedRobotPaused"
+                    @click="confirmStopagv(false)"
+                  >
+                    继续
+                  </NButton>
+                  <NButton v-if="selectedRobotIsLmr" type="warning" secondary
+                    :disabled="!selectedRobotOnline" @click="confirmLiftagv('lift')">
+                    举起
+                  </NButton>
+                  <NButton v-if="selectedRobotIsLmr" type="warning" secondary
+                    :disabled="!selectedRobotOnline" @click="confirmLiftagv('lower')">
+                    放下
+                  </NButton>
                   <NButton type="info" secondary @click="openRobotModal(selectedRobot)">AMR 信息</NButton>
                   <NButton @click="openAddExceptionModal" type="warning" secondary>添加异常记录</NButton>
                 </NSpace>

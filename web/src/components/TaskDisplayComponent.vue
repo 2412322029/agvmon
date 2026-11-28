@@ -1,5 +1,5 @@
 <script setup>
-import { NButton, NCard, NH3, NModal, NScrollbar, NSpin, NTable, NTag, useDialog, useMessage } from 'naive-ui';
+import { NButton, NCard, NH3, NModal, NRadioButton, NRadioGroup, NScrollbar, NSpin, NTable, NTag, useDialog, useMessage } from 'naive-ui';
 import { computed, ref, watch } from 'vue';
 import xmlFormat from 'xml-formatter';
 const dialog = useDialog()
@@ -59,6 +59,20 @@ const softCancelLoading = ref(false)
 const fCancelLoading = ref(false)
 const resumeActionLoading = ref(false)
 
+// 首页任务查询最多展示最新 30 条
+const taskQueryLimit = 30
+
+// 任务范围：默认只看“正在执行”，可切换为全部状态
+const statusFilter = ref(
+    props.taskStatus === undefined || props.taskStatus === null
+        ? 2
+        : Number(props.taskStatus)
+)
+
+function handleStatusFilterChange() {
+    queryTasksByRobotCode()
+}
+
 // 计算最终显示的任务数据 - 优先使用外部传入的tasks，否则使用内部查询的结果
 const displayTasks = computed(() => {
     if (props.tasks && Array.isArray(props.tasks) && props.tasks.length > 0) {
@@ -71,21 +85,24 @@ const displayTasks = computed(() => {
 })
 
 // 根据机器人代码查询任务
+let queryRequestId = 0
 const queryTasksByRobotCode = async () => {
     if (!props.robotCode) {
+        queryRequestId += 1
         internalTasks.value = [];
         return;
     }
 
+    const requestId = ++queryRequestId
     loading.value = true;
     error.value = '';
 
     try {
-        // 构建查询参数
+        // 构建查询参数；全部状态时传空串，后端不做 taskStatus 过滤
         const queryParams = {
             robotCode: props.robotCode,
-            taskStatus: props.taskStatus,
-            limit: 20  // 限制返回数量
+            taskStatus: statusFilter.value === 'all' ? '' : statusFilter.value,
+            limit: taskQueryLimit
         };
 
         // 调用后端API，使用POST方法和JSON body
@@ -97,6 +114,7 @@ const queryTasksByRobotCode = async () => {
             body: JSON.stringify(queryParams)
         });
         const data = await response.json();
+        if (requestId !== queryRequestId) return;
 
         if (data.success || data.code === 0) {
             internalTasks.value = data.data || [];
@@ -106,11 +124,12 @@ const queryTasksByRobotCode = async () => {
             internalTasks.value = [];
         }
     } catch (e) {
+        if (requestId !== queryRequestId) return;
         error.value = '网络错误：' + e.message;
         console.error('查询任务失败：', e);
         internalTasks.value = [];
     } finally {
-        loading.value = false;
+        if (requestId === queryRequestId) loading.value = false;
     }
 };
 
@@ -453,6 +472,19 @@ function timeAgo(timestamp) {
 
 <template>
     <div class="task-display-container">
+        <div v-if="robotCode" class="task-filter-bar">
+            <span class="task-filter-label">任务范围</span>
+            <NRadioGroup v-model:value="statusFilter" size="small" @update:value="handleStatusFilterChange">
+                <NRadioButton :value="2">仅执行中</NRadioButton>
+                <NRadioButton value="all">全部状态</NRadioButton>
+            </NRadioGroup>
+            <span class="task-filter-hint">
+                {{ statusFilter === 'all'
+                    ? `显示最新 ${taskQueryLimit} 条任务`
+                    : `只显示正在执行的任务（最多 ${taskQueryLimit} 条）` }}
+            </span>
+        </div>
+
         <NSpin :show="loading">
             <NTable v-if="displayTasks.length > 0" :bordered="true" :single-line="false" :striped="true">
                 <thead>
@@ -536,7 +568,9 @@ function timeAgo(timestamp) {
             </NTable>
 
             <div v-else class="empty-result">
-                没有找到匹配的记录
+                {{ statusFilter === 'all'
+                    ? '没有找到匹配的记录'
+                    : '当前没有正在执行的任务，可切换为「全部状态」查看历史任务' }}
             </div>
         </NSpin>
 
@@ -758,6 +792,24 @@ function timeAgo(timestamp) {
 .task-display-container {
     width: 100%;
     margin-bottom: 20px;
+}
+
+.task-filter-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    margin-bottom: 10px;
+}
+
+.task-filter-label {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.task-filter-hint {
+    font-size: 12px;
+    color: #909399;
 }
 
 .empty-result {

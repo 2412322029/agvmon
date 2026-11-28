@@ -9,16 +9,18 @@
  * 地码 = {x_mm}{mapCode}{y_mm}（各 6 位补零）；地图代码取 mapInfo.mapCode。
  */
 import {
-  NAlert, NButton, NCard, NPopconfirm, NSelect, NSpace, NSpin, NSwitch, NTag, NText, useMessage,
+  NAlert, NButton, NCard, NSelect, NSpace, NSpin, NSwitch, NTag, NText, useDialog, useMessage,
 } from 'naive-ui'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import RobotInfoModal from '../components/RobotInfoModal.vue'
 import {
-  distanceToPolyline, formatMeters, makeGroundCode, nearestPointOnPolyline,
+  distanceToPolyline, formatMeters, makeGroundCode,
 } from '../composables/agvTopology.js'
+import { isLmrRobot } from '../composables/robotType.js'
 import { parseTopologyJson } from '../composables/topologyJson.js'
 
 const message = useMessage()
+const dialog = useDialog()
 const darkMode = inject('darkMode', ref(false))
 
 /* ─────────────────────────── 状态 ─────────────────────────── */
@@ -42,6 +44,18 @@ const size = reactive({ w: 960, h: 620, dpr: 1 })
 const view = reactive({ cx: 0, cy: 0, scale: 4 })
 const MIN_SCALE = 0.02
 const MAX_SCALE = 800
+
+// 移动端布局判断缓存成 ref：避免在每帧绘制、每次点选时反复创建 MediaQueryList
+const mobileQuery = typeof window !== 'undefined'
+  ? window.matchMedia('(max-width: 768px)')
+  : null
+const isMobileLayout = ref(mobileQuery?.matches ?? false)
+function syncMobileLayout() {
+  const next = mobileQuery?.matches ?? false
+  if (next === isMobileLayout.value) return
+  isMobileLayout.value = next
+  scheduleDraw()
+}
 
 const opt = reactive({
   showPaths: true,
@@ -69,6 +83,8 @@ const mapCodeUpper = computed(() => mapCode.value.toUpperCase())
 const selectedRobot = computed(
   () => robots.value.find((robot) => robot.id === selectedRobotId.value) ?? null,
 )
+// 只有 LMR 潜伏机器人支持举升/下降
+const selectedIsLmr = computed(() => isLmrRobot(selectedRobot.value, amrTypes.value))
 // AMR 信息弹窗
 const showRobotModal = ref(false)
 const modalRobotId = ref('')
@@ -82,6 +98,7 @@ function openRobotModal(robot = selectedRobot.value) {
 }
 // 暂停 / 继续
 const controlLoading = ref('')
+const actionBusy = computed(() => Boolean(controlLoading.value) || moveLoading.value)
 const selectedPaused = computed(() => {
   const robot = selectedRobot.value
   if (!robot) return false
@@ -114,6 +131,84 @@ async function pauseSelected(stop) {
   } finally {
     controlLoading.value = ''
   }
+}
+
+async function liftSelected(action) {
+  const robot = selectedRobot.value
+  if (!robot || controlLoading.value) return
+  if (!selectedIsLmr.value) {
+    message.warning('仅 LMR 潜伏机器人支持举起/放下')
+    return
+  }
+  const label = action === 'lift' ? '举起' : '放下'
+  controlLoading.value = action
+  try {
+    const resp = await fetch('/api/rcs_web/lift_amr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        amr_code: robot.id,
+        action,
+        map_code: robot.mapCode || mapCode.value,
+      }),
+    })
+    const data = await resp.json()
+    if (data?.code === 0 || data?.success) {
+      message.success(data.message || `已下发${label}指令`)
+    } else {
+      message.error(data?.message || `${label}失败`)
+    }
+  } catch (error) {
+    message.error(`${label}失败：${error.message}`)
+  } finally {
+    controlLoading.value = ''
+  }
+}
+
+function confirmPause(stop) {
+  const robot = selectedRobot.value
+  if (!robot || controlLoading.value) return
+  dialog.warning({
+    title: stop ? '暂停机器人' : '继续机器人',
+    content: stop
+      ? `确认暂停机器人 ${robot.id}？暂停后当前任务会停止执行。`
+      : `确认让机器人 ${robot.id} 继续执行任务？`,
+    positiveText: stop ? '确认暂停' : '确认继续',
+    negativeText: '取消',
+    onPositiveClick: () => pauseSelected(stop),
+  })
+}
+
+function confirmLift(action) {
+  const robot = selectedRobot.value
+  if (!robot || controlLoading.value) return
+  if (!selectedIsLmr.value) {
+    message.warning('仅 LMR 潜伏机器人支持举起/放下')
+    return
+  }
+  const label = action === 'lift' ? '举起' : '放下'
+  dialog.warning({
+    title: `${label} AMR`,
+    content: action === 'lift'
+      ? `确认对机器人 ${robot.id} 执行「举起」？该指令会直接控制现场设备，请确认机器人周围安全。`
+      : `确认对机器人 ${robot.id} 执行「放下」？请确认货架/载具已放稳，周围无人。`,
+    positiveText: `确认${label}`,
+    negativeText: '取消',
+    onPositiveClick: () => liftSelected(action),
+  })
+}
+
+function confirmMove() {
+  const robot = selectedRobot.value
+  const dest = target.value
+  if (!robot || !dest) return
+  dialog.warning({
+    title: '下发移动任务',
+    content: `确认让机器人 ${robot.id} 前往 ${targetTitle.value}（${dest.code}）？`,
+    positiveText: '确认下发',
+    negativeText: '取消',
+    onPositiveClick: () => sendMove(),
+  })
 }
 
 function isRobotOnMap(robot) {
@@ -227,12 +322,13 @@ function elementIconSize(node) {
  */
 function shouldDrawElement(node) {
   const element = String(node.element)
-  const mobile = window.matchMedia('(max-width: 768px)').matches
-  if (element === '16') return view.scale >= (mobile ? 30 : 6)
-  if (element === '20') return view.scale >= (mobile ? 25 : 4.5)
-  if (element === '10') return view.scale >= (mobile ? 20 : 3)
+  const mobile = isMobileLayout.value
+  // 按元素类型整组显隐：同类型（同尺寸）图标一起出现/消失，避免逐个闪动
+  if (element === '16') return view.scale >= (mobile ? 3 : 4)
+  if (element === '20') return view.scale >= (mobile ? 2 : 3)
+  if (element === '10') return view.scale >= (mobile ? 1.5 : 2.5)
   if (element === '11' || element === '19') return true
-  return view.scale >= (mobile ? 20 : 4)
+  return view.scale >= (mobile ? 1.5 : 3)
 }
 
 function robotColor(robot) {
@@ -363,7 +459,9 @@ function robotDrawSize(robot, img) {
 
 function robotHitRadius(robot) {
   const size = robotDrawSize(robot, loadRobotIcon(robotImageFile(robot)))
-  return Math.max(14, Math.max(size.w, size.h) / 2 + 2)
+  const base = Math.max(14, Math.max(size.w, size.h) / 2 + 2)
+  // 手指点选比鼠标粗，移动端扩大机器人热区，避免点不中
+  return isMobileLayout.value ? Math.max(22, base) : base
 }
 
 function formatTime(seconds) {
@@ -440,13 +538,23 @@ function fitRobots() {
 
 function maybeAutoFitRobots() {
   if (autoFitRobotsDone) return
-  if (!window.matchMedia('(max-width: 768px)').matches) {
+  if (!isMobileLayout.value) {
     autoFitRobotsDone = true
     return
   }
   if (!topo.value || !visibleRobots.value.length) return
   autoFitRobotsDone = true
   fitRobots()
+}
+
+// 移动端浮动按钮：有选中机器人时居中到该机器人，否则显示全部机器人
+function locateRobot() {
+  const robot = selectedRobot.value
+  if (robot) {
+    centerOn(robot.x, robot.y, Math.max(view.scale, 8))
+  } else {
+    fitRobots()
+  }
 }
 
 function zoomBy(factor, anchor) {
@@ -540,6 +648,7 @@ function draw() {
   drawLinks(ctx, t)
   drawNodes(ctx, t)
   drawPaths(ctx)
+  drawAreaLabels(ctx, t)
   drawTarget(ctx)
   drawRobots(ctx)
 }
@@ -597,6 +706,45 @@ function drawAreas(ctx, t) {
   }
 }
 
+/**
+ * 区域名称：固定在区域左上角，使用屏幕像素字号，不随地图缩放变大变小。
+ */
+function drawAreaLabels(ctx, t) {
+  if (!t.areas.length) return
+  const c = palette.value
+  ctx.save()
+  ctx.font = '600 12px system-ui, -apple-system, Segoe UI, sans-serif'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  for (const area of t.areas) {
+    if (!area.rects.length) continue
+    let minX = Infinity
+    let maxY = -Infinity
+    for (const rect of area.rects) {
+      minX = Math.min(minX, rect.minX)
+      maxY = Math.max(maxY, rect.maxY)
+    }
+    const raw = String(area.name || area.code || '').trim()
+    if (!raw) continue
+    const label = raw === String(area.code || '').trim() ? `区域 ${raw}` : raw
+    const p = toScreen(minX, maxY)
+    // 只显示区域左上角在视口内（或刚贴边）的名称，避免被压到地图边缘
+    if (p.x < -4 || p.x > size.w + 4 || p.y < -4 || p.y > size.h + 4) continue
+    const textW = ctx.measureText(label).width
+    const padX = 6
+    const boxH = 20
+    const x = Math.max(4, Math.min(size.w - textW - padX * 2 - 4, p.x + 6))
+    const y = Math.max(4, Math.min(size.h - boxH - 4, p.y + 6))
+    ctx.globalAlpha = 0.92
+    ctx.fillStyle = c.labelBg
+    ctx.fillRect(x, y, textW + padX * 2, boxH)
+    ctx.fillStyle = c.label
+    ctx.fillText(label, x + padX, y + 4)
+    ctx.globalAlpha = 1
+  }
+  ctx.restore()
+}
+
 function linkVisible(link, vb) {
   if (Math.max(link.ax, link.bx) < vb.minX - 2) return false
   if (Math.min(link.ax, link.bx) > vb.maxX + 2) return false
@@ -642,7 +790,7 @@ function drawNodes(ctx, t) {
     const element = String(node.element)
     const img = iconCache.get(meta.icon)
     // 普通点/储位点数量大，缩得太小时用彩色圆点代替图标，放大后再显示图片
-    const drawAsImage = Boolean(img) && (element === '20' ? iconSize >= 5.5 : true)
+    const drawAsImage = Boolean(img) && (element === '20' ? iconSize >= 3 : true)
     if (drawAsImage && element !== '16') {
       // 特殊元素（充电/停车/储位/工作）加浅色底，深色主题下也看得清
       ctx.beginPath()
@@ -990,7 +1138,7 @@ function hitTest(sx, sy) {
   }
   if (bestRobot) return { type: 'robot', robot: bestRobot }
 
-  const nodeTol = 8
+  const nodeTol = isMobileLayout.value ? 16 : 8
   let bestNode = null
   let bestNodeDist = Infinity
   for (const node of t.nodes) {
@@ -1005,7 +1153,7 @@ function hitTest(sx, sy) {
   if (bestNode) return { type: 'node', node: bestNode }
 
   const world = toWorld(sx, sy)
-  const worldTol = 6 / view.scale
+  const worldTol = (isMobileLayout.value ? 12 : 6) / view.scale
   let bestLink = null
   let bestWorld = Infinity
   for (const link of t.links) {
@@ -1022,14 +1170,14 @@ function hitTest(sx, sy) {
 }
 
 /**
- * 目标点拾取：只允许落在节点上或线路（边）上。
- * 线路目标会投影到最近的一段折线，不会使用空白处的坐标。
+ * 移动目标拾取：只允许落在点位上。
+ * RCS 4.x 的 MOVE_AMR 目标必须是点位，不能下发到线路中间。
  */
-function hitTopology(sx, sy) {
+function hitTopologyNode(sx, sy) {
   const t = topo.value
   if (!t) return null
 
-  const nodeTol = 12
+  const nodeTol = isMobileLayout.value ? 18 : 16
   let bestNode = null
   let bestNodeDist = nodeTol
   for (const node of t.nodes) {
@@ -1040,31 +1188,7 @@ function hitTopology(sx, sy) {
       bestNode = node
     }
   }
-  if (bestNode) return { type: 'node', node: bestNode }
-
-  const world = toWorld(sx, sy)
-  let bestLink = null
-  let bestProjection = null
-  for (const link of t.links) {
-    for (const poly of link.polylines) {
-      const projection = nearestPointOnPolyline(world.x, world.y, poly.points)
-      if (!projection) continue
-      if (!bestProjection || projection.dist < bestProjection.dist) {
-        bestProjection = projection
-        bestLink = link
-      }
-    }
-  }
-  const worldTol = 8 / view.scale
-  if (bestLink && bestProjection && bestProjection.dist <= worldTol) {
-    return {
-      type: 'link',
-      link: bestLink,
-      x: bestProjection.x,
-      y: bestProjection.y,
-    }
-  }
-  return null
+  return bestNode
 }
 
 function groundCodeOf(x, y) {
@@ -1082,12 +1206,21 @@ function selectRobotById(id, force = false) {
     if (p.x < 24 || p.x > size.w - 24 || p.y < 24 || p.y > size.h - 24) {
       centerOn(robot.x, robot.y, Math.max(view.scale, 6))
     }
+    // 移动端选中后顶部操作条会出现，地图高度随之变小；等布局稳定后再检查一次
+    nextTick(() => {
+      syncSize()
+      const next = toScreen(robot.x, robot.y)
+      if (next.x < 24 || next.x > size.w - 24 || next.y < 24 || next.y > size.h - 24) {
+        centerOn(robot.x, robot.y, Math.max(view.scale, 8))
+      }
+    })
   }
   scheduleDraw()
 }
 
 function onRobotSelect(id) {
   if (id) selectRobotById(id, true)
+  else selectRobotById('')
 }
 
 const robotOptions = computed(() =>
@@ -1104,33 +1237,21 @@ function clearTarget() {
 
 function setTargetAt(sx, sy) {
   if (!selectedRobot.value) {
-    message.info('请先在右侧选择机器人')
+    message.info('请先选择机器人')
     return
   }
-  const hit = hitTopology(sx, sy)
-  if (!hit) {
-    message.warning('目标点必须点在线上或点上')
+  const node = hitTopologyNode(sx, sy)
+  if (!node) {
+    message.warning('请点击地图上的点位，移动任务不能下发到线路上')
     return
   }
-  if (hit.type === 'node') {
-    const meta = elementMeta(hit.node)
-    target.value = {
-      x: hit.node.x,
-      y: hit.node.y,
-      node: hit.node,
-      link: null,
-      label: `${meta.label} ${hit.node.pointCode || hit.node.id}`,
-      code: makeGroundCode(hit.node.x, hit.node.y, mapCode.value, { pad: 6 }),
-    }
-  } else {
-    target.value = {
-      x: hit.x,
-      y: hit.y,
-      node: null,
-      link: hit.link,
-      label: `线路 ${hit.link.a} → ${hit.link.b}`,
-      code: makeGroundCode(hit.x, hit.y, mapCode.value, { pad: 6 }),
-    }
+  const meta = elementMeta(node)
+  target.value = {
+    x: node.x,
+    y: node.y,
+    node,
+    label: `${meta.label} ${node.pointCode || node.id}`,
+    code: makeGroundCode(node.x, node.y, mapCode.value, { pad: 6 }),
   }
   scheduleDraw()
 }
@@ -1143,7 +1264,7 @@ function handleMapClick(sx, sy) {
     if (hit?.type === 'robot') {
       selectRobotById(hit.robot.id)
     } else {
-      message.info('请先在右侧选择机器人')
+      message.info('请先选择机器人')
     }
     return
   }
@@ -1209,7 +1330,8 @@ function onPointerMove(event) {
   if (drag.mode === 'pan') {
     const dx = p.x - drag.lastX
     const dy = p.y - drag.lastY
-    const threshold = drag.touch ? 8 : 3
+    // 手指按下后难免轻微滑动，阈值放宽到 12px，减少“想点选却被当成拖动”
+    const threshold = drag.touch ? 12 : 3
     if (Math.abs(p.x - drag.startX) + Math.abs(p.y - drag.startY) > threshold) drag.moved = true
     drag.lastX = p.x
     drag.lastY = p.y
@@ -1616,9 +1738,6 @@ const targetTitle = computed(() => {
     const meta = elementMeta(target.value.node)
     return `${meta.label} ${target.value.node.pointCode || target.value.node.id}`
   }
-  if (target.value.link) {
-    return `线路 ${target.value.link.a} → ${target.value.link.b}`
-  }
   return '目标点'
 })
 
@@ -1641,6 +1760,7 @@ onMounted(async () => {
   observer = new ResizeObserver(() => syncSize())
   if (wrapRef.value) observer.observe(wrapRef.value)
   window.addEventListener('keydown', onKeyDown)
+  mobileQuery?.addEventListener?.('change', syncMobileLayout)
   preloadElementIcons()
   preloadRobotIcons()
   connectRobotWs()
@@ -1653,6 +1773,7 @@ onBeforeUnmount(() => {
   if (rafId) cancelAnimationFrame(rafId)
   observer?.disconnect()
   window.removeEventListener('keydown', onKeyDown)
+  mobileQuery?.removeEventListener?.('change', syncMobileLayout)
   disconnectRobotWs()
 })
 </script>
@@ -1686,11 +1807,12 @@ onBeforeUnmount(() => {
             :options="mapFiles.map((f) => ({ label: f.name, value: f.id }))"
             @update:value="loadServerMap"
           />
-          <NButton size="small" @click="refreshMapFiles">刷新</NButton>
+          <NButton class="map-refresh" size="small" @click="refreshMapFiles">刷新</NButton>
         </div>
         <div class="tool-group view-group">
           <NButton size="small" @click="fitView">适应视图</NButton>
           <NButton class="mobile-inline" size="small" @click="fitRobots">定位机器人</NButton>
+          <NButton class="mobile-inline" size="small" @click="refreshMapFiles">刷新地图</NButton>
           <span class="tool-label">轨迹</span>
           <NSwitch v-model:value="opt.showPaths" size="small" />
         </div>
@@ -1699,6 +1821,7 @@ onBeforeUnmount(() => {
           <NSelect
             class="robot-select"
             size="small"
+            clearable
             placeholder="选择机器人"
             :value="selectedRobotId"
             :options="robotOptions"
@@ -1727,56 +1850,84 @@ onBeforeUnmount(() => {
             <span class="mmb-battery">{{ selectedRobot.battery ?? '-' }}%</span>
           </span>
           <span v-if="target" class="mmb-target">
-            {{ targetTitle }} · <b class="mono">{{ target.code }}</b>
+            <span class="mmb-target-title">{{ targetTitle }}</span>
+            <b class="mmb-target-code mono">{{ target.code }}</b>
           </span>
-          <span v-else class="mmb-hint">点击地图线路 / 点位选择目标</span>
-          <NButton size="tiny" quaternary class="mmb-info-btn" @click="openRobotModal()">
-            信息
-          </NButton>
+          <span v-else class="mmb-hint">点击地图点位选择目标（不能选线路）</span>
+          <button
+            type="button"
+            class="mmb-close"
+            aria-label="取消选择机器人"
+            @click="selectRobotById('')"
+          >
+            ×
+          </button>
         </div>
         <div class="mmb-row mmb-actions">
-          <NPopconfirm @positive-click="pauseSelected(true)">
-            <template #trigger>
-              <NButton
-                size="small"
-                type="warning"
-                secondary
-                :disabled="!selectedRobot.online || selectedPaused"
-                :loading="controlLoading === 'pause'"
-              >
-                暂停
-              </NButton>
-            </template>
-            确认暂停机器人 {{ selectedRobot.id }}？暂停后当前任务会停止执行。
-          </NPopconfirm>
-          <NPopconfirm @positive-click="pauseSelected(false)">
-            <template #trigger>
-              <NButton
-                size="small"
-                type="primary"
-                secondary
-                :disabled="!selectedRobot.online || !selectedPaused"
-                :loading="controlLoading === 'resume'"
-              >
-                继续
-              </NButton>
-            </template>
-            确认让机器人 {{ selectedRobot.id }} 继续执行任务？
-          </NPopconfirm>
-          <NPopconfirm v-if="target" @positive-click="sendMove">
-            <template #trigger>
-              <NButton
-                type="primary"
-                size="small"
-                :loading="moveLoading"
-                :disabled="!selectedRobot.online || selectedPaused"
-              >
-                下发移动
-              </NButton>
-            </template>
-            确认让机器人 {{ selectedRobot.id }} 前往 {{ target.code }}？
-          </NPopconfirm>
-          <NButton v-if="target" size="small" @click="clearTarget">取消</NButton>
+          <NButton
+            size="tiny"
+            class="mmb-action"
+            :type="selectedPaused ? 'primary' : 'warning'"
+            secondary
+            :disabled="!selectedRobot.online || actionBusy"
+            :loading="controlLoading === (selectedPaused ? 'resume' : 'pause')"
+            @click="confirmPause(!selectedPaused)"
+          >
+            {{ selectedPaused ? '继续' : '暂停' }}
+          </NButton>
+          <NButton
+            v-if="selectedIsLmr"
+            size="tiny"
+            class="mmb-action"
+            type="warning"
+            secondary
+            :disabled="!selectedRobot.online || actionBusy"
+            :loading="controlLoading === 'lift'"
+            @click="confirmLift('lift')"
+          >
+            举起
+          </NButton>
+          <NButton
+            v-if="selectedIsLmr"
+            size="tiny"
+            class="mmb-action"
+            type="warning"
+            secondary
+            :disabled="!selectedRobot.online || actionBusy"
+            :loading="controlLoading === 'lower'"
+            @click="confirmLift('lower')"
+          >
+            放下
+          </NButton>
+          <NButton
+            size="tiny"
+            class="mmb-action"
+            type="info"
+            secondary
+            @click="openRobotModal()"
+          >
+            信息
+          </NButton>
+          <NButton
+            v-if="target"
+            type="primary"
+            size="tiny"
+            class="mmb-action mmb-move"
+            :loading="moveLoading"
+            :disabled="!selectedRobot.online || selectedPaused || actionBusy"
+            @click="confirmMove"
+          >
+            下发移动
+          </NButton>
+          <NButton
+            v-if="target"
+            size="tiny"
+            class="mmb-action"
+            :disabled="actionBusy"
+            @click="clearTarget"
+          >
+            取消
+          </NButton>
         </div>
       </div>
 
@@ -1804,6 +1955,36 @@ onBeforeUnmount(() => {
               <span class="mono">{{ target.code }}</span>
               <NButton size="tiny" @click="clearTarget">取消</NButton>
             </div>
+            <!-- 移动端地图悬浮操作：缩放 / 定位，避免只能依赖双指手势 -->
+            <div class="canvas-tools" @pointerdown.stop @click.stop>
+              <button
+                type="button"
+                class="canvas-tool"
+                aria-label="放大地图"
+                title="放大"
+                @click="zoomBy(1.35)"
+              >
+                ＋
+              </button>
+              <button
+                type="button"
+                class="canvas-tool"
+                aria-label="缩小地图"
+                title="缩小"
+                @click="zoomBy(1 / 1.35)"
+              >
+                －
+              </button>
+              <button
+                type="button"
+                class="canvas-tool canvas-tool-locate"
+                aria-label="定位选中机器人"
+                title="定位机器人"
+                @click="locateRobot"
+              >
+                定位
+              </button>
+            </div>
           </div>
           <div class="statusbar">
             <span>
@@ -1814,15 +1995,15 @@ onBeforeUnmount(() => {
               <template v-else>点击/触摸地图查看坐标</template>
             </span>
             <span v-if="hoverText" class="hover-text">{{ hoverText }}</span>
-            <span>
+            <span class="view-stat">
               缩放 {{ view.scale.toFixed(2) }} px/m · 当前地图 {{ mapLabel || '-' }}
               <template v-if="view.scale < 6"> · 放大显示普通点</template>
             </span>
             <span class="hint desktop-hint">
-              左键拖动平移 · 滚轮缩放 · 点击机器人选中 · 选中后点击线路/点位设置目标 · Esc 取消目标 · F 适应 · 方向键平移 · ＋/－ 缩放
+              左键拖动平移 · 滚轮缩放 · 点击机器人选中 · 选中后点击点位设置目标（不能选线路） · Esc 取消目标 · F 适应 · 方向键平移 · ＋/－ 缩放
             </span>
             <span class="hint mobile-hint">
-              单指平移 · 双指缩放 · 选中机器人后点击线路/点位设目标
+              单指平移 · 双指缩放 · 右下角缩放 · 点点位设目标（线路无效）
             </span>
           </div>
         </div>
@@ -1875,34 +2056,48 @@ onBeforeUnmount(() => {
               <NButton size="tiny" secondary type="info" @click="openRobotModal()">
                 AMR 信息
               </NButton>
-              <NPopconfirm @positive-click="pauseSelected(true)">
-                <template #trigger>
-                  <NButton
-                    size="tiny"
-                    type="warning"
-                    secondary
-                    :disabled="!selectedRobot.online || selectedPaused"
-                    :loading="controlLoading === 'pause'"
-                  >
-                    暂停
-                  </NButton>
-                </template>
-                确认暂停机器人 {{ selectedRobot.id }}？
-              </NPopconfirm>
-              <NPopconfirm @positive-click="pauseSelected(false)">
-                <template #trigger>
-                  <NButton
-                    size="tiny"
-                    type="primary"
-                    secondary
-                    :disabled="!selectedRobot.online || !selectedPaused"
-                    :loading="controlLoading === 'resume'"
-                  >
-                    继续
-                  </NButton>
-                </template>
-                确认让机器人 {{ selectedRobot.id }} 继续执行？
-              </NPopconfirm>
+              <NButton
+                size="tiny"
+                type="warning"
+                secondary
+                :disabled="!selectedRobot.online || selectedPaused"
+                :loading="controlLoading === 'pause'"
+                @click="confirmPause(true)"
+              >
+                暂停
+              </NButton>
+              <NButton
+                size="tiny"
+                type="primary"
+                secondary
+                :disabled="!selectedRobot.online || !selectedPaused"
+                :loading="controlLoading === 'resume'"
+                @click="confirmPause(false)"
+              >
+                继续
+              </NButton>
+              <NButton
+                v-if="selectedIsLmr"
+                size="tiny"
+                type="warning"
+                secondary
+                :disabled="!selectedRobot.online"
+                :loading="controlLoading === 'lift'"
+                @click="confirmLift('lift')"
+              >
+                举起
+              </NButton>
+              <NButton
+                v-if="selectedIsLmr"
+                size="tiny"
+                type="warning"
+                secondary
+                :disabled="!selectedRobot.online"
+                :loading="controlLoading === 'lower'"
+                @click="confirmLift('lower')"
+              >
+                放下
+              </NButton>
             </NSpace>
           </div>
 
@@ -1927,26 +2122,22 @@ onBeforeUnmount(() => {
                 <div class="target-line mono">X {{ formatMeters(target.x) }} / Y {{ formatMeters(target.y) }} m</div>
                 <div class="target-line mono">{{ target.code }}</div>
                 <NSpace size="small" style="margin-top: 8px">
-                  <NPopconfirm @positive-click="sendMove">
-                    <template #trigger>
-                      <NButton
-                        type="primary"
-                        size="small"
-                        :loading="moveLoading"
-                        :disabled="!selectedRobot || !selectedRobot.online || selectedPaused"
-                      >
-                        下发移动
-                      </NButton>
-                    </template>
-                    确认让机器人 {{ selectedRobot?.id || '-' }} 前往 {{ target.code }}？
-                  </NPopconfirm>
+                  <NButton
+                    type="primary"
+                    size="small"
+                    :loading="moveLoading"
+                    :disabled="!selectedRobot || !selectedRobot.online || selectedPaused"
+                    @click="confirmMove"
+                  >
+                    下发移动
+                  </NButton>
                   <NButton size="small" @click="clearTarget">取消目标</NButton>
                 </NSpace>
               </div>
             </template>
             <template v-else>
               <NText depth="3" style="font-size: 12px; display: block; margin-top: 4px">
-                {{ selectedRobot ? '点击线路或点位设置目标（空白处无效）。' : '先在列表中选择一台机器人。' }}
+                {{ selectedRobot ? '点击点位设置目标；线路和空白处无效。' : '请先选择一台机器人。' }}
               </NText>
             </template>
           </div>
@@ -2010,7 +2201,8 @@ onBeforeUnmount(() => {
 .mobile-only,
 .mobile-inline,
 .mobile-hint,
-.mobile-move-bar {
+.mobile-move-bar,
+.canvas-tools {
   display: none;
 }
 
@@ -2090,6 +2282,43 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.canvas-tools {
+  position: absolute;
+  right: 8px;
+  bottom: 10px;
+  z-index: 14;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.canvas-tool {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid rgba(125, 125, 125, 0.35);
+  border-radius: 10px;
+  background: var(--n-color, #fff);
+  color: var(--n-text-color-1, #1f2329);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.canvas-tool:active {
+  transform: scale(0.96);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.canvas-tool-locate {
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .statusbar {
@@ -2271,14 +2500,34 @@ onBeforeUnmount(() => {
 
 @media (max-width: 768px) {
   .monitor-page {
-    padding: 4px 6px calc(14px + env(safe-area-inset-bottom));
+    /* 手机端做成单屏布局：导航下方铺满，地图吃满剩余高度，不再靠上下滚动找操作 */
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 41px);
+    height: calc(100dvh - 41px);
+    min-height: 520px;
+    padding: 4px 6px calc(6px + env(safe-area-inset-bottom));
+    overflow: hidden;
+  }
+
+  .monitor-page :deep(.n-card) {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
   }
 
   :deep(.n-card__content) {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
     padding: 8px;
   }
 
   :deep(.n-card-header) {
+    flex: 0 0 auto;
     padding: 10px 8px 0;
   }
 
@@ -2291,8 +2540,81 @@ onBeforeUnmount(() => {
   }
 
   .monitor-toolbar {
+    display: grid;
+    flex: 0 0 auto;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
     gap: 4px;
     margin-bottom: 6px;
+  }
+
+  .map-group {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .robot-group {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .view-group {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .map-group,
+  .robot-group {
+    width: auto;
+    min-width: 0;
+  }
+
+  .map-group .tool-label,
+  .robot-group .tool-label {
+    display: none;
+  }
+
+  .map-group .map-refresh {
+    display: none;
+  }
+
+  .map-select,
+  .robot-select {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .map-select :deep(.n-base-selection-input),
+  .robot-select :deep(.n-base-selection-input),
+  .map-select :deep(.n-base-selection-input__content),
+  .robot-select :deep(.n-base-selection-input__content) {
+    font-size: 13px;
+  }
+
+  /* 机器人列表与顶部下拉重复，手机端隐藏，把高度留给地图 */
+  .side {
+    display: none;
+  }
+
+  .body {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .canvas-area {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .canvas-wrap {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 240px;
+    max-height: none;
+  }
+
+  .statusbar {
+    flex: 0 0 auto;
   }
 
   .tool-group {
@@ -2309,13 +2631,15 @@ onBeforeUnmount(() => {
 
   .mobile-move-bar {
     position: sticky;
-    top: 4px;
+    /* 顶部导航固定占 41px，操作条贴在它下面，滚动时不会被导航遮住 */
+    top: 45px;
     z-index: 20;
     display: flex;
+    flex: 0 0 auto;
     flex-direction: column;
-    gap: 6px;
+    gap: 7px;
     margin: 0 0 6px;
-    padding: 6px 8px;
+    padding: 7px 8px;
     border-radius: 8px;
     border: 1px solid rgba(56, 189, 248, 0.45);
     background: var(--n-color, #fff);
@@ -2330,11 +2654,16 @@ onBeforeUnmount(() => {
     font-size: 12px;
   }
 
+  .mmb-info-row {
+    gap: 8px;
+  }
+
   .mmb-robot {
     display: flex;
     align-items: center;
     flex: 0 0 auto;
     font-weight: 600;
+    white-space: nowrap;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
 
@@ -2345,7 +2674,34 @@ onBeforeUnmount(() => {
     color: var(--n-text-color-3, #666);
   }
 
-  .mmb-target,
+  .mmb-target {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+    line-height: 1.35;
+  }
+
+  .mmb-target-title,
+  .mmb-target-code {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+
+  .mmb-target-title {
+    color: var(--n-text-color-3, #666);
+  }
+
+  .mmb-target-code {
+    color: var(--n-text-color-1, #333);
+    font-weight: 600;
+  }
+
   .mmb-hint {
     flex: 1 1 auto;
     min-width: 0;
@@ -2356,17 +2712,41 @@ onBeforeUnmount(() => {
     font-size: 11px;
   }
 
-  .mmb-target .mono {
-    color: var(--n-text-color-1, #333);
+  .mmb-close {
+    flex: 0 0 auto;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--n-text-color-3, #666);
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
   }
 
-  .mmb-info-btn {
-    flex: 0 0 auto;
+  .mmb-close:active {
+    background: rgba(125, 125, 125, 0.14);
   }
 
   .mmb-actions {
-    flex-wrap: wrap;
-    justify-content: flex-start;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .mmb-actions :deep(.n-button) {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 40px;
+    padding: 0 4px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .mmb-actions .mmb-move {
+    flex: 1.5 1 0;
   }
 
   /* 移动端改用顶部操作条，底部移动面板 / 详情面板不再重复显示 */
@@ -2385,26 +2765,21 @@ onBeforeUnmount(() => {
     display: none;
   }
 
-  .map-group,
-  .robot-group {
-    flex: 1 1 100%;
+  .canvas-tools {
+    display: flex;
+    right: 6px;
+    bottom: 8px;
   }
 
-  .map-select,
-  .robot-select {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
-  }
-
-  .view-group {
-    flex: 0 0 auto;
+  .canvas-tool {
+    width: 42px;
+    height: 42px;
   }
 
   .canvas-wrap {
-    height: 52vh;
-    min-height: 280px;
-    max-height: 520px;
+    height: auto;
+    min-height: 240px;
+    max-height: none;
     border-radius: 6px;
   }
 
@@ -2412,6 +2787,11 @@ onBeforeUnmount(() => {
     gap: 4px;
     padding: 4px 2px;
     font-size: 11px;
+  }
+
+  /* 地图名称/缩放值已在上方选择和浮动按钮中体现，手机端不再占一行 */
+  .statusbar .view-stat {
+    display: none;
   }
 
   .statusbar .hover-text,

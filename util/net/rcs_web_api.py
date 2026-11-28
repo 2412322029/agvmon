@@ -142,10 +142,10 @@ def _map_sub_task(item: dict) -> dict:
 
 
 class RcsWebApi:
-    """RCS 4.x 查询客户端（任务/AGV 只读）。
+    """RCS 4.x 客户端（任务/AGV 查询 + 已确认的控制动作）。
 
-    3.x 的控制接口（暂停、取消、释放 AGV 等）未迁移；本类只保留查询能力，
-    需要控制时请使用 RCS Portal 或后续补充的 4.x 控制接口。
+    已接入的控制：MOVE_AMR 移动、暂停/继续、举起/放下。
+    其他 3.x 控制接口（取消任务、强制释放等）仍未迁移，请使用 RCS Portal。
     """
 
     def __init__(self, base_url=None, username=None, password=None):
@@ -324,6 +324,11 @@ class RcsWebApi:
                     if _in_date_range(item.get("dateCr"), sdateTo, edateTo)
                 ]
 
+            # 统一按创建时间倒序，保证返回的是最新 N 条
+            items.sort(
+                key=lambda item: str(item.get("dateCr") or ""),
+                reverse=True,
+            )
             items = items[:limit_value]
             return {
                 "total": len(items),
@@ -406,6 +411,70 @@ class RcsWebApi:
             }
 
         return await asyncio.to_thread(_sync)
+
+    async def lift_amr(self, amr_code="", action="lift", map_code=""):
+        """举起/放下 AMR（RCS 4.x DIRECT_CONTROL_AMR_REQ）。
+
+        ``action="lift"`` 对应 operation=1，``action="lower"`` 对应
+        operation=2。参考 RCS 4.4 客户端监控页面。属于控制接口，前端必须
+        经过二次确认后再调用。
+        """
+        code = str(amr_code or "").strip()
+        if not code:
+            return {
+                "success": False,
+                "code": -1,
+                "message": "未指定机器人",
+                "data": None,
+            }
+        action_key = str(action or "").strip().lower()
+        if action_key in ("lift", "up", "raise", "rise", "1"):
+            operation = 1
+            label = "举起"
+        elif action_key in ("lower", "down", "2"):
+            operation = 2
+            label = "放下"
+        else:
+            return {
+                "success": False,
+                "code": -1,
+                "message": f"不支持的操作：{action}",
+                "data": None,
+            }
+
+        default_map = str(map_code or cfg.get("rcms.map_code") or "")
+
+        def _sync():
+            raw = self.api4.lift_amr(code, default_map, operation)
+            inner = raw
+            if isinstance(raw, str):
+                try:
+                    inner = json.loads(raw)
+                except (TypeError, ValueError):
+                    inner = raw
+            detail = ""
+            if isinstance(inner, dict):
+                detail = str(inner.get("message") or "")
+            message = f"已下发{label}指令"
+            if detail and detail != "成功":
+                message += f"：{detail}"
+            return {
+                "success": True,
+                "code": 0,
+                "message": message,
+                "data": raw,
+            }
+
+        try:
+            return await asyncio.to_thread(_sync)
+        except Exception as exc:
+            logger.warning("机器人 %s %s失败: %s", code, label, exc)
+            return {
+                "success": False,
+                "code": -1,
+                "message": f"{label}失败：{exc}",
+                "data": None,
+            }
 
     @staticmethod
     def _unsupported(action: str) -> dict:

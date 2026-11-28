@@ -5,8 +5,8 @@
 
 - 通过 Portal ``/unify/basic/api`` 登录（protocolToken + challengeCode + login）
 - 提供地图、AMR、任务、报警、设备类型等**查询**接口
-- 仅实现现场已确认的控制报文：MOVE_AMR 移动、暂停/继续 AMR
-  （其他取消任务、强制释放等控制动作仍未接入）
+- 仅实现现场已确认的控制报文：MOVE_AMR 移动、暂停/继续 AMR、
+  举起/放下 AMR（其他取消任务、强制释放等控制动作仍未接入）
 
 接口字段参考现场 HAR（``D:\\24123\\Desktop\\hik\\cfg``）以及 RCS 4.4 前端资源。
 """
@@ -533,6 +533,32 @@ class Rcs4Api:
             timeout=max(self.timeout, 15.0),
         )
 
+    def lift_amr(
+        self,
+        amr_code: str,
+        map_code: str = "",
+        operation: int = 1,
+    ):
+        """举起/放下 AMR（Direct Control）。
+
+        参考 RCS 4.4 ``/portal/subSystem/rcs/client`` 页面 AMR 详情：
+        与移动共用 ``clientService/amrControlBS``，报文消息类型为
+        ``DIRECT_CONTROL_AMR_REQ``；``operation=1`` 举起，``operation=2`` 放下。
+
+        属于控制接口，调用方必须先经过界面确认。
+        """
+        payload = build_lift_amr_payload(
+            amr_code=amr_code,
+            map_code=map_code or str(cfg.get("rcms.map_code") or ""),
+            operation=operation,
+        )
+        return self._request(
+            "POST",
+            f"{RTAS_WEB}/clientService/amrControlBS",
+            json_body=payload,
+            timeout=max(self.timeout, 15.0),
+        )
+
     # ------------------------------------------------------------------
     # 任务
     # ------------------------------------------------------------------
@@ -730,6 +756,37 @@ def build_move_amr_payload(
     }
     return {
         "content": f"AMR移动{amr_code}",
+        "mapCode": map_code,
+        "requestMsg": json.dumps(request_msg, ensure_ascii=False, separators=(",", ":")),
+    }
+
+
+def build_lift_amr_payload(
+    amr_code: str,
+    map_code: str,
+    operation: int = 1,
+) -> dict:
+    """构造 RCS 4.x 举起/放下报文（``clientService/amrControlBS``）。
+
+    参考 RCS 4.4 客户端监控页面（``/portal/subSystem/rcs/client``）::
+
+        {"content": "AMR举升16771", "mapCode": "BB",
+         "requestMsg": "{\"msgType\":\"DIRECT_CONTROL_AMR_REQ\",
+                         \"mapCode\":\"BB\",\"operation\":\"1\",
+                         \"data\":[{\"amrCode\":\"16771\"}]}"}
+
+    ``operation=1`` 举起，``operation=2`` 放下（报文内为字符串）。
+    """
+    op = "2" if str(operation).strip() == "2" else "1"
+    action = "AMR举升" if op == "1" else "AMR下放"
+    request_msg = {
+        "msgType": "DIRECT_CONTROL_AMR_REQ",
+        "mapCode": map_code,
+        "operation": op,
+        "data": [{"amrCode": str(amr_code)}],
+    }
+    return {
+        "content": f"{action}{amr_code}",
         "mapCode": map_code,
         "requestMsg": json.dumps(request_msg, ensure_ascii=False, separators=(",", ":")),
     }

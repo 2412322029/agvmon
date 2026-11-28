@@ -3,6 +3,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body
 
+from backend.api.redis_client import get_all_robot_status
 from util.core.config import cfg
 from util.net.rcs_web_api import RcsWebApi
 
@@ -13,6 +14,24 @@ rcs_web_router = APIRouter(
 
 # 创建RcsWebApi实例
 rcs_api = RcsWebApi()
+
+
+def _rdstag():
+    """实时状态在 Redis 中使用的实例标签（与 WebSocket 广播保持一致）。"""
+    host = str(cfg.get_with_reload("rcms.host") or "").strip()
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    return host.replace(":", "-").rstrip("/")
+
+
+def _robot_category(amr_code):
+    """读取缓存中的机器人类别；读取失败时返回空字符串。"""
+    try:
+        robots = get_all_robot_status(_rdstag())
+        status = robots.get(str(amr_code)) or {}
+        return str(status.get("amr_category") or status.get("amrCategory") or "").strip().upper()
+    except Exception:
+        return ""
 
 
 def handle_rcs_exception():
@@ -312,6 +331,35 @@ async def stopagv(
         result = await rcs_api.stopResumeOffline(
             agvCodes=agvcode,
             flag="stop" if stop else "resume",
+            map_code=map_code,
+        )
+    return result
+
+
+@rcs_web_router.post("/lift_amr")
+@handle_rcs_exception()
+async def lift_amr_api(
+    amr_code: str = Body("", description="AMR 编号"),
+    action: str = Body("lift", description="lift=举起，lower=放下"),
+    map_code: str = Body("", description="地图代码，留空用 rcms.map_code"),
+):
+    """举起/放下 AMR（RCS 4.x DIRECT_CONTROL_AMR_REQ）。
+
+    前端必须在用户二次确认后调用；服务端不主动下发控制指令。
+    仅 LMR 潜伏机器人支持举升/下降，其他机型直接拒绝。
+    """
+    category = _robot_category(amr_code)
+    if category and category != "LMR":
+        return {
+            "success": False,
+            "code": -1,
+            "message": f"仅 LMR 潜伏机器人支持举起/放下（当前机型类别：{category}）",
+            "data": None,
+        }
+    async with rcs_api:
+        result = await rcs_api.lift_amr(
+            amr_code=amr_code,
+            action=action,
             map_code=map_code,
         )
     return result
