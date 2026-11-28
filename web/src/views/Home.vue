@@ -1,13 +1,14 @@
 <script setup>
 import TaskDisplayComponent from '@/components/TaskDisplayComponent.vue'
 import PathShow from '@/components/pathshow.vue'
+import RobotInfoModal from '@/components/RobotInfoModal.vue'
 import SSHComponent from '@/components/ssh.vue'
 import {
   NButton, NCard, NDataTable,
   NDivider, NDrawer,
   NEmpty, NFlex,
   NForm,
-  NFormItem, NInput, NInputNumber, NModal, NProgress, NRadioButton, NRadioGroup, NScrollbar,
+  NFormItem, NInput, NInputNumber, NModal, NPopconfirm, NProgress, NRadioButton, NRadioGroup, NScrollbar, NSelect,
   NSpace, NSwitch, NTabPane, NTabs, NTag, NText, useLoadingBar, useMessage
 } from 'naive-ui'
 import { UAParser } from 'ua-parser-js'
@@ -57,7 +58,14 @@ const isConnected = ref(false)
 const ws = ref(null)
 // 状态管理
 const robotData = ref([])
-const avgbattery = ref(0)
+// 平均电量跟随当前地图筛选结果，切换地图后不会继续显示其他地图的电量
+const avgbattery = computed(() => {
+  const list = mapFilteredData.value || []
+  if (!list.length) return 0
+  return Math.round(
+    list.reduce((sum, item) => sum + Number(item.battery || 0), 0) / list.length,
+  )
+})
 const loading = ref(true)
 const timestamp = ref('')
 const active_connections = ref('')
@@ -73,12 +81,71 @@ const abnormal_e_offline = ref(localStorage.getItem('abnormal_e_offline') !== 'f
 const darkMode = inject('darkMode', ref(localStorage.getItem('dark_mode') === 'true'))
 const selectedRobot = ref(null)
 const showDetailDrawer = ref(false)
+// AMR 信息弹窗（类型 / AMR / 货架 / 暂停继续）
+const showRobotModal = ref(false)
+const modalRobotId = ref('')
+const modalRobot = computed(
+  () => robotData.value.find((item) => String(item.RobotId) === String(modalRobotId.value)) || null,
+)
+const openRobotModal = (robot) => {
+  if (!robot) return
+  modalRobotId.value = String(robot.RobotId ?? robot.id ?? '')
+  showRobotModal.value = true
+}
 // 详情抽屉标签页状态
 const detailActiveTab = ref('info')
 // SSH面板状态
 const showSSHPanel = ref(false)
 // 设置抽屉状态
 const showSettingsDrawer = ref(false)
+// RCS 4.x 机器人类型（名称 / 长宽），用于详情页显示机型和地图按机型绘制
+const amrTypes = ref({})
+const selectedRobotTypeName = computed(() => {
+  const code = String(selectedRobot.value?.amr_type ?? '')
+  if (!code) return '未知'
+  return amrTypes.value[code]?.name || code
+})
+const selectedRobotOnline = computed(() => {
+  const robot = selectedRobot.value
+  if (!robot) return false
+  const value = robot.online
+  const hasOnline = value !== undefined && value !== null && value !== ''
+  if (hasOnline) return !(value === 0 || value === '0' || value === false)
+  return !isRobotOffline(robot)
+})
+const selectedRobotPaused = computed(() => {
+  const robot = selectedRobot.value
+  if (!robot) return false
+  if (Number(robot.status_code ?? robot.statusCode) === 5) return true
+  if (robot.stop !== undefined) return Boolean(robot.stop)
+  return String(robot.status || '').includes('暂停')
+})
+const selectedPathCount = computed(() => {
+  const paths = selectedRobot.value?.paths
+  const count =
+    paths?.Paths?.['@Count'] ??
+    paths?.Path?.length ??
+    paths?.paths?.Paths?.['@Count'] ??
+    paths?.paths?.Path?.length ??
+    0
+  return Number(count) || 0
+})
+const selectedBlockCellCount = computed(() => {
+  const blocks = selectedRobot.value?.block_cell?.Blocks
+  return Number(blocks?.['@Count'] ?? blocks?.Block?.length ?? 0) || 0
+})
+const loadAmrTypes = async () => {
+  try {
+    const resp = await fetch('/api/json_topology/amr_types')
+    if (!resp.ok) return
+    const data = await resp.json()
+    if (data?.types && typeof data.types === 'object') {
+      amrTypes.value = data.types
+    }
+  } catch {
+    /* 机型名称只是展示信息，接口不可用时保留类型代码 */
+  }
+}
 
 // SSH连接配置
 const sshConfig = reactive({
@@ -282,6 +349,21 @@ const timeage = (time) => {
   }
 }
 
+/**
+ * EXMQ 数据带 online 字段，应以它为准；ZeroMQ 旧数据没有 online，才回退到时间判断。
+ * 之前统一用 timeage 会把“在线但时间戳稍旧”的车误判为离线。
+ */
+const isRobotOffline = (item) => {
+  if (!item) return true
+  const hasOnline = item.online !== undefined && item.online !== null && item.online !== ''
+  if (hasOnline) {
+    return item.online === 0 || item.online === '0' || item.online === false
+  }
+  const statusText = String(item.status_text || item.status || '')
+  if (statusText === '离线' || item.display_status === '离线') return true
+  return timeage(item.time * 1000) !== ''
+}
+
 const colored = (row) => {
   let s = "var(--n-text-color)"
   if (row.abnormal || row.status_code == 67 || (row.status && row.status.includes('异常'))) {
@@ -304,11 +386,13 @@ const columns = [
     key: 'RobotId',
     sorter: (A, B) => Number(A.RobotId) - Number(B.RobotId),
     render(row) {
-      const timeInfo = timeage(row.time * 1000)
+      const offline = isRobotOffline(row)
+      // 在线机器人即使上报时间稍旧也不显示“离线时长”，避免误读
+      const timeInfo = offline ? timeage(row.time * 1000) : ''
       return h('div', {
         class: 'robot-id-container',
         style: {
-          color: timeInfo ? "red" : "var(--n-text-color)"
+          color: offline ? "red" : "var(--n-text-color)"
         },
       }, { default: () => timeInfo ? `${row.RobotId}\n${timeInfo}` : row.RobotId })
     }
@@ -380,6 +464,17 @@ const columns = [
     sorter: (A, B) => A.display_status.localeCompare(B.display_status, "zh-CN"),
     key: 'alarm_text'
   },
+  {
+    title: '操作',
+    key: 'actions',
+    render(row) {
+      return h(NButton, {
+        size: 'tiny',
+        secondary: true,
+        onClick: () => openRobotModal(row),
+      }, { default: () => 'AMR 信息' })
+    },
+  },
   // {
   //   title: '操作',
   //   key: 'actions',
@@ -431,8 +526,13 @@ const connectWebSocket = () => {
           let displayStatus = '正常'
           let statusColor = 'success'
 
+          // 离线状态优先：EXMQ 的 online 字段比时间戳可靠
+          if (isRobotOffline(item)) {
+            displayStatus = '离线'
+            statusColor = 'default'
+          }
           // 异常状态判断
-          if (item.abnormal || [67, 61].includes(Number(item.status_code)) || (item.status && item.status.includes('异常'))) {
+          else if (item.abnormal || [67, 61].includes(Number(item.status_code)) || (item.status && item.status.includes('异常'))) {
             displayStatus = '异常'
             statusColor = 'error'
           }
@@ -467,7 +567,6 @@ const connectWebSocket = () => {
           }
         })
         robotData.value = formattedData
-        avgbattery.value = Math.round(robotData.value.reduce((sum, b) => sum + Number(b.battery), 10) / robotData.value.length)
         // 如果当前有选中的机器人，更新选中的机器人数据
         if (selectedRobot.value) {
           const updatedRobot = formattedData.find(robot => robot.RobotId === selectedRobot.value.RobotId)
@@ -538,6 +637,7 @@ const tableRef = ref(null)
 onMounted(() => {
   connectWebSocket()
   getmaplist()
+  loadAmrTypes()
 })
 
 onBeforeUnmount(() => {
@@ -558,17 +658,17 @@ const tabsConfig = computed(() => [
 ])
 
 const getFilteredData = () => {
-  let data = robotData.value || []
+  let data = mapFilteredData.value || []
   let abnormalrbt, removedrbt = []
   if (abnormal_e_offline.value) {
-    abnormalrbt = data.filter(item => (item.abnormal === true || item.status_code == 67 || item.display_status == "异常") && timeage(item.time * 1000) == "")
-    removedrbt = data.filter(item => (item.remove === true) && timeage(item.time * 1000) == "")
+    abnormalrbt = data.filter(item => (item.abnormal === true || item.status_code == 67 || item.display_status == "异常") && !isRobotOffline(item))
+    removedrbt = data.filter(item => (item.remove === true) && !isRobotOffline(item))
   } else {
     abnormalrbt = data.filter(item => item.abnormal === true || item.status_code == 67 || item.display_status == "异常")
     removedrbt = data.filter(item => item.remove === true)
   }
 
-  let offlinerbt = data.filter(item => timeage(item.time * 1000) !== "")
+  let offlinerbt = data.filter(isRobotOffline)
 
   robotcount.abnormal = abnormalrbt.length
   robotcount.removed = removedrbt.length
@@ -585,7 +685,7 @@ const getFilteredData = () => {
       return data
   }
 }
-const stopagv = async (agvcode = "", stop = false) => {
+const stopagv = async (agvcode = "", stop = false, mapcode = "") => {
   // 调用后端API，使用POST方法和JSON body
   const response = await fetch('/api/rcs_web/stopagv', {
     method: 'POST',
@@ -594,15 +694,16 @@ const stopagv = async (agvcode = "", stop = false) => {
     },
     body: JSON.stringify({
       "agvcode": agvcode,
-      "stop": stop
+      "stop": stop,
+      "map_code": mapcode
     })
   })
   const data = await response.json()
 
   if (data.code == 0) {
-    message.info(data.message)
+    message.success(data.message || (stop ? '已暂停' : '已继续'))
   } else {
-    message.error(data.message)
+    message.error(data.message || '操作失败')
   }
 }
 const removeagv = async (agvcode = "") => {
@@ -613,15 +714,93 @@ const removeagv = async (agvcode = "") => {
   message.error(data.message || JSON.stringify(data))
 }
 const mapinfo = ref([])
-const getmaplist = async () => {
-  const response = await fetch('/api/rcms/maplist', {
-    method: 'GET',
+const mapCode = ref('')
+const mapOptions = computed(() => [
+  { label: '全部地图', value: '' },
+  ...(Array.isArray(mapinfo.value) ? mapinfo.value : [])
+    .map((item) => {
+      const code = String(item?.code || '').trim()
+      const name = String(item?.name || '').trim()
+      return {
+        label: code && name ? `${code} · ${name}` : (name || code || '未命名地图'),
+        value: code,
+      }
+    })
+    .filter((item) => item.value),
+])
+const currentMap = computed(() => {
+  const list = Array.isArray(mapinfo.value) ? mapinfo.value : []
+  const code = mapCode.value.trim().toUpperCase()
+  if (!list.length || !code) return null
+  return list.find((item) => String(item?.code || '').trim().toUpperCase() === code) || null
+})
+const currentMapLabel = computed(() => {
+  const list = Array.isArray(mapinfo.value) ? mapinfo.value : []
+  if (!list.length) return 'AGV监控'
+  if (!mapCode.value) return `全部地图 · ${list.length} 张地图`
+  const item = currentMap.value
+  if (!item) return mapCode.value || 'AGV监控'
+  const code = String(item.code || '').trim()
+  const name = String(item.name || '').trim()
+  return code && name ? `${code} · ${name}` : (name || code || 'AGV监控')
+})
+// 首页地图切换后只统计/展示对应地图的机器人；没有地图代码的机器人保留，避免误藏
+const mapFilteredData = computed(() => {
+  const list = robotData.value || []
+  const code = mapCode.value.trim().toUpperCase()
+  if (!code) return list
+  return list.filter((item) => {
+    const itemMap = String(item?.map_code ?? item?.mapCode ?? '').trim().toUpperCase()
+    return !itemMap || itemMap === code
   })
-  const data = await response.json()
-  mapinfo.value = data
-  if (mapinfo.value?.length == 0) {
+})
+const saveHomeMapCode = (value) => {
+  localStorage.setItem('home_map_code', value ?? '')
+}
+const pickMapCode = (value) => {
+  const wanted = String(value ?? '').trim().toUpperCase()
+  if (!wanted) return ''
+  const found = mapinfo.value.find(
+    (item) => String(item?.code || '').trim().toUpperCase() === wanted,
+  )
+  return found ? String(found.code || '').trim() : ''
+}
+const getmaplist = async () => {
+  try {
+    const response = await fetch('/api/rcms/maplist', {
+      method: 'GET',
+    })
+    const data = await response.json()
+    mapinfo.value = Array.isArray(data) ? data : []
+    if (!mapinfo.value.length) {
+      message.error("获取地图列表失败")
+    }
+  } catch (e) {
+    mapinfo.value = []
     message.error("获取地图列表失败")
   }
+  // 默认地图：上次选择 > 配置 rcms.map_code > 第一张地图
+  let configured = ''
+  try {
+    const cfgResp = await fetch('/api/rcms/get_config?keys=rcms.map_code')
+    const cfgData = await cfgResp.json()
+    configured = String(cfgData?.data?.['rcms.map_code'] ?? '').trim()
+  } catch {
+    configured = ''
+  }
+  const stored = localStorage.getItem('home_map_code')
+  if (stored === '') {
+    mapCode.value = ''
+    return
+  }
+  const storedCode = pickMapCode(stored)
+  if (storedCode) {
+    mapCode.value = storedCode
+    return
+  }
+  mapCode.value =
+    pickMapCode(configured) ||
+    (mapinfo.value.length ? String(mapinfo.value[0]?.code || '').trim() : '')
 }
 const freeagv = async (agvcode = "", stop = false) => {
   // 调用后端API，使用POST方法和JSON body
@@ -648,7 +827,7 @@ const freeagv = async (agvcode = "", stop = false) => {
   <div class="main-container">
     <!-- 主内容区域 -->
     <div class="main-content" :inert="showDetailDrawer">
-      <NCard :title="mapinfo?.[0]?.name || 'AGV监控'" :bordered="false" style="max-width: 1200px; margin: 0 auto;">
+      <NCard :title="currentMapLabel" :bordered="false" style="max-width: 1200px; margin: 0 auto;">
         <template #header-extra>
           <NSpace>
             <NButton @click="openSettingsDrawer" :bordered="false">
@@ -673,6 +852,21 @@ const freeagv = async (agvcode = "", stop = false) => {
             </NButton>
           </NSpace>
         </template>
+        <!-- 地图切换：只展示所选地图的机器人 -->
+        <div class="map-switch-row">
+          <NText depth="3" style="font-size: 12px; white-space: nowrap;">地图</NText>
+          <NSelect
+            v-model:value="mapCode"
+            :options="mapOptions"
+            size="small"
+            class="home-map-select"
+            :consistent-menu-width="false"
+            @update:value="saveHomeMapCode"
+          />
+          <NTag size="small" :bordered="false" type="info">
+            {{ mapFilteredData.length }} 台机器人
+          </NTag>
+        </div>
         <!-- 标签页过滤器 -->
         <NTabs v-model:value="activeTab" :type="tabsType" style="margin-bottom: 0px;">
           <NTabPane v-for="tab in tabsConfig" :key="tab.name" :name="tab.name" :tab="tab.label"
@@ -769,7 +963,7 @@ const freeagv = async (agvcode = "", stop = false) => {
       <div v-if="selectedRobot" class="detail-drawer-content">
         <h1 style="font-size: 24px; font-weight: bold; display: flex;align-items: center">{{ selectedRobot.RobotId }}
           <span style="margin-left: 10px; position: relative; width: 40px; height: 40px; display: inline-block;">
-            <img :src="timeage(selectedRobot.time * 1000) == '' ? robotImgUrl : robotoffImgUrl"
+            <img :src="isRobotOffline(selectedRobot) ? robotoffImgUrl : robotImgUrl"
               style="width: 40px; height: 40px; transform: rotate(0deg);" alt="">
             <!-- 左下 (第1位) -->
             <img v-if="rollerPositions[0]" :src="robot_fullImgUrl"
@@ -784,8 +978,8 @@ const freeagv = async (agvcode = "", stop = false) => {
             <img v-if="rollerPositions[3]" :src="robot_fullImgUrl"
               style="position: absolute; top: 11px; right: 8px; width: 8px; height: 8px;" alt="">
           </span>
-          <span style="font-size: 14px; margin: 8px"> {{ timeage(selectedRobot.time * 1000) }} </span>
-          <NButton v-if="timeage(selectedRobot.time * 1000) !== ''" @click="removeagv(selectedRobot.RobotId)"
+          <span style="font-size: 14px; margin: 8px"> {{ isRobotOffline(selectedRobot) ? timeage(selectedRobot.time * 1000) : '' }} </span>
+          <NButton v-if="isRobotOffline(selectedRobot)" @click="removeagv(selectedRobot.RobotId)"
             type="error" dashed size="medium">移除
           </NButton>
         </h1>
@@ -795,9 +989,9 @@ const freeagv = async (agvcode = "", stop = false) => {
 
           <NTabPane name="info" tab="基本信息">
               <NScrollbar style="max-height: 78vh" trigger="none">
-              <div style="padding: 10px;" v-if="showpath && Number(selectedRobot.paths?.Paths['@Count'] || 0) > 0">
-                <PathShow 
-                  :pathData="selectedRobot.paths" 
+              <div style="padding: 10px;" v-if="showpath && selectedPathCount > 0">
+                <PathShow
+                  :pathData="selectedRobot.paths"
                   :currentPosition="selectedRobot.position"
                   :width="canvasWidth"
                   :height="300"
@@ -805,6 +999,22 @@ const freeagv = async (agvcode = "", stop = false) => {
               </div>
               <div class="detail-section">
                 <h4>基本信息</h4>
+                <div class="detail-item">
+                  <span class="label">机器人名称:</span>
+                  <span class="value">{{ selectedRobot.amr_name || '未知' }}</span>
+                </div>
+                <div class="detail-item">
+                  <span class="label">机型:</span>
+                  <span class="value">{{ selectedRobotTypeName }}</span>
+                </div>
+                <div class="detail-item">
+                  <span class="label">类别:</span>
+                  <span class="value">{{ selectedRobot.amr_category || '未知' }}</span>
+                </div>
+                <div class="detail-item">
+                  <span class="label">在线状态:</span>
+                  <span class="value">{{ selectedRobotOnline ? '在线' : '离线' }}</span>
+                </div>
                 <div class="detail-item">
                   <span class="label">IP地址:</span>
                   <span class="value">{{ selectedRobot.ip || '未知' }}</span>
@@ -842,14 +1052,11 @@ const freeagv = async (agvcode = "", stop = false) => {
                 </div>
                 <div class="detail-item">
                   <span class="label">路径数:</span>
-                  <span class="value">{{
-                    selectedRobot.paths?.Paths['@Count'] || 0
-                  }}</span>
+                  <span class="value">{{ selectedPathCount }}</span>
                 </div>
                 <div class="detail-item">
                   <span class="label">锁格数:</span>
-                  <span class="value">{{
-                    selectedRobot?.block_cell?.Blocks['@Count'] || 0 }}</span>
+                  <span class="value">{{ selectedBlockCellCount }}</span>
                 </div>
               </div>
               <div class="detail-section">
@@ -886,9 +1093,30 @@ const freeagv = async (agvcode = "", stop = false) => {
                   <span class="value">{{ selectedRobot.alarm?.solution || '无' }}</span>
                 </div>
                 <NSpace>
-                  <NButton @click="stopagv(selectedRobot.RobotId, true)" type="error">停止</NButton>
-                  <NButton @click="stopagv(selectedRobot.RobotId, false)" type="primary">恢复</NButton>
-                  <NButton @click="openAddExceptionModal" type="warning">添加异常记录</NButton>
+                  <NPopconfirm @positive-click="stopagv(selectedRobot.RobotId, true, selectedRobot.map_code)">
+                    <template #trigger>
+                      <NButton
+                        type="warning"
+                        :disabled="!selectedRobotOnline || selectedRobotPaused"
+                      >
+                        暂停
+                      </NButton>
+                    </template>
+                    确认暂停机器人 {{ selectedRobot.RobotId }}？
+                  </NPopconfirm>
+                  <NPopconfirm @positive-click="stopagv(selectedRobot.RobotId, false, selectedRobot.map_code)">
+                    <template #trigger>
+                      <NButton
+                        type="primary"
+                        :disabled="!selectedRobotOnline || !selectedRobotPaused"
+                      >
+                        继续
+                      </NButton>
+                    </template>
+                    确认让机器人 {{ selectedRobot.RobotId }} 继续执行？
+                  </NPopconfirm>
+                  <NButton type="info" secondary @click="openRobotModal(selectedRobot)">AMR 信息</NButton>
+                  <NButton @click="openAddExceptionModal" type="warning" secondary>添加异常记录</NButton>
                 </NSpace>
               </div>
               <div class="detail-section">
@@ -1027,6 +1255,9 @@ const freeagv = async (agvcode = "", stop = false) => {
         </n-space>
       </n-scrollbar>
     </n-modal>
+
+    <!-- AMR 信息 / 暂停继续 -->
+    <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" />
   </div>
 
 </template>
@@ -1310,6 +1541,33 @@ input[aria-hidden="true"] {
 
 .settings-drawer-content {
   padding: 12px;
+}
+
+/* 首页地图切换 */
+.map-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 2px 0 10px;
+}
+
+.home-map-select {
+  width: 210px;
+  max-width: 100%;
+}
+
+@media (max-width: 480px) {
+  .map-switch-row {
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .home-map-select {
+    flex: 1 1 150px;
+    width: auto;
+    min-width: 0;
+  }
 }
 
 /* 暗色模式样式 */

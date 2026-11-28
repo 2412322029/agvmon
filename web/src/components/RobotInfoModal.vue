@@ -1,0 +1,540 @@
+<script setup>
+/**
+ * AMR 信息 / 暂停继续弹窗
+ *
+ * 首页和地图监控共用：
+ * - 静态信息：/api/rcs_web/robot_detail -> RCS 4.x amr/page
+ * - 实时信息：同一个接口里的 robot/query，页面上的 WebSocket 数据优先
+ * - 控制：/api/rcs_web/stopagv -> RCS 4.x amrMeddle/pauseAmr
+ */
+import {
+  NAlert, NButton, NModal, NPopconfirm, NScrollbar, NSpin, NTag, NText, useMessage,
+} from 'naive-ui'
+import { computed, ref, watch } from 'vue'
+
+const props = defineProps({
+  show: { type: Boolean, default: false },
+  // 首页行数据或地图监控 normalizeRobot 后的机器人对象
+  robot: { type: Object, default: null },
+})
+const emit = defineEmits(['update:show', 'changed'])
+
+const message = useMessage()
+const loading = ref(false)
+const acting = ref('')
+const detail = ref(null)
+const loadError = ref('')
+
+const visible = computed({
+  get: () => props.show,
+  set: (value) => emit('update:show', value),
+})
+
+const robotId = computed(() => String(props.robot?.id ?? props.robot?.RobotId ?? ''))
+const fallbackMapCode = computed(
+  () => String(props.robot?.mapCode ?? props.robot?.map_code ?? ''),
+)
+const amr = computed(() => detail.value?.data?.amr || {})
+const live = computed(() => detail.value?.data?.live || {})
+const liveMapCode = computed(() => String(live.value.mapCode || fallbackMapCode.value || ''))
+
+function parseList(raw) {
+  if (!raw) return []
+  if (Array.isArray(raw)) return raw
+  try {
+    const data = JSON.parse(raw)
+    return Array.isArray(data) ? data : []
+  } catch {
+    return []
+  }
+}
+
+function showValue(value, suffix = '') {
+  if (value === undefined || value === null || value === '') return '-'
+  return `${value}${suffix}`
+}
+
+const capabilityList = computed(() => parseList(amr.value.capabilitySet))
+const capabilityMap = computed(() => {
+  const map = {}
+  for (const item of capabilityList.value) {
+    if (item?.key) map[item.key] = item
+  }
+  return map
+})
+const versionList = computed(() => parseList(amr.value.amrRealVersion))
+const upgradeList = computed(() => parseList(amr.value.amrUpgradeInfo))
+const mainVersion = computed(() => {
+  const item = upgradeList.value.find((entry) => entry?.key === 'main_version')
+  return item?.value || amr.value.amrMainVersion || '-'
+})
+
+const robotName = computed(
+  () =>
+    props.robot?.amr_name ||
+    props.robot?.raw?.amr_name ||
+    amr.value.amrName ||
+    robotId.value ||
+    '-',
+)
+const typeName = computed(
+  () =>
+    props.robot?.amrTypeName ||
+    amr.value.typeName ||
+    props.robot?.amr_type ||
+    props.robot?.amrType ||
+    '-',
+)
+const category = computed(
+  () =>
+    props.robot?.amrCategory ||
+    props.robot?.amr_category ||
+    amr.value.amrCategory ||
+    '-',
+)
+const mapLabel = computed(() => {
+  const code = liveMapCode.value || '-'
+  const name = amr.value.currentMapName || amr.value.mapName || ''
+  return name ? `${code} · ${name}` : code
+})
+const robotIp = computed(
+  () =>
+    live.value.robotIp ||
+    amr.value.ip ||
+    props.robot?.ip ||
+    props.robot?.raw?.ip ||
+    '-',
+)
+const serialNo = computed(
+  () => amr.value.serialNo || capabilityMap.value.DeviceSerialNo?.value || '-',
+)
+const deviceModel = computed(
+  () => capabilityMap.value.DeviceTypeName?.value || amr.value.typeName || '-',
+)
+const dimensions = computed(() => {
+  const length = capabilityMap.value.Lenght?.value
+  const width = capabilityMap.value.Width?.value
+  const height = capabilityMap.value.Heigh?.value
+  if (!length && !width && !height) return '-'
+  return [length, width, height].map((part) => part || '-').join(' × ') + ' mm'
+})
+const navType = computed(() => amr.value.navTypeText || amr.value.navType || '-')
+
+const robotStatus = computed(() => live.value.robotStatus || {})
+const isOnline = computed(() => {
+  const value = props.robot?.online
+  if (value !== undefined && value !== null && value !== '') {
+    return !(value === 0 || value === '0' || value === false)
+  }
+  const network = robotStatus.value.network
+  if (network) return String(network).toUpperCase() === 'ONLINE'
+  return true
+})
+const statusText = computed(() => {
+  if (props.robot?.status) return props.robot.status
+  if (amr.value.statusText) return amr.value.statusText
+  if (!isOnline.value) return '离线'
+  return '-'
+})
+const isPaused = computed(() => {
+  const robot = props.robot
+  if (!robot) return false
+  if (Number(robot.statusCode ?? robot.status_code) === 5) return true
+  if (robot.stop !== undefined) return Boolean(robot.stop)
+  return String(robot.status || '').includes('暂停')
+})
+const battery = computed(() => props.robot?.battery ?? live.value.battery ?? '-')
+const speed = computed(() => props.robot?.speed ?? live.value.speed ?? '-')
+const positionText = computed(() => {
+  const pos = props.robot?.position
+  if (pos && Number.isFinite(Number(pos.x)) && Number.isFinite(Number(pos.y))) {
+    return `X ${pos.x} / Y ${pos.y} / H ${pos.h ?? 0} mm`
+  }
+  if (props.robot?.x !== undefined && Number.isFinite(Number(props.robot.x))) {
+    const x = Number(props.robot.x)
+    const y = Number(props.robot.y)
+    return `X ${x.toFixed(3)} / Y ${y.toFixed(3)} m / H ${Math.round(Number(props.robot.h) || 0)}°`
+  }
+  if (live.value.x !== undefined) {
+    return `X ${live.value.x} / Y ${live.value.y} / H ${live.value.robotDir ?? 0} mm`
+  }
+  return '-'
+})
+
+const pod = computed(
+  () => props.robot?.pod || props.robot?.raw?.pod || {},
+)
+const lmrInfo = computed(
+  () =>
+    props.robot?.lmr_info ||
+    props.robot?.lmrInfo ||
+    props.robot?.raw?.lmr_info ||
+    {},
+)
+const loadStatus = computed(() =>
+  Array.isArray(live.value.loadStatus) ? live.value.loadStatus : [],
+)
+const loadRows = computed(() =>
+  loadStatus.value
+    .map((item) => ({
+      storageId: item?.storageId ?? '0',
+      status: item?.status ?? '0',
+    }))
+    .filter(
+      (item) =>
+        String(item.storageId) !== '0' ||
+        String(item.status) !== '0',
+    ),
+)
+const shelfRows = computed(() => {
+  const rows = []
+  if (pod.value?.id) rows.push({ label: '货架 ID', value: pod.value.id })
+  if (pod.value?.id || pod.value?.bind) {
+    rows.push({
+      label: '绑定状态',
+      value: pod.value?.bind ? '已绑定' : '未绑定',
+    })
+  }
+  const liftStatus = lmrInfo.value.liftPodStatus
+  if (liftStatus !== undefined && liftStatus !== null && liftStatus !== '') {
+    rows.push({ label: '举升状态', value: liftStatus })
+  }
+  const currentLiftHeight = lmrInfo.value.height
+  if (
+    currentLiftHeight !== undefined &&
+    currentLiftHeight !== null &&
+    currentLiftHeight !== ''
+  ) {
+    rows.push({ label: '举升高度', value: `${currentLiftHeight} mm` })
+  }
+  const ratedLiftHeight = capabilityMap.value.LiftHeight?.value
+  if (ratedLiftHeight !== undefined) {
+    rows.push({ label: '额定举升高度', value: `${ratedLiftHeight} mm` })
+  }
+  const carrierDir = lmrInfo.value.carrierDir
+  if (carrierDir !== undefined && carrierDir !== null && carrierDir !== '') {
+    rows.push({ label: '载具方向', value: `${carrierDir}°` })
+  }
+  const weight = lmrInfo.value.weight ?? live.value.weight
+  if (weight !== undefined && weight !== null && weight !== '') {
+    rows.push({ label: '载重', value: weight })
+  }
+  return rows
+})
+const hasShelfInfo = computed(
+  () => Boolean(pod.value?.id) || shelfRows.value.length > 0 || loadRows.value.length > 0,
+)
+
+const STATUS_VALUE_LABELS = {
+  network: { ONLINE: '在线', OFFLINE: '离线' },
+  taskable: { IDLE: '空闲', WORKING: '作业中' },
+  charging: { YES: '是', NO: '否' },
+  manual: { AUTO: '自动', MANUAL: '手动' },
+  emergency: { NORMAL: '正常', ESTOP: '急停' },
+  abnormal: { YES: '是', NO: '否' },
+}
+const statusTags = computed(() => {
+  const status = robotStatus.value
+  if (!status || !Object.keys(status).length) return []
+  const mapping = [
+    ['network', '网络'],
+    ['taskable', '任务'],
+    ['charging', '充电'],
+    ['manual', '模式'],
+    ['emergency', '急停'],
+    ['abnormal', '异常'],
+  ]
+  return mapping
+    .filter(([key]) => status[key] !== undefined && status[key] !== null && status[key] !== '')
+    .map(([key, label]) => ({
+      label,
+      value: STATUS_VALUE_LABELS[key]?.[String(status[key]).toUpperCase()] || String(status[key]),
+    }))
+})
+
+async function loadDetail() {
+  const id = robotId.value
+  if (!id) return
+  loading.value = true
+  loadError.value = ''
+  try {
+    const resp = await fetch(`/api/rcs_web/robot_detail?amr_code=${encodeURIComponent(id)}`)
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+    const data = await resp.json()
+    if (data?.success) {
+      detail.value = data
+    } else {
+      detail.value = null
+      loadError.value = data?.message || '获取 AMR 详情失败'
+    }
+  } catch (error) {
+    detail.value = null
+    loadError.value = error.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function sendPause(stop) {
+  if (!robotId.value || acting.value) return
+  acting.value = stop ? 'pause' : 'resume'
+  try {
+    const resp = await fetch('/api/rcs_web/stopagv', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agvcode: robotId.value,
+        stop,
+        map_code: fallbackMapCode.value || liveMapCode.value,
+      }),
+    })
+    const data = await resp.json()
+    if (data?.code === 0 || data?.success) {
+      message.success(data.message || (stop ? '已暂停' : '已继续'))
+      emit('changed', { amrCode: robotId.value, stop })
+      await loadDetail()
+    } else {
+      message.error(data?.message || '操作失败')
+    }
+  } catch (error) {
+    message.error(`操作失败：${error.message}`)
+  } finally {
+    acting.value = ''
+  }
+}
+
+watch(
+  [() => props.show, robotId],
+  ([show]) => {
+    if (show) loadDetail()
+  },
+  { immediate: true },
+)
+</script>
+
+<template>
+  <NModal
+    v-model:show="visible"
+    preset="card"
+    :title="`AMR ${robotId || '-'} · ${typeName}`"
+    :bordered="false"
+    style="width: 720px; max-width: 94vw;"
+  >
+    <NSpin :show="loading">
+      <NAlert
+        v-if="loadError"
+        type="warning"
+        :bordered="false"
+        style="margin-bottom: 10px;"
+      >
+        {{ loadError }}
+      </NAlert>
+
+      <NScrollbar style="max-height: 68vh;" trigger="none">
+        <div class="robot-info">
+          <div class="tag-row">
+            <NTag size="small" :bordered="false" :type="isOnline ? 'success' : 'default'">
+              {{ isOnline ? '在线' : '离线' }}
+            </NTag>
+            <NTag size="small" :bordered="false" :type="isPaused ? 'warning' : 'info'">
+              {{ isPaused ? '已暂停' : statusText }}
+            </NTag>
+            <NTag size="small" :bordered="false">电量 {{ showValue(battery, '%') }}</NTag>
+            <NTag size="small" :bordered="false">速度 {{ showValue(speed, 'mm/s') }}</NTag>
+            <NTag size="small" :bordered="false">{{ mapLabel }}</NTag>
+          </div>
+
+          <section class="info-section">
+            <h4>AMR 基本信息</h4>
+            <div class="info-grid">
+              <div class="info-item"><span class="label">机器人名称</span><span class="value">{{ robotName }}</span></div>
+              <div class="info-item"><span class="label">机器人编号</span><span class="value mono">{{ robotId || '-' }}</span></div>
+              <div class="info-item"><span class="label">机型</span><span class="value">{{ typeName }}</span></div>
+              <div class="info-item"><span class="label">类别</span><span class="value">{{ category }}</span></div>
+              <div class="info-item"><span class="label">地图</span><span class="value">{{ mapLabel }}</span></div>
+              <div class="info-item"><span class="label">导航方式</span><span class="value">{{ navType }}</span></div>
+              <div class="info-item"><span class="label">IP 地址</span><span class="value mono">{{ robotIp }}</span></div>
+              <div class="info-item"><span class="label">序列号</span><span class="value mono">{{ serialNo }}</span></div>
+              <div class="info-item"><span class="label">设备型号</span><span class="value">{{ deviceModel }}</span></div>
+              <div class="info-item"><span class="label">设备尺寸</span><span class="value mono">{{ dimensions }}</span></div>
+              <div class="info-item"><span class="label">主控版本</span><span class="value mono">{{ mainVersion }}</span></div>
+              <div class="info-item"><span class="label">任务状态</span><span class="value">{{ robotStatus.taskable || statusText }}</span></div>
+            </div>
+          </section>
+
+          <section class="info-section">
+            <h4>实时状态</h4>
+            <div class="info-grid">
+              <div class="info-item"><span class="label">在线状态</span><span class="value">{{ isOnline ? '在线' : '离线' }}</span></div>
+              <div class="info-item"><span class="label">运行状态</span><span class="value">{{ statusText }}</span></div>
+              <div class="info-item"><span class="label">位置</span><span class="value mono">{{ positionText }}</span></div>
+              <div class="info-item"><span class="label">电量</span><span class="value">{{ showValue(battery, '%') }}</span></div>
+              <div class="info-item"><span class="label">速度</span><span class="value">{{ showValue(speed, ' mm/s') }}</span></div>
+              <div class="info-item"><span class="label">暂停状态</span><span class="value">{{ isPaused ? '已暂停' : '运行中' }}</span></div>
+            </div>
+            <div v-if="statusTags.length" class="status-tags">
+              <NTag
+                v-for="tag in statusTags"
+                :key="tag.label"
+                size="small"
+                :bordered="false"
+                type="info"
+              >
+                {{ tag.label }}：{{ tag.value }}
+              </NTag>
+            </div>
+          </section>
+
+          <section class="info-section">
+            <h4>货架 / 载具</h4>
+            <div class="info-grid">
+              <div v-for="row in shelfRows" :key="row.label" class="info-item">
+                <span class="label">{{ row.label }}</span>
+                <span class="value">{{ showValue(row.value) }}</span>
+              </div>
+              <div v-for="(row, index) in loadRows" :key="`load-${index}`" class="info-item">
+                <span class="label">载货位 {{ index + 1 }}</span>
+                <span class="value mono">ID {{ row.storageId }} / 状态 {{ row.status }}</span>
+              </div>
+            </div>
+            <NText v-if="!hasShelfInfo" depth="3" style="font-size: 12px;">
+              暂无货架 / 载具信息（可能为空载，或车辆未上报货架状态）。
+            </NText>
+          </section>
+
+          <section v-if="versionList.length" class="info-section">
+            <h4>版本信息</h4>
+            <div class="info-grid">
+              <div v-for="item in versionList" :key="item.key || item.label" class="info-item">
+                <span class="label">{{ item.label || item.key }}</span>
+                <span class="value mono">{{ item.value || '-' }}</span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </NScrollbar>
+    </NSpin>
+
+    <template #footer>
+      <div class="footer-actions">
+        <NButton size="small" secondary :loading="loading" @click="loadDetail">刷新</NButton>
+        <NButton size="small" @click="visible = false">关闭</NButton>
+        <NPopconfirm @positive-click="sendPause(true)">
+          <template #trigger>
+            <NButton
+              size="small"
+              type="warning"
+              :disabled="!isOnline || isPaused || Boolean(acting)"
+              :loading="acting === 'pause'"
+            >
+              暂停
+            </NButton>
+          </template>
+          确认暂停机器人 {{ robotId || '-' }}？暂停后当前任务会停止执行。
+        </NPopconfirm>
+        <NPopconfirm @positive-click="sendPause(false)">
+          <template #trigger>
+            <NButton
+              size="small"
+              type="primary"
+              :disabled="!isOnline || !isPaused || Boolean(acting)"
+              :loading="acting === 'resume'"
+            >
+              继续
+            </NButton>
+          </template>
+          确认让机器人 {{ robotId || '-' }} 继续执行任务？
+        </NPopconfirm>
+      </div>
+    </template>
+  </NModal>
+</template>
+
+<style scoped>
+.robot-info {
+  padding: 2px 2px 6px;
+}
+
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.info-section {
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--n-border-color, #eee);
+}
+
+.info-section:last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.info-section h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 16px;
+}
+
+.info-item {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.info-item .label {
+  flex: 0 0 82px;
+  color: var(--n-text-color-3, #666);
+}
+
+.info-item .value {
+  flex: 1;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.status-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+:deep(.mono),
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (max-width: 520px) {
+  .info-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .info-item .label {
+    flex-basis: 76px;
+  }
+
+  .footer-actions {
+    justify-content: space-between;
+  }
+}
+</style>

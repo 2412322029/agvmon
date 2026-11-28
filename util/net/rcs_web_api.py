@@ -1,15 +1,16 @@
+import asyncio
 import functools
 import json
 import logging
 import os
 import pathlib
-from datetime import datetime, timedelta
-from hashlib import md5, sha256
+from datetime import datetime
 
 import httpx
 
 from util.core.config import cfg
 from util.core.paths import DATA_DIR
+from util.net.rcs4_api import Rcs4Api
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger()
@@ -18,17 +19,153 @@ if not cache_path.exists():
     cache_path.mkdir()
 
 
+# 旧版任务状态（0-5）→ RCS 4.x taskStatus
+_TASK_STATUS_TO_RCS4 = {
+    "0": "1",  # 待分配 → 已创建
+    "1": "3",  # 已分配 → 正在发送
+    "2": "2",  # 正在执行
+    "3": "9",  # 执行完成 → 已结束
+    "4": "0",  # 执行失败 → 发送异常
+    "5": "5",  # 已取消
+}
+# RCS 4.x taskStatus → 旧版状态（供前端颜色/文案兼容）
+_TASK_STATUS_TO_LEGACY = {
+    "0": "4",
+    "1": "0",
+    "2": "2",
+    "3": "1",
+    "4": "1",
+    "5": "5",
+    "7": "3",
+    "8": "3",
+    "9": "3",
+    "10": "2",
+    "12": "2",
+}
+
+
+def _map_task_status_filter(status) -> str:
+    if status is None:
+        return ""
+    text = str(status).strip()
+    if not text:
+        return ""
+    return _TASK_STATUS_TO_RCS4.get(text, text)
+
+
+def _legacy_task_status(status) -> str:
+    return _TASK_STATUS_TO_LEGACY.get(str(status), str(status))
+
+
+def _parse_dt(value):
+    if not value:
+        return None
+    try:
+        return datetime.strptime(str(value)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def _in_date_range(value, start, end) -> bool:
+    dt = _parse_dt(value)
+    if dt is None:
+        return True
+    start_dt = _parse_dt(start) if start else None
+    end_dt = _parse_dt(end) if end else None
+    if start_dt and dt < start_dt:
+        return False
+    if end_dt and dt > end_dt:
+        return False
+    return True
+
+
+def _map_task_chain(item: dict) -> dict:
+    """RCS 4.x taskChain → 旧任务查询页面字段。"""
+    code = item.get("taskChainCode") or item.get("businessKey") or ""
+    return {
+        "tranTaskNum": code,
+        "taskId": code,
+        "tranTaskItem": code,
+        "robotCode": item.get("amrCode") or "",
+        "taskTyp": item.get("taskChainType") or item.get("processDefName") or "",
+        "taskStatus": _legacy_task_status(item.get("taskStatus")),
+        "taskStatusStr": item.get("taskStatusText") or "",
+        "rawTaskStatus": item.get("taskStatus"),
+        "carrierId": item.get("carrierCode") or "",
+        "srcEqName": item.get("startEqptName")
+        or item.get("startRouteName")
+        or item.get("startRouteCode")
+        or item.get("startSlotCode")
+        or "",
+        "desEqName": item.get("endEqptName")
+        or item.get("endRouteName")
+        or item.get("endRouteCode")
+        or item.get("endSlotCode")
+        or "",
+        "mapCode": item.get("mapCode") or "",
+        "dstMapCode": item.get("endMapCode") or item.get("mapCode") or "",
+        "priority": item.get("priority"),
+        "uname": item.get("createUser") or "",
+        "dateCr": item.get("createTime") or "",
+        "dateChg": item.get("updateTime") or "",
+        "chgRobDate": item.get("taskStartTime") or item.get("sendTaskTime") or "",
+        "userCallCode": item.get("businessKey") or code,
+        "upDown": "",
+        "wbCode": "",
+        "ctnrCode": "",
+        "via": "",
+        "groupFlag": 0,
+        "needConfirm": None,
+        "needTrigger": None,
+    }
+
+
+def _map_sub_task(item: dict) -> dict:
+    """RCS 4.x subTask → 旧子任务表格字段。"""
+    return {
+        "subTaskNum": item.get("subTaskCode") or "",
+        "subTaskSeq": item.get("seqId") or item.get("seqTask") or "",
+        "mainTaskNum": item.get("taskChainCode") or "",
+        "robotCode": item.get("amrCode") or "",
+        "taskTyp": item.get("subTaskType") or item.get("taskNodeType") or "",
+        "taskStatus": _legacy_task_status(item.get("taskStatus")),
+        "taskStatusStr": item.get("taskStatusText") or "",
+        "rawTaskStatus": item.get("taskStatus"),
+        "carrierId": item.get("carrierCode") or "",
+        "mapCode": item.get("mapCode") or "",
+        "dateCr": item.get("createTime") or "",
+        "dateChg": item.get("updateTime") or "",
+        "priority": item.get("priority"),
+        "startSiteCode": item.get("startSiteCode") or "",
+        "endSiteCode": item.get("endSiteCode") or "",
+    }
+
+
 class RcsWebApi:
-    """RCS Web API客户端类，用于与RCS系统进行交互"""
+    """RCS 4.x 查询客户端（任务/AGV 只读）。
+
+    3.x 的控制接口（暂停、取消、释放 AGV 等）未迁移；本类只保留查询能力，
+    需要控制时请使用 RCS Portal 或后续补充的 4.x 控制接口。
+    """
 
     def __init__(self, base_url=None, username=None, password=None):
-        self.base_url = base_url or cfg.get_with_reload("rcms.host") + "/rcms/web"
+        self.host = (
+            cfg.get_with_reload("rcms.host")
+            or cfg.get_with_reload("rcms.rcms_rest_api")
+            or ""
+        )
+        self.base_url = base_url or self.host + "/rcms/web"
         self.username = username or cfg.get_with_reload("rcms.username")
         self.password = password or cfg.get_with_reload("rcms.password")
         self.client = None
         self.cookies = None
-        self.current_cache_path = cache_path / (
-            cfg.get("rcms.host").split("://")[1].replace(".", "_").replace(":", "-")
+        # RCS 4.x 查询客户端（Portal 统一登录）
+        self.api4 = Rcs4Api(
+            host=self.host, username=self.username, password=self.password
+        )
+        host_part = str(cfg.get("rcms.host") or self.host).split("://", 1)[-1]
+        self.current_cache_path = cache_path / host_part.replace(".", "_").replace(
+            ":", "-"
         )
 
     async def __aenter__(self):
@@ -39,6 +176,7 @@ class RcsWebApi:
         if self.client:
             await self.client.aclose()
             self.client = None
+        # api4 的 httpx.Client 会被全局 rcs_api 复用，不在这里关闭
 
     def _init_client(self):
         """创建httpx客户端（含默认headers）"""
@@ -98,41 +236,21 @@ class RcsWebApi:
             }
 
     async def login(self, username, password, pwd_safe_level="3"):
-        """登录RCS系统"""
-        self._init_client()
+        """登录 RCS 4.x（Portal /unify/basic/api/unify/login）"""
         if not username or not password:
             raise Exception("用户名和密码不能为空")
-
-        if cfg.get("rcms.hash") == "md5":
-            pwd = md5(password.encode("utf-8")).hexdigest()
-        elif cfg.get("rcms.hash") == "sha256":
-            pwd = sha256(password.encode("utf-8")).hexdigest()
-        else:
-            raise Exception("unknown hash, md5 or sha256")
-
-        data = {
-            "ecsUserName": username,
-            "ecsPassword": pwd,
-            "pwdSafeLevelLogin": pwd_safe_level,
+        self.username = username
+        self.password = password
+        self.api4.username = username
+        self.api4.password = password
+        token = await asyncio.to_thread(self.api4.login, True)
+        logger.info("登录 RCS 4.x 成功")
+        return {
+            "success": True,
+            "code": 0,
+            "message": "登录成功",
+            "data": {"token": token},
         }
-        response = await self.client.post(
-            self.base_url + "/login/login.action",
-            data=data,
-            cookies={
-                "JSESSIONID": "86DFC75B5C1472F831C3E15FF31152B5",
-                "HIK_COOKIE": "19BDC358E70VGIB",
-            },
-            timeout=10,
-        )
-        logger.info(f"登录rcs2000 web:{response.text}")
-        self.cookies = self.client.cookies
-        if response.status_code != 200:
-            raise Exception(
-                f"登录失败，状态码：{response.status_code}，响应内容：{response.text}"
-            )
-        if not response.json().get("success"):
-            raise Exception(f"登录失败，响应内容：{response.json()}")
-        return response.json()
 
     async def find_tasks_detail(
         self,
@@ -154,184 +272,330 @@ class RcsWebApi:
         edateTo=None,
         limit=20,
     ):
-        """查询任务详情"""
-        if sdateTo is None or edateTo is None:
-            today = datetime.today()
-            yesterday = today - timedelta(days=1)
-            sdateTo = yesterday.strftime("%Y-%m-%d 00:00:00")
-            edateTo = today.strftime("%Y-%m-%d 23:59:59")
+        """查询任务详情（RCS 4.x taskChain/list）"""
 
-        data = {
-            "start": 1,
-            "taskTyp": taskTyp,
-            "taskStatus": taskStatus,
-            "carrierId": carrierId,
-            "podCode": podCode,
-            "ctnrCode": ctnrCode,
-            "tranTaskNum": tranTaskNum,
-            "wbCode": wbCode,
-            "uname": uname,
-            "dstMapCode": dstMapCode,
-            "groupNum": groupNum,
-            "liftCode": liftCode,
-            "srcEqName": srcEqName,
-            "desEqName": desEqName,
-            "robotCode": robotCode,
-            "sdateTo": sdateTo,
-            "edateTo": edateTo,
-            "limit": limit,
-            "showHisData": False,
-        }
-        self.client.headers.update(
-            {"accept": "application/json, text/javascript, */*; q=0.01"}
-        )
-        d = await self._request("/transTask/findListWithPages.action", data=data)
-        if not d.get("success"):
-            raise Exception(f"查询任务详情失败，响应内容：{d}")
-        return d
+        def _sync():
+            try:
+                limit_value = max(1, int(limit or 20))
+            except (TypeError, ValueError):
+                limit_value = 20
+            page_size = max(100, min(500, limit_value * 5))
+            result = self.api4.find_task_chains(
+                page_size=page_size,
+                amr_code=robotCode or "",
+                task_status=_map_task_status_filter(taskStatus),
+                task_chain_code=tranTaskNum or "",
+                create_time=[sdateTo, edateTo] if (sdateTo and edateTo) else None,
+            )
+            items = [
+                _map_task_chain(item)
+                for item in result.get("data", [])
+                if isinstance(item, dict)
+            ]
+
+            # 4.x taskChain/list 不支持这些过滤字段，本地做包含匹配
+            text_filters = {
+                "taskTyp": taskTyp,
+                "carrierId": carrierId,
+                "podCode": podCode,
+                "ctnrCode": ctnrCode,
+                "wbCode": wbCode,
+                "uname": uname,
+                "dstMapCode": dstMapCode,
+                "groupNum": groupNum,
+                "liftCode": liftCode,
+                "srcEqName": srcEqName,
+                "desEqName": desEqName,
+            }
+            for key, value in text_filters.items():
+                if not value:
+                    continue
+                needle = str(value).lower()
+                items = [
+                    item
+                    for item in items
+                    if needle in str(item.get(key, "")).lower()
+                ]
+
+            if sdateTo or edateTo:
+                items = [
+                    item
+                    for item in items
+                    if _in_date_range(item.get("dateCr"), sdateTo, edateTo)
+                ]
+
+            items = items[:limit_value]
+            return {
+                "total": len(items),
+                "count": len(items),
+                "code": 0,
+                "data": items,
+                "success": True,
+            }
+
+        return await asyncio.to_thread(_sync)
 
     async def find_sub_tasks_detail(
         self, trans_task_num, search_year=2020, show_his_data="false"
     ):
-        """查询子任务详情"""
-        return await self._request(
-            "/transTask/findSubTasksDetail.action",
-            data={
-                "transTaskNum": trans_task_num,
-                "searchYear": search_year,
-                "showHisData": show_his_data,
-            },
-        )
+        """查询子任务详情（RCS 4.x subTask/getByTaskChainCode）"""
 
-    async def stopResumeOffline(self, agvCodes="", flag="resume"):
-        """停止/恢复AGV离线"""
-        return await self._request(
-            "/agvControl/stopResumeOffline.action",
-            json_data={
-                "clientCode": "",
-                "robotNum": "",
-                "agvCodes": agvCodes,
-                "mapShortName": "",
-                "stopResumeOffline": flag,
-            },
-            content_type="application/json",
-        )
+        def _sync():
+            items = self.api4.find_sub_tasks_by_chain(trans_task_num)
+            data = [
+                _map_sub_task(item) for item in items if isinstance(item, dict)
+            ]
+            return {
+                "total": len(data),
+                "count": len(data),
+                "code": 0,
+                "data": data,
+                "success": True,
+            }
+
+        return await asyncio.to_thread(_sync)
+
+    async def stopResumeOffline(self, agvCodes="", flag="resume", map_code=""):
+        """暂停/继续 AGV（RCS 4.x amrMeddle/pauseAmr）。
+
+        ``flag="stop"`` 对应暂停（operation=1），``flag="resume"`` 对应继续
+        （operation=0）。参考现场 HAR 的 amrControl 页面。
+        """
+        codes = [
+            item.strip()
+            for item in str(agvCodes or "").replace("，", ",").split(",")
+            if item.strip()
+        ]
+        if not codes:
+            return {
+                "success": False,
+                "code": -1,
+                "message": "未指定机器人",
+                "data": {"amrCodes": [], "errors": []},
+            }
+        operation = 1 if flag == "stop" else 0
+        default_map = str(map_code or cfg.get("rcms.map_code") or "")
+
+        def _sync():
+            done: list[str] = []
+            errors: list[dict] = []
+            for code in codes:
+                try:
+                    self.api4.pause_amr(code, default_map, operation)
+                    done.append(code)
+                except Exception as exc:
+                    logger.warning("机器人 %s 暂停/继续失败: %s", code, exc)
+                    errors.append({"amrCode": code, "message": str(exc)})
+
+            action = "暂停" if operation == 1 else "继续"
+            if done:
+                message = f"已{action} {', '.join(done)}"
+                if errors:
+                    message += f"；失败 {', '.join(item['amrCode'] for item in errors)}"
+                return {
+                    "success": True,
+                    "code": 0,
+                    "message": message,
+                    "data": {"amrCodes": done, "errors": errors},
+                }
+            return {
+                "success": False,
+                "code": -1,
+                "message": f"{action}失败：{errors[0]['message'] if errors else '未知错误'}",
+                "data": {"amrCodes": [], "errors": errors},
+            }
+
+        return await asyncio.to_thread(_sync)
+
+    @staticmethod
+    def _unsupported(action: str) -> dict:
+        return {
+            "success": False,
+            "code": -1,
+            "message": f"RCS 4.x 仅接入查询接口，{action}未迁移；请在 RCS Portal 操作",
+        }
+
+    @staticmethod
+    def _amr_to_legacy(item: dict) -> dict:
+        return {
+            "RobotId": item.get("amrCode") or "",
+            "RobotName": item.get("amrName") or item.get("amrCode") or "",
+            "robotIp": item.get("ip") or "",
+            "mapCode": item.get("currentMapCode") or item.get("mapCode") or "",
+            "mapName": item.get("currentMapName") or item.get("mapName") or "",
+            "typeCode": item.get("typeCode") or "",
+            "typeName": item.get("typeName") or "",
+            "status": item.get("status"),
+            "statusText": item.get("statusText") or "",
+            "amrCategory": item.get("amrCategory"),
+        }
 
     async def get_agv_status(
         self, client_code="", robot_count="-1", robots="", map_short_name=""
     ):
-        """获取AGV状态"""
-        return await self._request(
-            "/agvQuery/getAgvStatus.action",
-            json_data={
-                "clientCode": client_code,
-                "robotCount": robot_count,
-                "robots": robots,
-                "mapShortName": map_short_name,
-            },
-            content_type="application/json; charset=UTF-8",
+        """获取 AGV 状态（RCS 4.x amr/page）"""
+
+        def _sync():
+            wanted = {
+                code.strip() for code in str(robots or "").split(",") if code.strip()
+            }
+            items = self.api4.find_amr_list(page_size=500)
+            if wanted:
+                items = [item for item in items if item.get("amrCode") in wanted]
+            if map_short_name:
+                items = [
+                    item
+                    for item in items
+                    if map_short_name
+                    in {item.get("mapCode"), item.get("currentMapCode"), item.get("mapName")}
+                ]
+            data = [self._amr_to_legacy(item) for item in items]
+            return {
+                "success": True,
+                "code": 0,
+                "message": "成功",
+                "data": data,
+                "count": len(data),
+            }
+
+        return await asyncio.to_thread(_sync)
+
+    async def move_amr(
+        self,
+        amr_code: str,
+        map_code: str,
+        x_mm: int,
+        y_mm: int,
+        amr_category: str = "LMR",
+    ):
+        """下发 MOVE_AMR 移动任务（RCS 4.x amrControlBS，参考 HAR）。"""
+        return await asyncio.to_thread(
+            self.api4.move_amr,
+            amr_code,
+            map_code,
+            x_mm,
+            y_mm,
+            amr_category,
         )
 
     async def check_is_rolling(self, trans_task_nums):
-        """检查任务是否正在滚动执行"""
-        return await self._request(
-            "/transTask/checkRollTransTasks.action",
-            data={"transTaskNums": trans_task_nums},
-        )
+        """检查任务是否正在滚动执行（RCS 4.x 控制接口未接入）"""
+        return self._unsupported("任务检查")
 
     async def check_starting_trans_tasks(self, trans_task_nums):
-        """检查开始传输任务"""
-        return await self._request(
-            "/transTask/checkStartingTransTasks.action",
-            data={"transTaskNums": trans_task_nums},
-        )
+        """检查开始传输任务（RCS 4.x 控制接口未接入）"""
+        return self._unsupported("任务检查")
 
     async def check_soft_cancel(self, trans_task_nums):
-        """检查软取消任务"""
-        return await self._request(
-            "/transTask/checkSoftCancel.action",
-            data={"transTaskNums": trans_task_nums},
-            timeout=10,
-        )
+        """检查软取消任务（RCS 4.x 控制接口未接入）"""
+        return self._unsupported("任务检查")
 
     async def cancel_trans_tasks(
         self, trans_task_nums, cancel_type="0", toStationTaskCodes=""
     ):
-        """取消传输任务"""
-        d = await self._request(
-            "/transTask/cancelTransTasks.action",
-            data={
-                "transTaskNums": trans_task_nums,
-                "cancelType": cancel_type,
-                "toStationTaskCodes": toStationTaskCodes,
-            },
-        )
-        if not d.get("_error"):
-            print(d)
-        return d
+        """取消传输任务（RCS 4.x 控制接口未接入）"""
+        return self._unsupported("取消任务")
 
     async def forceCancelTask(self, trans_task_nums: str):
-        """强制取消任务"""
-        d = await self._request(
-            "/taskDispatch/cancelTask.action",
-            json_data={"clientCode": "", "tokenCode": "", "taskCode": trans_task_nums},
-            content_type="application/json",
-            extra_headers={
-                "X-Requested-With": "XMLHttpRequest",
-                "Referer": self.base_url + "/taskDispatch/cms_index.action",
-            },
-        )
-        self.client.headers.update({"X-Requested-With": ""})
-        print(self.client.cookies)
-        return d
+        """强制取消任务（RCS 4.x 控制接口未接入）"""
+        return self._unsupported("强制取消任务")
 
     async def resumeAction(self, agvcode: str):
-        """恢复AGV动作"""
-        d = await self._request(
-            "/taskDispatch/resumeAction.action",
-            json_data={"taskCode": "", "agvCode": agvcode, "subTaskNum": ""},
-            content_type="application/json",
-            extra_headers={"X-Requested-With": "XMLHttpRequest"},
-        )
-        if not d.get("_error"):
-            print(d)
-        return d
+        """恢复AGV动作（RCS 4.x 控制接口未接入）"""
+        return self._unsupported("恢复 AGV 动作")
 
     async def freeagv(self, agvcode: str):
-        """释放AGV"""
-        return await self._request(
-            "/agvControl/freeRobot.action",
-            json_data={"clientCode": "", "agvCode": agvcode},
-            content_type="application/json",
-            extra_headers={
-                "origin": cfg.get("rcms.host"),
-                "referer": self.base_url + "/agvControl/cms_index.action",
-            },
-        )
+        """释放AGV（RCS 4.x 控制接口未接入）"""
+        return self._unsupported("释放 AGV")
 
     async def findAllAgv(self):
-        """查询所有AGV"""
-        return await self._request(
-            "/agvQuery/findAllAgv.action",
-            json_data={"clientCode": ""},
-            content_type="application/json",
-        )
+        """查询所有 AGV（RCS 4.x amr/page）"""
+
+        def _sync():
+            items = self.api4.find_amr_list(page_size=500)
+            data = [self._amr_to_legacy(item) for item in items]
+            return {"success": True, "code": 0, "data": data, "count": len(data)}
+
+        return await asyncio.to_thread(_sync)
 
     async def get_agv(self, agvid=""):
-        """查询单个AGV状态"""
-        d = await self._request(
-            "/agvQuery/getAgvStatus.action",
-            json_data={
-                "clientCode": "",
-                "robotCount": "",
-                "robots": agvid,
-                "mapShortName": "",
-            },
-            content_type="application/json",
-        )
-        if not d.get("_error") and d.get("message") == "成功":
-            return d
-        return {"success": False, "msg": d.get("message", d.get("msg", ""))}
+        """查询单个 AGV 状态（RCS 4.x robot/query，含 robotIp）"""
+
+        def _sync():
+            robot = {}
+            try:
+                robot = self.api4.query_robot(agvid or "")
+            except Exception as exc:  # 查询失败时回退静态列表
+                logger.warning("查询机器人 %s 实时状态失败: %s", agvid, exc)
+
+            if robot:
+                status = robot.get("robotStatus") or {}
+                data = [
+                    {
+                        "RobotId": robot.get("singleRobotCode") or agvid,
+                        "robotIp": robot.get("robotIp") or "",
+                        "mapCode": robot.get("mapCode") or "",
+                        "battery": robot.get("battery"),
+                        "x": robot.get("x"),
+                        "y": robot.get("y"),
+                        "direction": robot.get("robotDir"),
+                        "speed": robot.get("speed"),
+                        "status": status.get("network"),
+                        "taskable": status.get("taskable"),
+                        "abnormal": status.get("abnormal"),
+                        "robotStatus": status,
+                    }
+                ]
+                return {"success": True, "code": "0", "message": "成功", "data": data}
+
+            items = self.api4.find_amr_list(amr_code=agvid or "", page_size=10)
+            data = [self._amr_to_legacy(item) for item in items]
+            if not data:
+                return {"success": False, "code": "1", "msg": f"未找到 AGV {agvid}"}
+            return {"success": True, "code": "0", "message": "成功", "data": data}
+
+        return await asyncio.to_thread(_sync)
+
+    async def get_robot_detail(self, amr_code: str):
+        """AMR 详情：静态信息（amr/page）+ 实时信息（robot/query）。
+
+        供前端「AMR 信息」弹窗使用；实时接口限流失败时仍返回静态信息。
+        """
+
+        def _sync():
+            amr: dict = {}
+            try:
+                items = self.api4.find_amr_list(amr_code=amr_code, page_size=10)
+                for item in items:
+                    if str(item.get("amrCode")) == str(amr_code):
+                        amr = item
+                        break
+                if not amr and items:
+                    amr = items[0]
+            except Exception as exc:
+                logger.warning("查询机器人 %s 静态信息失败: %s", amr_code, exc)
+
+            live: dict = {}
+            try:
+                live = self.api4.query_robot(amr_code)
+            except Exception as exc:
+                logger.warning("查询机器人 %s 实时信息失败: %s", amr_code, exc)
+
+            if not amr and not live:
+                return {
+                    "success": False,
+                    "code": -1,
+                    "message": f"未找到机器人 {amr_code}",
+                    "data": {"amr": {}, "live": {}},
+                }
+            return {
+                "success": True,
+                "code": 0,
+                "message": "成功",
+                "data": {"amr": amr, "live": live},
+            }
+
+        return await asyncio.to_thread(_sync)
 
     async def wcsTaskState(
         self, start=1, limit=100, deviceType="rotate", deviceIndex=""

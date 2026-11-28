@@ -1,0 +1,2461 @@
+<script setup>
+/**
+ * RCS 4.x 地图监控
+ *
+ * - 地图：优先从 RCS 4.x（/api/json_topology/list|raw）获取，接口不可用时回退本地缓存
+ * - 机器人：/ws/robot-status 实时位置 + 规划路径（paths）
+ * - 操作：先在右侧选择机器人，再点击地图目标点 -> 确认后通过 /api/rcs_web/move_robot 下发 MOVE_AMR
+ *
+ * 地码 = {x_mm}{mapCode}{y_mm}（各 6 位补零）；地图代码取 mapInfo.mapCode。
+ */
+import {
+  NAlert, NButton, NCard, NPopconfirm, NSelect, NSpace, NSpin, NSwitch, NTag, NText, useMessage,
+} from 'naive-ui'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import RobotInfoModal from '../components/RobotInfoModal.vue'
+import {
+  distanceToPolyline, formatMeters, makeGroundCode, nearestPointOnPolyline,
+} from '../composables/agvTopology.js'
+import { parseTopologyJson } from '../composables/topologyJson.js'
+
+const message = useMessage()
+const darkMode = inject('darkMode', ref(false))
+
+/* ─────────────────────────── 状态 ─────────────────────────── */
+
+const pageRef = ref(null)
+const wrapRef = ref(null)
+const canvasRef = ref(null)
+
+const topo = shallowRef(null)
+const loading = ref(false)
+const mapFiles = ref([])
+const currentMapId = ref(null)
+const serverOk = ref(true)
+const mapLabel = ref('')
+// RCS 4.x 地图元素代码 → 名称（/api/json_topology/map_elements）
+const elementNames = ref({})
+// RCS 4.x 机器人类型 → 名称 / 类别 / 长宽（/api/json_topology/amr_types）
+const amrTypes = ref({})
+
+const size = reactive({ w: 960, h: 620, dpr: 1 })
+const view = reactive({ cx: 0, cy: 0, scale: 4 })
+const MIN_SCALE = 0.02
+const MAX_SCALE = 800
+
+const opt = reactive({
+  showPaths: true,
+})
+
+const robots = ref([])
+const wsConnected = ref(false)
+const selectedRobotId = ref(null)
+const hover = ref(null)
+const cursorWorld = ref(null)
+const target = ref(null) // { x, y, node, link, label, code }
+const moveLoading = ref(false)
+
+let robotWs = null
+let reconnectTimer = 0
+let heartbeatTimer = 0
+let pageAlive = true
+// 移动端首次加载时自动定位到机器人，避免宽地图把机器人挤成一小团
+let autoFitRobotsDone = false
+
+const meta = computed(() => topo.value?.meta ?? null)
+const mapCode = computed(() => String(meta.value?.mapCode ?? '').trim())
+const mapCodeUpper = computed(() => mapCode.value.toUpperCase())
+
+const selectedRobot = computed(
+  () => robots.value.find((robot) => robot.id === selectedRobotId.value) ?? null,
+)
+// AMR 信息弹窗
+const showRobotModal = ref(false)
+const modalRobotId = ref('')
+const modalRobot = computed(
+  () => robots.value.find((robot) => robot.id === modalRobotId.value) ?? null,
+)
+function openRobotModal(robot = selectedRobot.value) {
+  if (!robot) return
+  modalRobotId.value = robot.id
+  showRobotModal.value = true
+}
+// 暂停 / 继续
+const controlLoading = ref('')
+const selectedPaused = computed(() => {
+  const robot = selectedRobot.value
+  if (!robot) return false
+  if (Number(robot.statusCode) === 5) return true
+  if (robot.stop !== undefined) return Boolean(robot.stop)
+  return String(robot.status || '').includes('暂停')
+})
+async function pauseSelected(stop) {
+  const robot = selectedRobot.value
+  if (!robot || controlLoading.value) return
+  controlLoading.value = stop ? 'pause' : 'resume'
+  try {
+    const resp = await fetch('/api/rcs_web/stopagv', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agvcode: robot.id,
+        stop,
+        map_code: robot.mapCode || mapCode.value,
+      }),
+    })
+    const data = await resp.json()
+    if (data?.code === 0 || data?.success) {
+      message.success(data.message || (stop ? '已暂停' : '已继续'))
+    } else {
+      message.error(data?.message || '操作失败')
+    }
+  } catch (error) {
+    message.error(`操作失败：${error.message}`)
+  } finally {
+    controlLoading.value = ''
+  }
+}
+
+function isRobotOnMap(robot) {
+  if (!robot.mapCode || !mapCodeUpper.value) return null
+  return robot.mapCode.trim().toUpperCase() === mapCodeUpper.value
+}
+
+const visibleRobots = computed(() =>
+  robots.value.filter((robot) => {
+    if (!mapCodeUpper.value) return true
+    const onMap = isRobotOnMap(robot)
+    return onMap === null || onMap
+  }),
+)
+
+/**
+ * 地图元素图标：优先使用 MapStudioPro/MapBK/MapEle 里与 element 编码同名的
+ * element_<code>.png；少数没有同名文件的元素用语义图片补全。
+ */
+const ELEMENT_IMAGE_BY_CODE = {
+  '10': 'work.png',
+  '11': 'battery.png',
+  '12': 'queue.png',
+  '13': 'spin.png',
+  '19': 'rest.png',
+  '26': 'conveyor.png',
+  '28': 'self.png',
+  '32': 'battery.png',
+  '60': 'shelf.png',
+  '61': 'barrier.png',
+  '70': 'hole.png',
+  '-1': 'barrier.png',
+  '2012': 'element_2012.png',
+}
+// MapEle 目录中确实存在 element_<code>.png 的编码
+const ELEMENT_IMAGE_CODES = new Set([
+  '1', '9', '15', '16', '18', '20', '21', '22', '30', '33', '34', '35',
+  '36', '37', '45', '46', '52', '53', '54', '55', '56', '80', '81', '82',
+  '83', '84',
+])
+const DEFAULT_ELEMENT = { icon: 'element_16.png', label: '普通点', color: '#64748b' }
+const ELEMENT_COLORS = {
+  '16': '#1d4ed8',
+  '10': '#ef4444',
+  '11': '#10b981',
+  '19': '#2563eb',
+  '20': '#059669',
+  '22': '#7c3aed',
+  '46': '#0ea5e9',
+}
+// 元素名称接口不可用时的常用兜底名称
+const ELEMENT_FALLBACK_LABELS = {
+  '10': '工作点',
+  '11': '充电桩',
+  '16': '高速点',
+  '19': '暂驻点',
+  '20': '缓存点',
+  '22': '电梯停靠点',
+}
+const iconCache = new Map()
+
+function elementIconFile(node) {
+  const code = String(node?.element ?? '')
+  if (ELEMENT_IMAGE_BY_CODE[code]) return ELEMENT_IMAGE_BY_CODE[code]
+  if (ELEMENT_IMAGE_CODES.has(code)) return `element_${code}.png`
+  return DEFAULT_ELEMENT.icon
+}
+
+function elementMeta(node) {
+  const code = String(node?.element ?? '')
+  return {
+    icon: elementIconFile(node),
+    label: elementNames.value[code] || ELEMENT_FALLBACK_LABELS[code] || `元素 ${code || '-'}`,
+    color: ELEMENT_COLORS[code] || DEFAULT_ELEMENT.color,
+  }
+}
+
+function loadElementIcon(file) {
+  if (iconCache.has(file)) return iconCache.get(file)
+  iconCache.set(file, null)
+  const img = new Image()
+  img.onload = () => {
+    iconCache.set(file, img)
+    scheduleDraw()
+  }
+  img.onerror = () => {
+    iconCache.set(file, null)
+    scheduleDraw()
+  }
+  img.src = `/api/map_img/${file}`
+  return null
+}
+
+function preloadElementIcons() {
+  const files = new Set([DEFAULT_ELEMENT.icon, ...Object.values(ELEMENT_IMAGE_BY_CODE)])
+  for (const code of ELEMENT_IMAGE_CODES) files.add(`element_${code}.png`)
+  for (const file of files) loadElementIcon(file)
+}
+
+function elementIconSize(node) {
+  const element = String(node.element)
+  const meters = Math.max(0.3, Number(node.width) || 0.5)
+  const min = element === '16' ? 5 : element === '20' ? 4 : element === '10' ? 7 : 10
+  const max = element === '16' ? 22 : element === '20' ? 34 : 30
+  return Math.min(max, Math.max(min, meters * view.scale))
+}
+
+/**
+ * 缩小到一定程度时隐藏大批量普通点/储位点，避免地图糊成一片；放大后自动恢复。
+ * 手机屏幕小，普通点更密集，阈值提高，只保留充电点/暂驻点等关键元素。
+ */
+function shouldDrawElement(node) {
+  const element = String(node.element)
+  const mobile = window.matchMedia('(max-width: 768px)').matches
+  if (element === '16') return view.scale >= (mobile ? 30 : 6)
+  if (element === '20') return view.scale >= (mobile ? 25 : 4.5)
+  if (element === '10') return view.scale >= (mobile ? 20 : 3)
+  if (element === '11' || element === '19') return true
+  return view.scale >= (mobile ? 20 : 4)
+}
+
+function robotColor(robot) {
+  if (robot.abnormal) return '#ef4444'
+  if (robot.stop) return '#f59e0b'
+  if (robot.remove) return '#a855f7'
+  if (robot.online === false) return '#94a3b8'
+  return '#22c55e'
+}
+
+function robotStatusText(robot) {
+  const text = String(robot.status ?? '').trim()
+  if (text && !text.includes('�')) return text
+  if (robot.statusCode !== undefined && robot.statusCode !== null && robot.statusCode !== '') {
+    return `状态码 ${robot.statusCode}`
+  }
+  return robot.online === false ? '离线' : '-'
+}
+
+function robotTypeName(robot) {
+  const info = amrTypes.value[String(robot?.amrType ?? '')]
+  return info?.name || robot?.amrTypeName || robot?.amrType || '-'
+}
+
+/* ───────────────────── 机器人图标（MapBK/Robot） ───────────────────── */
+
+const ROBOT_ICON_BASE = '/api/robot_img/mapbk'
+// 按机型类别选择整套图标；具体尺寸仍由 amrTypes 里的长宽决定
+const ROBOT_ICON_SETS = {
+  LMR: { online: 'online.png', offline: 'offline.png', alarm: 'alarm.png' },
+  CTU: { online: 'rcs5000_online.png', offline: 'rcs5000_offline.png', alarm: 'rcs5000_alarm.png' },
+  FORK: { online: 'fork_online.png', offline: 'fork_offline.png', alarm: 'fork_alarm.png' },
+  TRACTOR: { online: 'tractor_online.png', offline: 'tractor_offline.png', alarm: 'tractor_alarm.png' },
+  AMR: { online: 'AMR_normal.png', offline: 'AMR_offline.png', alarm: 'AMR_alarm.png' },
+}
+const ROBOT_BADGES = {
+  stop: 'stop.png',
+  exclude: 'exclude.png',
+  charging: 'charging.png',
+}
+// 接口不可用时按机型类别给出的兜底车长（米）
+const ROBOT_FALLBACK_LENGTH = {
+  LMR: 0.8,
+  CTU: 1.7,
+  FORK: 1.25,
+  TRACTOR: 1.4,
+  AMR: 0.95,
+}
+const robotIconCache = new Map()
+
+function robotIconSet(robot) {
+  const category = String(robot.amrCategory || '').toUpperCase()
+  if (category === 'CTU') return 'CTU'
+  if (category === 'FORK') return 'FORK'
+  if (category === 'TRACTOR') return 'TRACTOR'
+  if (category === 'AMR') return 'AMR'
+  const type = amrTypes.value[String(robot.amrType ?? '')]
+  const typeCategory = String(type?.category ?? '')
+  if (typeCategory === '40') return 'CTU'
+  if (typeCategory === '30') return 'FORK'
+  if (typeCategory === '20') return 'TRACTOR'
+  if (typeCategory === '60') return 'AMR'
+  return 'LMR'
+}
+
+function robotImageFile(robot) {
+  const set = ROBOT_ICON_SETS[robotIconSet(robot)] || ROBOT_ICON_SETS.LMR
+  if (robot.online === false) return set.offline
+  if (robot.abnormal) return set.alarm
+  return set.online
+}
+
+function robotBadgeFile(robot) {
+  if (robot.remove) return ROBOT_BADGES.exclude
+  if (robot.stop) return ROBOT_BADGES.stop
+  if (Number(robot.statusCode) === 7) return ROBOT_BADGES.charging
+  return ''
+}
+
+function loadRobotIcon(file) {
+  if (!file) return null
+  if (robotIconCache.has(file)) return robotIconCache.get(file)
+  robotIconCache.set(file, null)
+  const img = new Image()
+  img.onload = () => {
+    robotIconCache.set(file, img)
+    scheduleDraw()
+  }
+  img.onerror = () => {
+    robotIconCache.set(file, null)
+    scheduleDraw()
+  }
+  img.src = `${ROBOT_ICON_BASE}/${file}`
+  return null
+}
+
+function preloadRobotIcons() {
+  const files = new Set()
+  for (const set of Object.values(ROBOT_ICON_SETS)) {
+    for (const file of Object.values(set)) files.add(file)
+  }
+  for (const file of Object.values(ROBOT_BADGES)) files.add(file)
+  for (const file of files) loadRobotIcon(file)
+}
+
+function robotLengthMeters(robot) {
+  const info = amrTypes.value[String(robot.amrType ?? '')]
+  const length = Number(info?.length) / 1000
+  if (Number.isFinite(length) && length > 0) return length
+  return ROBOT_FALLBACK_LENGTH[robotIconSet(robot)] || ROBOT_FALLBACK_LENGTH.LMR
+}
+
+/**
+ * 图标像素尺寸：放大后按地图比例显示，缩小时保证不同机型仍有大小差异。
+ * 例如 CTU（长 1.7m）始终比 FRSQ1P（0.65m）大。
+ */
+function robotIconScale(robot) {
+  const lengthM = robotLengthMeters(robot)
+  const min = Math.max(16, 18 * Math.max(1, lengthM / 0.65))
+  return Math.min(140, Math.max(min, lengthM * view.scale))
+}
+
+function robotDrawSize(robot, img) {
+  const width = robotIconScale(robot)
+  const ratio = img && img.naturalWidth > 0 ? img.naturalHeight / img.naturalWidth : 0.85
+  return { w: width, h: width * ratio }
+}
+
+function robotHitRadius(robot) {
+  const size = robotDrawSize(robot, loadRobotIcon(robotImageFile(robot)))
+  return Math.max(14, Math.max(size.w, size.h) / 2 + 2)
+}
+
+function formatTime(seconds) {
+  const n = Number(seconds)
+  if (!Number.isFinite(n) || n <= 0) return '-'
+  return new Date(n * 1000).toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+/* ─────────────────────────── 坐标 ─────────────────────────── */
+
+function toScreen(x, y) {
+  return {
+    x: (x - view.cx) * view.scale + size.w / 2,
+    y: size.h / 2 - (y - view.cy) * view.scale,
+  }
+}
+
+function toWorld(sx, sy) {
+  return {
+    x: (sx - size.w / 2) / view.scale + view.cx,
+    y: (size.h / 2 - sy) / view.scale + view.cy,
+  }
+}
+
+function viewBounds() {
+  const tl = toWorld(0, 0)
+  const br = toWorld(size.w, size.h)
+  return { minX: tl.x, maxX: br.x, minY: br.y, maxY: tl.y }
+}
+
+function clampScale(value) {
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, value))
+}
+
+function fitView() {
+  const t = topo.value
+  if (!t || !size.w) return
+  const { minX, maxX, minY, maxY } = t.bounds
+  const pad = 36
+  const sx = (size.w - pad * 2) / Math.max(1e-6, maxX - minX)
+  const sy = (size.h - pad * 2) / Math.max(1e-6, maxY - minY)
+  view.scale = clampScale(Math.min(sx, sy))
+  view.cx = (minX + maxX) / 2
+  view.cy = (minY + maxY) / 2
+  scheduleDraw()
+}
+
+function fitRobots() {
+  const list = visibleRobots.value
+  if (!list.length) {
+    fitView()
+    return
+  }
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const robot of list) {
+    minX = Math.min(minX, robot.x)
+    maxX = Math.max(maxX, robot.x)
+    minY = Math.min(minY, robot.y)
+    maxY = Math.max(maxY, robot.y)
+  }
+  const pad = 36
+  const rangeX = Math.max(4, maxX - minX)
+  const rangeY = Math.max(4, maxY - minY)
+  const sx = (size.w - pad * 2) / rangeX
+  const sy = (size.h - pad * 2) / rangeY
+  view.scale = clampScale(Math.min(sx, sy, 30))
+  view.cx = (minX + maxX) / 2
+  view.cy = (minY + maxY) / 2
+  scheduleDraw()
+}
+
+function maybeAutoFitRobots() {
+  if (autoFitRobotsDone) return
+  if (!window.matchMedia('(max-width: 768px)').matches) {
+    autoFitRobotsDone = true
+    return
+  }
+  if (!topo.value || !visibleRobots.value.length) return
+  autoFitRobotsDone = true
+  fitRobots()
+}
+
+function zoomBy(factor, anchor) {
+  const ax = anchor?.x ?? size.w / 2
+  const ay = anchor?.y ?? size.h / 2
+  const before = toWorld(ax, ay)
+  const next = clampScale(view.scale * factor)
+  if (next === view.scale) return
+  view.scale = next
+  view.cx = before.x - (ax - size.w / 2) / view.scale
+  view.cy = before.y + (ay - size.h / 2) / view.scale
+  scheduleDraw()
+}
+
+function centerOn(x, y, scale) {
+  view.cx = x
+  view.cy = y
+  if (scale) view.scale = clampScale(scale)
+  scheduleDraw()
+}
+
+function panByKey(key, step) {
+  const sx = key === 'arrowright' ? 1 : key === 'arrowleft' ? -1 : 0
+  const sy = key === 'arrowup' ? 1 : key === 'arrowdown' ? -1 : 0
+  if (!sx && !sy) return
+  view.cx += (sx * step) / view.scale
+  view.cy += (sy * step) / view.scale
+  scheduleDraw()
+}
+
+/* ─────────────────────────── 配色 / 绘制 ─────────────────────────── */
+
+const palette = computed(() =>
+  darkMode.value
+    ? {
+        bg: '#0f141a', grid: 'rgba(255,255,255,0.045)', axis: 'rgba(255,255,255,0.25)',
+        area: 'rgba(96,165,250,0.07)', link: 'rgba(148,163,184,0.28)', node: '#64748b',
+        nodeHover: '#38bdf8', label: '#e2e8f0', labelBg: 'rgba(2,6,23,0.82)', hint: '#94a3b8',
+        target: '#f59e0b', targetBg: 'rgba(245,158,11,0.16)', robotBg: 'rgba(2,6,23,0.8)',
+        pathSelected: '#22d3ee', pathOther: 'rgba(96,165,250,0.45)', iconBg: 'rgba(15,20,26,0.78)',
+      }
+    : {
+        bg: '#ffffff', grid: 'rgba(15,23,42,0.05)', axis: 'rgba(15,23,42,0.28)',
+        area: 'rgba(37,99,235,0.06)', link: 'rgba(100,116,139,0.45)', node: '#94a3b8',
+        nodeHover: '#0284c7', label: '#0f172a', labelBg: 'rgba(255,255,255,0.88)', hint: '#64748b',
+        target: '#d97706', targetBg: 'rgba(217,119,6,0.12)', robotBg: 'rgba(255,255,255,0.9)',
+        pathSelected: '#0891b2', pathOther: 'rgba(37,99,235,0.38)', iconBg: 'rgba(255,255,255,0.82)',
+      },
+)
+
+let rafId = 0
+function scheduleDraw() {
+  if (rafId) return
+  rafId = requestAnimationFrame(() => {
+    rafId = 0
+    draw()
+  })
+}
+
+function gridStep() {
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200]
+  for (const step of steps) {
+    if (step * view.scale >= 70) return step
+  }
+  return 500
+}
+
+function draw() {
+  const canvas = canvasRef.value
+  if (!canvas) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  const { w, h, dpr } = size
+  const c = palette.value
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.fillStyle = c.bg
+  ctx.fillRect(0, 0, w, h)
+
+  const t = topo.value
+  if (!t) {
+    ctx.fillStyle = c.hint
+    ctx.font = '14px system-ui, -apple-system, Segoe UI, sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('正在加载地图…', w / 2, h / 2)
+    return
+  }
+
+  drawGrid(ctx, w, h)
+  drawAreas(ctx, t)
+  drawLinks(ctx, t)
+  drawNodes(ctx, t)
+  drawPaths(ctx)
+  drawTarget(ctx)
+  drawRobots(ctx)
+}
+
+function drawGrid(ctx, w, h) {
+  const c = palette.value
+  const step = gridStep()
+  const vb = viewBounds()
+  ctx.strokeStyle = c.grid
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  for (let x = Math.ceil(vb.minX / step) * step; x <= vb.maxX; x += step) {
+    const p = toScreen(x, 0)
+    ctx.moveTo(Math.round(p.x) + 0.5, 0)
+    ctx.lineTo(Math.round(p.x) + 0.5, h)
+  }
+  for (let y = Math.ceil(vb.minY / step) * step; y <= vb.maxY; y += step) {
+    const p = toScreen(0, y)
+    ctx.moveTo(0, Math.round(p.y) + 0.5)
+    ctx.lineTo(w, Math.round(p.y) + 0.5)
+  }
+  ctx.stroke()
+
+  ctx.fillStyle = c.axis
+  ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  for (let x = Math.ceil(vb.minX / step) * step; x <= vb.maxX; x += step) {
+    const p = toScreen(x, 0)
+    ctx.fillText(`${x.toFixed(step < 1 ? 1 : 0)}`, p.x + 3, 3)
+  }
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'bottom'
+  for (let y = Math.ceil(vb.minY / step) * step; y <= vb.maxY; y += step) {
+    const p = toScreen(0, y)
+    ctx.fillText(`${y.toFixed(step < 1 ? 1 : 0)}`, 3, p.y - 3)
+  }
+}
+
+function drawAreas(ctx, t) {
+  if (!t.areas.length) return
+  const c = palette.value
+  ctx.fillStyle = c.area
+  for (const area of t.areas) {
+    for (const rect of area.rects) {
+      const p1 = toScreen(rect.minX, rect.maxY)
+      const p2 = toScreen(rect.maxX, rect.minY)
+      const x = Math.min(p1.x, p2.x)
+      const y = Math.min(p1.y, p2.y)
+      const width = Math.abs(p2.x - p1.x)
+      const height = Math.abs(p2.y - p1.y)
+      if (width < 1 || height < 1) continue
+      ctx.fillRect(x, y, width, height)
+    }
+  }
+}
+
+function linkVisible(link, vb) {
+  if (Math.max(link.ax, link.bx) < vb.minX - 2) return false
+  if (Math.min(link.ax, link.bx) > vb.maxX + 2) return false
+  if (Math.max(link.ay, link.by) < vb.minY - 2) return false
+  if (Math.min(link.ay, link.by) > vb.maxY + 2) return false
+  return true
+}
+
+function drawLinks(ctx, t) {
+  const c = palette.value
+  const vb = viewBounds()
+  ctx.strokeStyle = c.link
+  ctx.lineWidth = 1
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  for (const link of t.links) {
+    if (!linkVisible(link, vb)) continue
+    ctx.beginPath()
+    const p0 = toScreen(link.ax, link.ay)
+    ctx.moveTo(p0.x, p0.y)
+    for (const poly of link.polylines) {
+      for (let i = 1; i < poly.points.length; i += 1) {
+        const p = toScreen(poly.points[i].x, poly.points[i].y)
+        ctx.lineTo(p.x, p.y)
+      }
+    }
+    ctx.stroke()
+  }
+}
+
+function drawNodes(ctx, t) {
+  const c = palette.value
+  const hoverNode = hover.value?.type === 'node' ? hover.value.node : null
+  for (const node of t.nodes) {
+    if (!shouldDrawElement(node)) continue
+    const iconSize = elementIconSize(node)
+    const p = toScreen(node.x, node.y)
+    if (
+      p.x < -iconSize || p.x > size.w + iconSize ||
+      p.y < -iconSize || p.y > size.h + iconSize
+    ) continue
+    const meta = elementMeta(node)
+    const element = String(node.element)
+    const img = iconCache.get(meta.icon)
+    // 普通点/储位点数量大，缩得太小时用彩色圆点代替图标，放大后再显示图片
+    const drawAsImage = Boolean(img) && (element === '20' ? iconSize >= 5.5 : true)
+    if (drawAsImage && element !== '16') {
+      // 特殊元素（充电/停车/储位/工作）加浅色底，深色主题下也看得清
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, iconSize * 0.62, 0, Math.PI * 2)
+      ctx.fillStyle = c.iconBg
+      ctx.fill()
+    }
+    if (drawAsImage) {
+      ctx.drawImage(img, p.x - iconSize / 2, p.y - iconSize / 2, iconSize, iconSize)
+    } else {
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, Math.max(1.8, iconSize / 2), 0, Math.PI * 2)
+      ctx.fillStyle = meta.color
+      ctx.fill()
+    }
+    if (node === hoverNode) {
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, iconSize / 2 + 4, 0, Math.PI * 2)
+      ctx.strokeStyle = c.nodeHover
+      ctx.lineWidth = 1.6
+      ctx.stroke()
+    }
+  }
+}
+
+/** 从 WebSocket 的 paths 结构里取路径点（毫米 → 米） */
+function extractPath(source) {
+  if (!source) return []
+  let list = []
+  if (Array.isArray(source)) list = source
+  else if (Array.isArray(source.Paths?.Path)) list = source.Paths.Path
+  else if (Array.isArray(source.Path)) list = source.Path
+  else if (Array.isArray(source.paths?.Paths?.Path)) list = source.paths.Paths.Path
+  else if (Array.isArray(source.paths?.Path)) list = source.paths.Path
+  else if (Array.isArray(source.paths)) list = source.paths
+  const points = []
+  for (const item of list) {
+    if (!item) continue
+    const rawX = Number(item['@x'] ?? item.x ?? item.cooX)
+    const rawY = Number(item['@y'] ?? item.y ?? item.cooY)
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) continue
+    if (rawX === 0 && rawY === 0) continue
+    points.push({ x: rawX / 1000, y: rawY / 1000 })
+  }
+  return points
+}
+
+function normalizeRobot(key, payload) {
+  if (!payload || typeof payload !== 'object') return null
+  const pos = payload.position && typeof payload.position === 'object' ? payload.position : {}
+  const rawX = Number(pos.x ?? payload.x)
+  const rawY = Number(pos.y ?? payload.y)
+  if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return null
+  const rawH = Number(pos.h ?? payload.direction ?? payload.h)
+  const onlineRaw = payload.online
+  const online =
+    onlineRaw === undefined || onlineRaw === null
+      ? true
+      : onlineRaw === true || String(onlineRaw) === '1'
+  return {
+    id: String(payload.RobotId ?? payload.robotId ?? key ?? ''),
+    x: rawX / 1000,
+    y: rawY / 1000,
+    h: Number.isFinite(rawH) ? rawH : 0,
+    mapCode: String(payload.map_code ?? payload.mapCode ?? ''),
+    battery: payload.battery,
+    speed: payload.speed,
+    amrCategory: String(payload.amr_category ?? payload.amrCategory ?? ''),
+    amrType: String(payload.amr_type ?? payload.amrType ?? ''),
+    amrTypeName: String(payload.amr_type_name ?? payload.amrTypeName ?? ''),
+    status: payload.status ?? '',
+    statusCode: payload.status_code,
+    abnormal: Boolean(payload.abnormal),
+    stop: Boolean(payload.stop),
+    remove: Boolean(payload.remove),
+    online,
+    time: Number(payload.time) || 0,
+    receivedAt: Number(payload.received_at) || 0,
+    path: extractPath(payload.paths ?? payload.Paths ?? payload.path ?? payload.Path),
+    raw: payload,
+  }
+}
+
+function tracePath(ctx, points) {
+  ctx.beginPath()
+  const p0 = toScreen(points[0].x, points[0].y)
+  ctx.moveTo(p0.x, p0.y)
+  for (let i = 1; i < points.length; i += 1) {
+    const p = toScreen(points[i].x, points[i].y)
+    ctx.lineTo(p.x, p.y)
+  }
+}
+
+function drawPaths(ctx) {
+  if (!opt.showPaths) return
+  const c = palette.value
+  ctx.save()
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+
+  // 非当前机器人的路径用淡蓝色，避免和灰色地图底图混在一起
+  for (const robot of visibleRobots.value) {
+    if (robot.id === selectedRobotId.value) continue
+    if (!robot.path || robot.path.length < 2) continue
+    ctx.globalAlpha = 0.75
+    ctx.strokeStyle = c.pathOther
+    ctx.lineWidth = 1.2
+    tracePath(ctx, robot.path)
+    ctx.stroke()
+  }
+
+  // 当前机器人的路径：青色 + 外发光，保证在地图密集区域也能看清
+  const selected = selectedRobot.value
+  if (selected?.path?.length >= 2) {
+    ctx.strokeStyle = c.pathSelected
+    ctx.globalAlpha = 0.18
+    ctx.lineWidth = 8
+    tracePath(ctx, selected.path)
+    ctx.stroke()
+    ctx.globalAlpha = 0.98
+    ctx.lineWidth = 2.8
+    tracePath(ctx, selected.path)
+    ctx.stroke()
+    drawPathArrows(ctx, selected.path, c.pathSelected)
+  }
+  ctx.restore()
+}
+
+let pathArrowBudget = 0
+function drawPathArrows(ctx, points, color) {
+  pathArrowBudget = 80
+  ctx.fillStyle = color
+  for (let i = 1; i < points.length && pathArrowBudget > 0; i += 1) {
+    const p1 = toScreen(points[i - 1].x, points[i - 1].y)
+    const p2 = toScreen(points[i].x, points[i].y)
+    const dx = p2.x - p1.x
+    const dy = p2.y - p1.y
+    const len = Math.hypot(dx, dy)
+    if (len < 55) continue
+    const ux = dx / len
+    const uy = dy / len
+    const mx = (p1.x + p2.x) / 2
+    const my = (p1.y + p2.y) / 2
+    const size = 4
+    ctx.beginPath()
+    ctx.moveTo(mx + ux * size, my + uy * size)
+    ctx.lineTo(mx - ux * size - uy * size * 0.65, my - uy * size + ux * size * 0.65)
+    ctx.lineTo(mx - ux * size + uy * size * 0.65, my - uy * size - ux * size * 0.65)
+    ctx.closePath()
+    ctx.fill()
+    pathArrowBudget -= 1
+  }
+}
+
+function robotTriangle(p, heading, radius) {
+  const rad = (heading * Math.PI) / 180
+  const dx = Math.cos(rad)
+  const dy = -Math.sin(rad)
+  const px = -dy
+  const py = dx
+  return {
+    tip: { x: p.x + dx * radius * 1.35, y: p.y + dy * radius * 1.35 },
+    left: { x: p.x - dx * radius * 0.75 + px * radius * 0.7, y: p.y - dy * radius * 0.75 + py * radius * 0.7 },
+    right: { x: p.x - dx * radius * 0.75 - px * radius * 0.7, y: p.y - dy * radius * 0.75 - py * radius * 0.7 },
+  }
+}
+
+function drawRobotFallback(ctx, p, robot, radius, c) {
+  const tri = robotTriangle(p, robot.h, radius)
+  ctx.beginPath()
+  ctx.arc(p.x, p.y, radius, 0, Math.PI * 2)
+  ctx.fillStyle = robotColor(robot)
+  ctx.fill()
+  ctx.strokeStyle = c.bg
+  ctx.lineWidth = 1.5
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.moveTo(tri.tip.x, tri.tip.y)
+  ctx.lineTo(tri.left.x, tri.left.y)
+  ctx.lineTo(tri.right.x, tri.right.y)
+  ctx.closePath()
+  ctx.fillStyle = c.bg
+  ctx.fill()
+}
+
+function drawRobots(ctx) {
+  const c = palette.value
+  const hoverId = hover.value?.type === 'robot' ? hover.value.robot.id : null
+  const occupied = []
+  const overlaps = (box) =>
+    occupied.some(
+      (item) =>
+        box.x < item.x + item.w && box.x + box.w > item.x && box.y < item.y + item.h && box.y + box.h > item.y,
+    )
+
+  for (const robot of visibleRobots.value) {
+    const p = toScreen(robot.x, robot.y)
+    if (p.x < -80 || p.x > size.w + 80 || p.y < -80 || p.y > size.h + 80) continue
+    const color = robotColor(robot)
+    const selected = robot.id === selectedRobotId.value
+    const isHover = hoverId === robot.id
+    const img = loadRobotIcon(robotImageFile(robot))
+    const drawSize = robotDrawSize(robot, img)
+    const radius = Math.max(drawSize.w, drawSize.h) / 2
+    const heading = (-robot.h * Math.PI) / 180
+    ctx.save()
+    ctx.globalAlpha = robot.online === false ? 0.62 : 1
+    if (img) {
+      // 图片默认车头朝右；地图 0° 为 +X，逆时针为正，canvas 旋转取负角度
+      ctx.translate(p.x, p.y)
+      ctx.rotate(heading)
+      ctx.drawImage(img, -drawSize.w / 2, -drawSize.h / 2, drawSize.w, drawSize.h)
+    } else {
+      const fallbackRadius = selected || isHover ? 11 : 8
+      drawRobotFallback(ctx, p, robot, fallbackRadius, c)
+    }
+    ctx.restore()
+
+    const ringW = img ? drawSize.w / 2 + 4 : (selected || isHover ? 11 : 8) + 4
+    const ringH = img ? drawSize.h / 2 + 4 : (selected || isHover ? 11 : 8) + 4
+    if (selected || isHover) {
+      ctx.save()
+      ctx.globalAlpha = robot.online === false ? 0.8 : 1
+      ctx.beginPath()
+      ctx.ellipse(p.x, p.y, ringW, ringH, heading, 0, Math.PI * 2)
+      ctx.strokeStyle = selected ? c.pathSelected : color
+      ctx.lineWidth = 2
+      ctx.stroke()
+      ctx.restore()
+    }
+
+    // 暂停 / 排除 / 充电：在车体右上角叠加状态小图标
+    const badgeFile = robotBadgeFile(robot)
+    if (badgeFile) {
+      const badge = loadRobotIcon(badgeFile)
+      if (badge) {
+        const badgeSize = Math.max(10, Math.min(17, Math.min(drawSize.w, drawSize.h) * 0.65))
+        ctx.save()
+        ctx.globalAlpha = robot.online === false ? 0.7 : 1
+        ctx.drawImage(
+          badge,
+          p.x + radius * 0.75 - badgeSize / 2,
+          p.y - radius * 0.9 - badgeSize / 2,
+          badgeSize,
+          badgeSize,
+        )
+        ctx.restore()
+      }
+    }
+
+    const text = robot.id
+    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    const tw = ctx.measureText(text).width
+    const w = tw + 8
+    const h = 15
+    const labelRadius = Math.max(radius, 8)
+    const candidates = [
+      { x: p.x + labelRadius + 3, y: p.y - labelRadius - 14 },
+      { x: p.x + labelRadius + 3, y: p.y + labelRadius + 1 },
+      { x: p.x - labelRadius - 3 - w, y: p.y - labelRadius - 14 },
+      { x: p.x - labelRadius - 3 - w, y: p.y + labelRadius + 1 },
+    ]
+    const box = candidates.find((item) => !overlaps({ x: item.x, y: item.y, w, h }))
+    if (box || selected || isHover) {
+      const at = box || candidates[0]
+      occupied.push({ x: at.x, y: at.y, w, h })
+      ctx.fillStyle = c.robotBg
+      ctx.fillRect(at.x, at.y, w, h)
+      ctx.fillStyle = color
+      ctx.fillText(text, at.x + 4, at.y + 8)
+    }
+  }
+}
+
+function drawTarget(ctx) {
+  if (!target.value) return
+  const c = palette.value
+  const robot = selectedRobot.value
+  const p = toScreen(target.value.x, target.value.y)
+  if (robot) {
+    const rp = toScreen(robot.x, robot.y)
+    ctx.save()
+    ctx.strokeStyle = c.target
+    ctx.globalAlpha = 0.75
+    ctx.setLineDash([6, 5])
+    ctx.lineWidth = 1.4
+    ctx.beginPath()
+    ctx.moveTo(rp.x, rp.y)
+    ctx.lineTo(p.x, p.y)
+    ctx.stroke()
+    ctx.restore()
+  }
+  ctx.strokeStyle = c.target
+  ctx.fillStyle = c.target
+  ctx.lineWidth = 1.6
+  ctx.beginPath()
+  ctx.moveTo(p.x - 10, p.y)
+  ctx.lineTo(p.x + 10, p.y)
+  ctx.moveTo(p.x, p.y - 10)
+  ctx.lineTo(p.x, p.y + 10)
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.arc(p.x, p.y, 5, 0, Math.PI * 2)
+  ctx.stroke()
+
+  const text = target.value.code
+  ctx.font = '10.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'bottom'
+  const tw = ctx.measureText(text).width
+  ctx.fillStyle = c.targetBg
+  ctx.fillRect(p.x + 12, p.y - 20, tw + 7, 15)
+  ctx.fillStyle = c.target
+  ctx.fillText(text, p.x + 15, p.y - 7)
+}
+
+/* ─────────────────────────── 拾取 / 交互 ─────────────────────────── */
+
+const drag = { mode: null, startX: 0, startY: 0, lastX: 0, lastY: 0, moved: false, touch: false }
+const pointers = new Map()
+let pinch = null
+
+function canvasPos(event) {
+  const canvas = canvasRef.value
+  const rect = canvas.getBoundingClientRect()
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+}
+
+function hitTest(sx, sy) {
+  const t = topo.value
+  if (!t) return null
+
+  let bestRobot = null
+  let bestDist = Infinity
+  for (const robot of visibleRobots.value) {
+    const p = toScreen(robot.x, robot.y)
+    const d = Math.hypot(p.x - sx, p.y - sy)
+    const radius = robotHitRadius(robot)
+    if (d <= radius && d < bestDist) {
+      bestDist = d
+      bestRobot = robot
+    }
+  }
+  if (bestRobot) return { type: 'robot', robot: bestRobot }
+
+  const nodeTol = 8
+  let bestNode = null
+  let bestNodeDist = Infinity
+  for (const node of t.nodes) {
+    const p = toScreen(node.x, node.y)
+    if (Math.abs(p.x - sx) > nodeTol || Math.abs(p.y - sy) > nodeTol) continue
+    const d = Math.hypot(p.x - sx, p.y - sy)
+    if (d <= nodeTol && d < bestNodeDist) {
+      bestNodeDist = d
+      bestNode = node
+    }
+  }
+  if (bestNode) return { type: 'node', node: bestNode }
+
+  const world = toWorld(sx, sy)
+  const worldTol = 6 / view.scale
+  let bestLink = null
+  let bestWorld = Infinity
+  for (const link of t.links) {
+    for (const poly of link.polylines) {
+      const d = distanceToPolyline(world.x, world.y, poly.points)
+      if (d < bestWorld) {
+        bestWorld = d
+        bestLink = link
+      }
+    }
+  }
+  if (bestLink && bestWorld <= worldTol) return { type: 'link', link: bestLink }
+  return null
+}
+
+/**
+ * 目标点拾取：只允许落在节点上或线路（边）上。
+ * 线路目标会投影到最近的一段折线，不会使用空白处的坐标。
+ */
+function hitTopology(sx, sy) {
+  const t = topo.value
+  if (!t) return null
+
+  const nodeTol = 12
+  let bestNode = null
+  let bestNodeDist = nodeTol
+  for (const node of t.nodes) {
+    const p = toScreen(node.x, node.y)
+    const d = Math.hypot(p.x - sx, p.y - sy)
+    if (d < bestNodeDist) {
+      bestNodeDist = d
+      bestNode = node
+    }
+  }
+  if (bestNode) return { type: 'node', node: bestNode }
+
+  const world = toWorld(sx, sy)
+  let bestLink = null
+  let bestProjection = null
+  for (const link of t.links) {
+    for (const poly of link.polylines) {
+      const projection = nearestPointOnPolyline(world.x, world.y, poly.points)
+      if (!projection) continue
+      if (!bestProjection || projection.dist < bestProjection.dist) {
+        bestProjection = projection
+        bestLink = link
+      }
+    }
+  }
+  const worldTol = 8 / view.scale
+  if (bestLink && bestProjection && bestProjection.dist <= worldTol) {
+    return {
+      type: 'link',
+      link: bestLink,
+      x: bestProjection.x,
+      y: bestProjection.y,
+    }
+  }
+  return null
+}
+
+function groundCodeOf(x, y) {
+  return makeGroundCode(x, y, mapCode.value, { pad: 6 })
+}
+
+function selectRobotById(id, force = false) {
+  if (!force && selectedRobotId.value === id) return
+  selectedRobotId.value = id
+  target.value = null
+  const robot = robots.value.find((item) => item.id === id)
+  if (robot && size.w) {
+    // 机器人不在当前视口内时，选中后自动把它带到视野中心
+    const p = toScreen(robot.x, robot.y)
+    if (p.x < 24 || p.x > size.w - 24 || p.y < 24 || p.y > size.h - 24) {
+      centerOn(robot.x, robot.y, Math.max(view.scale, 6))
+    }
+  }
+  scheduleDraw()
+}
+
+function onRobotSelect(id) {
+  if (id) selectRobotById(id, true)
+}
+
+const robotOptions = computed(() =>
+  visibleRobots.value.map((robot) => ({
+    label: `${robot.id} · ${robotStatusText(robot)}`,
+    value: robot.id,
+  })),
+)
+
+function clearTarget() {
+  target.value = null
+  scheduleDraw()
+}
+
+function setTargetAt(sx, sy) {
+  if (!selectedRobot.value) {
+    message.info('请先在右侧选择机器人')
+    return
+  }
+  const hit = hitTopology(sx, sy)
+  if (!hit) {
+    message.warning('目标点必须点在线上或点上')
+    return
+  }
+  if (hit.type === 'node') {
+    const meta = elementMeta(hit.node)
+    target.value = {
+      x: hit.node.x,
+      y: hit.node.y,
+      node: hit.node,
+      link: null,
+      label: `${meta.label} ${hit.node.pointCode || hit.node.id}`,
+      code: makeGroundCode(hit.node.x, hit.node.y, mapCode.value, { pad: 6 }),
+    }
+  } else {
+    target.value = {
+      x: hit.x,
+      y: hit.y,
+      node: null,
+      link: hit.link,
+      label: `线路 ${hit.link.a} → ${hit.link.b}`,
+      code: makeGroundCode(hit.x, hit.y, mapCode.value, { pad: 6 }),
+    }
+  }
+  scheduleDraw()
+}
+
+function handleMapClick(sx, sy) {
+  const hit = hitTest(sx, sy)
+  // 还没有选择机器人时，点击机器人 = 选中；选中之后，地图点击一律用来设目标点，
+  // 避免机器人扎堆时点不到目标（要切换机器人请用右侧列表）。
+  if (!selectedRobot.value) {
+    if (hit?.type === 'robot') {
+      selectRobotById(hit.robot.id)
+    } else {
+      message.info('请先在右侧选择机器人')
+    }
+    return
+  }
+  setTargetAt(sx, sy)
+}
+
+function onPointerDown(event) {
+  const canvas = canvasRef.value
+  if (!canvas || !topo.value) return
+  const p = canvasPos(event)
+  pointers.set(event.pointerId, { x: p.x, y: p.y })
+  if (pointers.size >= 2) {
+    if (!pinch) {
+      const [a, b] = [...pointers.values()]
+      const center = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      pinch = {
+        dist: Math.hypot(a.x - b.x, a.y - b.y),
+        // 锚点只在手势开始时算一次；之后每个 pointermove 用当前视图重算会漂移
+        world: toWorld(center.x, center.y),
+        scale: view.scale,
+      }
+    }
+    drag.mode = 'pinch'
+    return
+  }
+  try {
+    canvas.setPointerCapture?.(event.pointerId)
+  } catch {
+    /* 合成事件忽略 */
+  }
+  drag.mode = 'pan'
+  drag.moved = false
+  drag.touch = event.pointerType === 'touch'
+  drag.startX = p.x
+  drag.startY = p.y
+  drag.lastX = p.x
+  drag.lastY = p.y
+  canvas.style.cursor = 'grabbing'
+}
+
+function onPointerMove(event) {
+  const canvas = canvasRef.value
+  if (!canvas || !topo.value) return
+  const p = canvasPos(event)
+  if (pointers.has(event.pointerId)) pointers.set(event.pointerId, { x: p.x, y: p.y })
+
+  if (drag.mode === 'pinch' && pinch && pointers.size >= 2) {
+    const [a, b] = [...pointers.values()]
+    const dist = Math.hypot(a.x - b.x, a.y - b.y)
+    const center = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+    if (pinch.dist > 0) {
+      // 手势开始时的地图锚点始终跟随当前双指中点，避免交替指针事件造成漂移
+      view.scale = clampScale((pinch.scale * dist) / pinch.dist)
+      view.cx = pinch.world.x - (center.x - size.w / 2) / view.scale
+      view.cy = pinch.world.y + (center.y - size.h / 2) / view.scale
+      scheduleDraw()
+    }
+    return
+  }
+
+  cursorWorld.value = toWorld(p.x, p.y)
+
+  if (drag.mode === 'pan') {
+    const dx = p.x - drag.lastX
+    const dy = p.y - drag.lastY
+    const threshold = drag.touch ? 8 : 3
+    if (Math.abs(p.x - drag.startX) + Math.abs(p.y - drag.startY) > threshold) drag.moved = true
+    drag.lastX = p.x
+    drag.lastY = p.y
+    view.cx -= dx / view.scale
+    view.cy += dy / view.scale
+    hover.value = null
+    scheduleDraw()
+    return
+  }
+
+  hover.value = hitTest(p.x, p.y)
+  canvas.style.cursor = hover.value?.type === 'robot'
+    ? 'pointer'
+    : selectedRobot.value
+      ? 'crosshair'
+      : 'default'
+  scheduleDraw()
+}
+
+function onPointerUp(event) {
+  const canvas = canvasRef.value
+  pointers.delete(event.pointerId)
+  const mode = drag.mode
+  drag.mode = null
+  if (pointers.size < 2) pinch = null
+
+  // 双指缩放后若还剩一根手指，直接接管为平移，不必全部松手再重新触摸
+  if (mode === 'pinch' && pointers.size === 1) {
+    const [p] = [...pointers.values()]
+    drag.mode = 'pan'
+    drag.moved = true
+    drag.touch = true
+    drag.startX = drag.lastX = p.x
+    drag.startY = drag.lastY = p.y
+    return
+  }
+
+  if (canvas) {
+    canvas.style.cursor = hover.value?.type === 'robot'
+      ? 'pointer'
+      : selectedRobot.value
+        ? 'crosshair'
+        : 'default'
+  }
+  if (!topo.value) return
+  if (mode === 'pan' && !drag.moved && event.button === 0) {
+    const p = canvasPos(event)
+    handleMapClick(p.x, p.y)
+  }
+}
+
+function onPointerLeave() {
+  hover.value = null
+  cursorWorld.value = null
+  scheduleDraw()
+}
+
+function onWheel(event) {
+  event.preventDefault()
+  const p = canvasPos(event)
+  const factor = Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.0015))
+  zoomBy(factor, p)
+}
+
+function onCanvasDblClick(event) {
+  const p = canvasPos(event)
+  if (hitTest(p.x, p.y)?.type === 'robot') return
+  zoomBy(1.6, p)
+}
+
+function onKeyDown(event) {
+  const el = event.target
+  if (el instanceof HTMLElement) {
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable) return
+  }
+  const key = event.key.toLowerCase()
+  if (key === 'escape') {
+    if (target.value) {
+      clearTarget()
+      return
+    }
+    selectedRobotId.value = null
+    scheduleDraw()
+  } else if (key === 'f') {
+    fitView()
+  } else if (key === '+' || key === '=') {
+    event.preventDefault()
+    zoomBy(1.25)
+  } else if (key === '-' || key === '_') {
+    event.preventDefault()
+    zoomBy(1 / 1.25)
+  } else if (key.startsWith('arrow')) {
+    event.preventDefault()
+    panByKey(key, event.ctrlKey || event.shiftKey ? 240 : 60)
+  } else if (key === 'home') {
+    event.preventDefault()
+    fitView()
+  }
+}
+
+/* ─────────────────────────── 机器人数据 ─────────────────────────── */
+
+function connectRobotWs() {
+  if (!pageAlive) return
+  if (robotWs && (robotWs.readyState === 0 || robotWs.readyState === 1)) return
+  try {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    robotWs = new WebSocket(`${proto}//${window.location.host}/ws/robot-status`)
+    robotWs.onopen = () => {
+      wsConnected.value = true
+      stopHeartbeat()
+      heartbeatTimer = setInterval(() => {
+        if (robotWs?.readyState === 1) robotWs.send('heartbeat')
+      }, 15000)
+    }
+    robotWs.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data)
+        if (!payload || payload.type === 'heartbeat') return
+        const raw = payload.data
+        if (!raw || typeof raw !== 'object') return
+        const list = []
+        if (Array.isArray(raw)) {
+          raw.forEach((item, index) => {
+            const robot = normalizeRobot(item?.RobotId ?? index, item)
+            if (robot) list.push(robot)
+          })
+        } else {
+          for (const [key, item] of Object.entries(raw)) {
+            const robot = normalizeRobot(key, item)
+            if (robot) list.push(robot)
+          }
+        }
+        list.sort((a, b) => String(a.id).localeCompare(String(b.id), 'zh-CN', { numeric: true }))
+        robots.value = list
+        scheduleDraw()
+        maybeAutoFitRobots()
+      } catch (error) {
+        console.error('解析机器人状态失败', error)
+      }
+    }
+    robotWs.onerror = () => {
+      wsConnected.value = false
+    }
+    robotWs.onclose = () => {
+      wsConnected.value = false
+      stopHeartbeat()
+      robotWs = null
+      if (pageAlive && !reconnectTimer) {
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = 0
+          connectRobotWs()
+        }, 3000)
+      }
+    }
+  } catch (error) {
+    console.error('创建机器人 WebSocket 失败', error)
+    wsConnected.value = false
+  }
+}
+
+function stopHeartbeat() {
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer)
+    heartbeatTimer = 0
+  }
+}
+
+function disconnectRobotWs() {
+  pageAlive = false
+  stopHeartbeat()
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = 0
+  }
+  if (robotWs) {
+    try {
+      robotWs.close()
+    } catch {
+      /* ignore */
+    }
+    robotWs = null
+  }
+}
+
+/* ─────────────────────────── 移动下发 ─────────────────────────── */
+// RCS 4.x：POST /api/rcs_web/move_robot -> clientService/amrControlBS（MOVE_AMR）
+async function sendMove() {
+  const robot = selectedRobot.value
+  const t = target.value
+  if (!robot || !t) return
+  if (!robot.online) {
+    message.warning('机器人离线，无法下发移动')
+    return
+  }
+  if (selectedPaused.value) {
+    message.warning('机器人已暂停，请先点击「继续」再下发移动')
+    return
+  }
+  moveLoading.value = true
+  try {
+    const resp = await fetch('/api/rcs_web/move_robot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        amr_code: robot.id,
+        map_code: robot.mapCode || mapCode.value,
+        x: t.x,
+        y: t.y,
+        amr_category: robot.amrCategory || 'LMR',
+      }),
+    })
+    if (!resp.ok) {
+      message.error(
+        resp.status === 404
+          ? '移动接口未启用（后端未更新），请重启后端服务'
+          : `移动任务下发失败：HTTP ${resp.status}`,
+      )
+      return
+    }
+    const data = await resp.json()
+    if (data.success) {
+      message.success(data.message || '移动任务已下发')
+    } else {
+      message.error(data.message || '移动任务下发失败')
+    }
+  } catch (e) {
+    message.error(`移动任务下发失败：${e.message}`)
+  } finally {
+    moveLoading.value = false
+  }
+}
+
+/* ─────────────────────────── 地图加载 ─────────────────────────── */
+
+function applyMap(input, label) {
+  const parsed = parseTopologyJson(input, label)
+  topo.value = parsed
+  mapLabel.value = label
+  selectedRobotId.value = null
+  target.value = null
+  hover.value = null
+  autoFitRobotsDone = false
+  nextTick(() => {
+    syncSize()
+    fitView()
+    maybeAutoFitRobots()
+  })
+  return parsed
+}
+
+async function loadServerMap(id) {
+  if (!id) return
+  loading.value = true
+  try {
+    const resp = await fetch(`/api/json_topology/raw?map_id=${encodeURIComponent(id)}`)
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+    const data = await resp.json()
+    const file = mapFiles.value.find((item) => item.id === id)
+    const parsed = applyMap(data, file?.name || id)
+    currentMapId.value = id
+    message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}`)
+  } catch (error) {
+    message.error(`加载地图失败：${error.message}`)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadElementNames() {
+  try {
+    const resp = await fetch('/api/json_topology/map_elements')
+    if (!resp.ok) return
+    const data = await resp.json()
+    if (data?.success && data.elements && typeof data.elements === 'object') {
+      elementNames.value = data.elements
+      scheduleDraw()
+    }
+  } catch {
+    /* 元素名称只是展示优化，失败时保留内置映射 */
+  }
+}
+
+async function loadAmrTypes() {
+  try {
+    const resp = await fetch('/api/json_topology/amr_types')
+    if (!resp.ok) return
+    const data = await resp.json()
+    if (data?.types && typeof data.types === 'object') {
+      amrTypes.value = data.types
+      scheduleDraw()
+    }
+  } catch {
+    /* 接口不可用时按类别兜底计算车长 */
+  }
+}
+
+async function refreshMapFiles() {
+  try {
+    const resp = await fetch('/api/json_topology/list')
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+    const data = await resp.json()
+    mapFiles.value = data.files ?? []
+    serverOk.value = true
+    return mapFiles.value
+  } catch {
+    serverOk.value = false
+    mapFiles.value = []
+    return []
+  }
+}
+
+async function loadConfiguredMapHint() {
+  try {
+    const resp = await fetch('/api/rcms/get_config?keys=rcms.map_code,rcms.host')
+    const data = await resp.json()
+    return {
+      mapCode: String(data?.data?.['rcms.map_code'] ?? '').trim(),
+      host: String(data?.data?.['rcms.host'] ?? '').trim(),
+    }
+  } catch {
+    return { mapCode: '', host: '' }
+  }
+}
+
+function hostOnly(value) {
+  if (!value) return ''
+  try {
+    return new URL(value).hostname
+  } catch {
+    return String(value).replace(/^https?:\/\//i, '').split(':')[0]
+  }
+}
+
+async function initMaps() {
+  const files = await refreshMapFiles()
+  if (!files.length) {
+    message.warning('未获取到 RCS 4.x 地图（接口不可用时会回退本地缓存）')
+    return
+  }
+  const hint = await loadConfiguredMapHint()
+  const configuredCode = hint.mapCode.toUpperCase()
+  const configuredHost = hostOnly(hint.host)
+  const sameHost = configuredHost
+    ? files.filter((file) => !file.host || file.host.toLowerCase() === configuredHost.toLowerCase())
+    : files
+  const candidates = sameHost.length ? sameHost : files
+  const preferred =
+    (configuredCode &&
+      candidates.find((file) => String(file.mapCode).trim().toUpperCase() === configuredCode)) ||
+    candidates[0] ||
+    files[0]
+  await loadServerMap(preferred.id)
+}
+
+/* ─────────────────────────── 尺寸 / 生命周期 ─────────────────────────── */
+
+let observer = null
+function syncSize() {
+  const el = wrapRef.value
+  const canvas = canvasRef.value
+  if (!el || !canvas) return
+  const dpr = window.devicePixelRatio || 1
+  // 用容器内容区尺寸：窄屏不能再强制 360px，否则画布会超出容器被右侧裁掉
+  const w = Math.max(1, Math.round(el.clientWidth))
+  const h = Math.max(1, Math.round(el.clientHeight))
+  const bw = Math.round(w * dpr)
+  const bh = Math.round(h * dpr)
+  const changed = w !== size.w || h !== size.h || dpr !== size.dpr
+  const resized = canvas.width !== bw || canvas.height !== bh
+  size.w = w
+  size.h = h
+  size.dpr = dpr
+  // 重复赋值 canvas.width/height 会清空画布，值没变时不要写
+  if (canvas.width !== bw) canvas.width = bw
+  if (canvas.height !== bh) canvas.height = bh
+  canvas.style.width = `${w}px`
+  canvas.style.height = `${h}px`
+  if (changed || resized) scheduleDraw()
+}
+
+const hoverText = computed(() => {
+  const h = hover.value
+  if (!h) return ''
+  if (h.type === 'node') {
+    const node = h.node
+    const meta = elementMeta(node)
+    return `${meta.label} ${node.pointCode || node.id} · X ${formatMeters(node.x)} / Y ${formatMeters(node.y)} m · 地码 ${groundCodeOf(node.x, node.y)}`
+  }
+  if (h.type === 'link') {
+    const link = h.link
+    return `线 ${link.a} → ${link.b} · ${formatMeters(link.distance)} m`
+  }
+  if (h.type === 'robot') {
+    const robot = h.robot
+    return `机器人 ${robot.id} · ${robotStatusText(robot)} · X ${formatMeters(robot.x)} / Y ${formatMeters(robot.y)} m · 电池 ${robot.battery ?? '-'}%`
+  }
+  return ''
+})
+
+const targetTitle = computed(() => {
+  if (!target.value) return ''
+  if (target.value.node) {
+    const meta = elementMeta(target.value.node)
+    return `${meta.label} ${target.value.node.pointCode || target.value.node.id}`
+  }
+  if (target.value.link) {
+    return `线路 ${target.value.link.a} → ${target.value.link.b}`
+  }
+  return '目标点'
+})
+
+watch(opt, scheduleDraw)
+watch(robots, scheduleDraw)
+watch(hover, scheduleDraw)
+watch(selectedRobotId, scheduleDraw)
+watch(target, scheduleDraw)
+watch(cursorWorld, scheduleDraw)
+
+watch(robots, (list) => {
+  if (selectedRobotId.value && !list.some((robot) => robot.id === selectedRobotId.value)) {
+    selectedRobotId.value = null
+    target.value = null
+  }
+})
+
+onMounted(async () => {
+  syncSize()
+  observer = new ResizeObserver(() => syncSize())
+  if (wrapRef.value) observer.observe(wrapRef.value)
+  window.addEventListener('keydown', onKeyDown)
+  preloadElementIcons()
+  preloadRobotIcons()
+  connectRobotWs()
+  loadElementNames()
+  loadAmrTypes()
+  await initMaps()
+})
+
+onBeforeUnmount(() => {
+  if (rafId) cancelAnimationFrame(rafId)
+  observer?.disconnect()
+  window.removeEventListener('keydown', onKeyDown)
+  disconnectRobotWs()
+})
+</script>
+
+<template>
+  <div ref="pageRef" class="monitor-page">
+    <NCard :bordered="false" size="small">
+      <template #header>
+        <div class="header-row">
+          <span class="title">RCS 4.x 地图监控</span>
+          <NTag v-if="meta" class="map-meta-tag" size="small" :bordered="false" type="info">
+            地图代码 {{ meta.mapCode || '-' }} · 版本 {{ meta.version || '-' }}
+          </NTag>
+          <NTag size="small" :bordered="false" :type="wsConnected ? 'success' : 'error'">
+            {{ wsConnected ? '实时连接' : '未连接' }}
+          </NTag>
+          <NTag size="small" :bordered="false">
+            机器人 {{ visibleRobots.length }}<template v-if="robots.length !== visibleRobots.length"> / {{ robots.length }}</template>
+          </NTag>
+        </div>
+      </template>
+
+      <div class="monitor-toolbar">
+        <div class="tool-group map-group">
+          <span class="tool-label">地图</span>
+          <NSelect
+            v-model:value="currentMapId"
+            class="map-select"
+            size="small"
+            placeholder="选择地图"
+            :options="mapFiles.map((f) => ({ label: f.name, value: f.id }))"
+            @update:value="loadServerMap"
+          />
+          <NButton size="small" @click="refreshMapFiles">刷新</NButton>
+        </div>
+        <div class="tool-group view-group">
+          <NButton size="small" @click="fitView">适应视图</NButton>
+          <NButton class="mobile-inline" size="small" @click="fitRobots">定位机器人</NButton>
+          <span class="tool-label">轨迹</span>
+          <NSwitch v-model:value="opt.showPaths" size="small" />
+        </div>
+        <div class="tool-group robot-group mobile-only">
+          <span class="tool-label">机器人</span>
+          <NSelect
+            class="robot-select"
+            size="small"
+            placeholder="选择机器人"
+            :value="selectedRobotId"
+            :options="robotOptions"
+            @update:value="onRobotSelect"
+          />
+        </div>
+      </div>
+
+      <NAlert v-if="!serverOk" type="warning" :bordered="false" style="margin-bottom: 10px">
+        地图接口不可用（/api/json_topology/list），请检查 RCS 4.x 登录配置或本地缓存。
+      </NAlert>
+
+      <!-- 移动端：选中机器人后，操作放在地图上方，避免滚到页面底部 -->
+      <div v-if="selectedRobot" class="mobile-move-bar">
+        <div class="mmb-row mmb-info-row">
+          <span class="mmb-robot">
+            {{ selectedRobot.id }}
+            <NTag
+              size="tiny"
+              :bordered="false"
+              :type="selectedRobot.online ? 'success' : 'error'"
+              style="margin-left: 4px"
+            >
+              {{ selectedRobot.online ? robotStatusText(selectedRobot) : '离线' }}
+            </NTag>
+            <span class="mmb-battery">{{ selectedRobot.battery ?? '-' }}%</span>
+          </span>
+          <span v-if="target" class="mmb-target">
+            {{ targetTitle }} · <b class="mono">{{ target.code }}</b>
+          </span>
+          <span v-else class="mmb-hint">点击地图线路 / 点位选择目标</span>
+          <NButton size="tiny" quaternary class="mmb-info-btn" @click="openRobotModal()">
+            信息
+          </NButton>
+        </div>
+        <div class="mmb-row mmb-actions">
+          <NPopconfirm @positive-click="pauseSelected(true)">
+            <template #trigger>
+              <NButton
+                size="small"
+                type="warning"
+                secondary
+                :disabled="!selectedRobot.online || selectedPaused"
+                :loading="controlLoading === 'pause'"
+              >
+                暂停
+              </NButton>
+            </template>
+            确认暂停机器人 {{ selectedRobot.id }}？暂停后当前任务会停止执行。
+          </NPopconfirm>
+          <NPopconfirm @positive-click="pauseSelected(false)">
+            <template #trigger>
+              <NButton
+                size="small"
+                type="primary"
+                secondary
+                :disabled="!selectedRobot.online || !selectedPaused"
+                :loading="controlLoading === 'resume'"
+              >
+                继续
+              </NButton>
+            </template>
+            确认让机器人 {{ selectedRobot.id }} 继续执行任务？
+          </NPopconfirm>
+          <NPopconfirm v-if="target" @positive-click="sendMove">
+            <template #trigger>
+              <NButton
+                type="primary"
+                size="small"
+                :loading="moveLoading"
+                :disabled="!selectedRobot.online || selectedPaused"
+              >
+                下发移动
+              </NButton>
+            </template>
+            确认让机器人 {{ selectedRobot.id }} 前往 {{ target.code }}？
+          </NPopconfirm>
+          <NButton v-if="target" size="small" @click="clearTarget">取消</NButton>
+        </div>
+      </div>
+
+      <div class="body">
+        <div class="canvas-area">
+          <div ref="wrapRef" class="canvas-wrap">
+            <canvas
+              ref="canvasRef"
+              class="monitor-canvas"
+              @pointerdown="onPointerDown"
+              @pointermove="onPointerMove"
+              @pointerup="onPointerUp"
+              @pointercancel="onPointerUp"
+              @pointerleave="onPointerLeave"
+              @dblclick="onCanvasDblClick"
+              @wheel="onWheel"
+              @contextmenu.prevent
+            />
+            <NSpin v-if="loading" :show="true" class="canvas-spin" />
+            <div v-if="!topo && !loading" class="canvas-empty">
+              <NText depth="3">暂无可显示的地图</NText>
+            </div>
+            <div v-if="target" class="target-hud" @pointerdown.stop @dblclick.stop>
+              <span class="target-hud-title">{{ targetTitle }}</span>
+              <span class="mono">{{ target.code }}</span>
+              <NButton size="tiny" @click="clearTarget">取消</NButton>
+            </div>
+          </div>
+          <div class="statusbar">
+            <span>
+              <template v-if="cursorWorld">
+                X <b>{{ formatMeters(cursorWorld.x) }}</b>，Y <b>{{ formatMeters(cursorWorld.y) }}</b> m ·
+                地码 <b class="mono">{{ groundCodeOf(cursorWorld.x, cursorWorld.y) }}</b>
+              </template>
+              <template v-else>点击/触摸地图查看坐标</template>
+            </span>
+            <span v-if="hoverText" class="hover-text">{{ hoverText }}</span>
+            <span>
+              缩放 {{ view.scale.toFixed(2) }} px/m · 当前地图 {{ mapLabel || '-' }}
+              <template v-if="view.scale < 6"> · 放大显示普通点</template>
+            </span>
+            <span class="hint desktop-hint">
+              左键拖动平移 · 滚轮缩放 · 点击机器人选中 · 选中后点击线路/点位设置目标 · Esc 取消目标 · F 适应 · 方向键平移 · ＋/－ 缩放
+            </span>
+            <span class="hint mobile-hint">
+              单指平移 · 双指缩放 · 选中机器人后点击线路/点位设目标
+            </span>
+          </div>
+        </div>
+
+        <div class="side">
+          <div class="side-head">
+            <span>机器人 <b>{{ visibleRobots.length }}</b></span>
+            <NTag size="small" :bordered="false" type="success">RCS 4.x 移动</NTag>
+          </div>
+          <div class="robot-list">
+            <button
+              v-for="robot in visibleRobots"
+              :key="robot.id"
+              type="button"
+              class="robot-row"
+              :class="{ active: robot.id === selectedRobotId }"
+              @click="selectRobotById(robot.id)"
+            >
+              <span class="dot" :style="{ background: robotColor(robot) }" />
+              <span class="robot-main">
+                <span class="robot-id">{{ robot.id }}</span>
+                <span class="robot-status">{{ robotStatusText(robot) }}</span>
+              </span>
+              <span class="robot-meta">
+                <span>{{ robot.battery === undefined || robot.battery === null ? '-' : `${robot.battery}%` }}</span>
+                <span class="mono">X {{ formatMeters(robot.x) }} / Y {{ formatMeters(robot.y) }}</span>
+              </span>
+            </button>
+            <NText v-if="!visibleRobots.length" depth="3" class="empty-text">暂无实时机器人数据</NText>
+          </div>
+
+          <div v-if="selectedRobot" class="panel selected-panel">
+            <div class="panel-title">
+              <span>机器人 {{ selectedRobot.id }}</span>
+              <NButton size="tiny" text @click="selectRobotById('')">取消选择</NButton>
+            </div>
+            <div class="kv">
+              <span>状态</span><b>{{ robotStatusText(selectedRobot) }}</b>
+              <span>机型</span><b>{{ robotTypeName(selectedRobot) }}</b>
+              <span>类别</span><b>{{ selectedRobot.amrCategory || '-' }}</b>
+              <span>地图代码</span><b class="mono">{{ selectedRobot.mapCode || '-' }}</b>
+              <span>位置</span><b class="mono">X {{ formatMeters(selectedRobot.x) }} / Y {{ formatMeters(selectedRobot.y) }}</b>
+              <span>方向</span><b>{{ Math.round(selectedRobot.h) }}°</b>
+              <span>电量</span><b>{{ selectedRobot.battery ?? '-' }}%</b>
+              <span>速度</span><b>{{ selectedRobot.speed ?? '-' }}</b>
+              <span>规划路径</span><b>{{ selectedRobot.path.length }} 点</b>
+              <span>更新时间</span><b>{{ formatTime(selectedRobot.receivedAt || selectedRobot.time) }}</b>
+            </div>
+            <NSpace size="small" style="margin-top: 8px" wrap>
+              <NButton size="tiny" secondary type="info" @click="openRobotModal()">
+                AMR 信息
+              </NButton>
+              <NPopconfirm @positive-click="pauseSelected(true)">
+                <template #trigger>
+                  <NButton
+                    size="tiny"
+                    type="warning"
+                    secondary
+                    :disabled="!selectedRobot.online || selectedPaused"
+                    :loading="controlLoading === 'pause'"
+                  >
+                    暂停
+                  </NButton>
+                </template>
+                确认暂停机器人 {{ selectedRobot.id }}？
+              </NPopconfirm>
+              <NPopconfirm @positive-click="pauseSelected(false)">
+                <template #trigger>
+                  <NButton
+                    size="tiny"
+                    type="primary"
+                    secondary
+                    :disabled="!selectedRobot.online || !selectedPaused"
+                    :loading="controlLoading === 'resume'"
+                  >
+                    继续
+                  </NButton>
+                </template>
+                确认让机器人 {{ selectedRobot.id }} 继续执行？
+              </NPopconfirm>
+            </NSpace>
+          </div>
+
+          <div class="panel move-panel">
+            <div class="panel-title">
+              <span>移动控制</span>
+              <NTag size="tiny" :bordered="false" type="success">RCS 4.x</NTag>
+            </div>
+            <NText depth="3" style="font-size: 12px">
+              选择机器人并设置目标点后，可下发 MOVE_AMR 移动任务。
+            </NText>
+            <NText
+              v-if="selectedRobot && !selectedRobot.online"
+              type="warning"
+              style="font-size: 12px; display: block; margin-top: 4px"
+            >
+              该机器人当前上报为离线，不能下发移动。
+            </NText>
+            <template v-if="target">
+              <div class="target-card">
+                <div class="target-head">{{ targetTitle }}</div>
+                <div class="target-line mono">X {{ formatMeters(target.x) }} / Y {{ formatMeters(target.y) }} m</div>
+                <div class="target-line mono">{{ target.code }}</div>
+                <NSpace size="small" style="margin-top: 8px">
+                  <NPopconfirm @positive-click="sendMove">
+                    <template #trigger>
+                      <NButton
+                        type="primary"
+                        size="small"
+                        :loading="moveLoading"
+                        :disabled="!selectedRobot || !selectedRobot.online || selectedPaused"
+                      >
+                        下发移动
+                      </NButton>
+                    </template>
+                    确认让机器人 {{ selectedRobot?.id || '-' }} 前往 {{ target.code }}？
+                  </NPopconfirm>
+                  <NButton size="small" @click="clearTarget">取消目标</NButton>
+                </NSpace>
+              </div>
+            </template>
+            <template v-else>
+              <NText depth="3" style="font-size: 12px; display: block; margin-top: 4px">
+                {{ selectedRobot ? '点击线路或点位设置目标（空白处无效）。' : '先在列表中选择一台机器人。' }}
+              </NText>
+            </template>
+          </div>
+        </div>
+      </div>
+    </NCard>
+
+    <!-- AMR 信息 / 暂停继续 -->
+    <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" />
+  </div>
+</template>
+
+<style scoped>
+.monitor-page {
+  padding: 8px 12px 20px;
+}
+
+.header-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.monitor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.tool-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(125, 125, 125, 0.08);
+}
+
+.tool-label {
+  font-size: 12px;
+  color: var(--n-text-color-3, #666);
+  white-space: nowrap;
+}
+
+.map-select {
+  width: 230px;
+}
+
+.robot-select {
+  width: 190px;
+}
+
+.mobile-only,
+.mobile-inline,
+.mobile-hint,
+.mobile-move-bar {
+  display: none;
+}
+
+.body {
+  display: flex;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.canvas-area {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: calc(100vh - 250px);
+  min-height: 460px;
+  border: 1px solid rgba(125, 125, 125, 0.3);
+  border-radius: 8px;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.monitor-canvas {
+  display: block;
+  cursor: default;
+  touch-action: none;
+}
+
+.canvas-spin {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+}
+
+.canvas-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.target-hud {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background: var(--n-color, #fff);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  font-size: 12px;
+}
+
+.target-hud-title {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.target-hud .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statusbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 6px 4px;
+  font-size: 12px;
+  color: var(--n-text-color-3, #666);
+}
+
+.statusbar .hint {
+  opacity: 0.8;
+}
+
+.statusbar .hover-text {
+  color: var(--n-text-color-1, #333);
+}
+
+.side {
+  flex: 0 0 340px;
+  width: 340px;
+  max-width: 40vw;
+  border-left: 1px solid rgba(125, 125, 125, 0.2);
+  padding-left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: calc(100vh - 250px);
+  overflow: auto;
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.robot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 300px;
+  overflow: auto;
+}
+
+.robot-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: rgba(125, 125, 125, 0.06);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.robot-row:hover {
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.robot-row.active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.robot-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 64px;
+}
+
+.robot-id {
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.robot-status {
+  color: var(--n-text-color-3, #666);
+  font-size: 11px;
+}
+
+.robot-meta {
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  color: var(--n-text-color-3, #666);
+  font-size: 11px;
+}
+
+.panel {
+  border: 1px solid rgba(125, 125, 125, 0.22);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: rgba(125, 125, 125, 0.04);
+}
+
+.panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  font-size: 12px;
+}
+
+.kv span {
+  color: var(--n-text-color-3, #666);
+}
+
+.target-card {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(217, 119, 6, 0.1);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+}
+
+.target-head {
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.target-line {
+  font-size: 12px;
+}
+
+.empty-text {
+  font-size: 12px;
+  padding: 6px 2px;
+}
+
+:deep(.mono) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (max-width: 1100px) {
+  .body {
+    flex-direction: column;
+  }
+
+  .side {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: none;
+    border-left: none;
+    padding-left: 0;
+    max-height: none;
+  }
+
+  .canvas-wrap {
+    height: 58vh;
+    min-height: 320px;
+  }
+}
+
+@media (max-width: 768px) {
+  .monitor-page {
+    padding: 4px 6px calc(14px + env(safe-area-inset-bottom));
+  }
+
+  :deep(.n-card__content) {
+    padding: 8px;
+  }
+
+  :deep(.n-card-header) {
+    padding: 10px 8px 0;
+  }
+
+  .header-row {
+    gap: 6px;
+  }
+
+  .title {
+    font-size: 14px;
+  }
+
+  .monitor-toolbar {
+    gap: 4px;
+    margin-bottom: 6px;
+  }
+
+  .tool-group {
+    padding: 3px 6px;
+  }
+
+  .mobile-only {
+    display: flex;
+  }
+
+  .mobile-inline {
+    display: inline-flex;
+  }
+
+  .mobile-move-bar {
+    position: sticky;
+    top: 4px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0 0 6px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    background: var(--n-color, #fff);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+  }
+
+  .mmb-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12px;
+  }
+
+  .mmb-robot {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    font-weight: 600;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  .mmb-battery {
+    margin-left: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--n-text-color-3, #666);
+  }
+
+  .mmb-target,
+  .mmb-hint {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--n-text-color-3, #666);
+    font-size: 11px;
+  }
+
+  .mmb-target .mono {
+    color: var(--n-text-color-1, #333);
+  }
+
+  .mmb-info-btn {
+    flex: 0 0 auto;
+  }
+
+  .mmb-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  /* 移动端改用顶部操作条，底部移动面板 / 详情面板不再重复显示 */
+  .side .move-panel,
+  .side .selected-panel {
+    display: none;
+  }
+
+  /* 地图代码/版本与地图下拉重复，移动端隐藏以节省一行 */
+  .map-meta-tag {
+    display: none;
+  }
+
+  /* 顶部操作条已展示目标点和取消按钮，画布内 HUD 不再重复 */
+  .target-hud {
+    display: none;
+  }
+
+  .map-group,
+  .robot-group {
+    flex: 1 1 100%;
+  }
+
+  .map-select,
+  .robot-select {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+
+  .view-group {
+    flex: 0 0 auto;
+  }
+
+  .canvas-wrap {
+    height: 52vh;
+    min-height: 280px;
+    max-height: 520px;
+    border-radius: 6px;
+  }
+
+  .statusbar {
+    gap: 4px;
+    padding: 4px 2px;
+    font-size: 11px;
+  }
+
+  .statusbar .hover-text,
+  .desktop-hint {
+    display: none;
+  }
+
+  .mobile-hint {
+    display: inline;
+  }
+
+  .target-hud {
+    left: 6px;
+    right: 6px;
+    bottom: 6px;
+    max-width: none;
+    justify-content: space-between;
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
+  .side {
+    gap: 8px;
+  }
+
+  .robot-list {
+    max-height: 220px;
+  }
+
+  .robot-row {
+    padding: 9px 8px;
+  }
+
+  .panel {
+    padding: 8px 9px;
+  }
+
+  .robot-row,
+  .monitor-page :deep(.n-button) {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .monitor-page :deep(.n-button) {
+    min-height: 32px;
+  }
+}
+</style>

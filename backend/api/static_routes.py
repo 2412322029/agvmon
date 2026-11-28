@@ -16,6 +16,9 @@ def setup_static_files(app: FastAPI):
     robot_img_dir = os.path.join(data_dir, "robot_img")
     if os.path.exists(robot_img_dir):
         app.mount("/api/robot_img", StaticFiles(directory=robot_img_dir), name="robot_img")
+    map_img_dir = os.path.join(data_dir, "map_img")
+    if os.path.exists(map_img_dir):
+        app.mount("/api/map_img", StaticFiles(directory=map_img_dir), name="map_img")
 
 # 根路径路由，提供SPA入口文件
 def setup_root_route(app: FastAPI):

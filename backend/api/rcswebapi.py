@@ -1,4 +1,5 @@
 from functools import wraps
+from typing import Any
 
 from fastapi import APIRouter, Body
 
@@ -35,7 +36,7 @@ def handle_rcs_exception():
 async def find_tasks_detail_api(
     robotCode: str = Body("", description="机器人代码"),
     taskTyp: str = Body("", description="任务类型"),
-    taskStatus: int = Body(2, description="任务状态"),
+    taskStatus: Any = Body("2", description="任务状态"),
     carrierId: str = Body("", description="载体ID"),
     podCode: str = Body("", description="Pod代码"),
     ctnrCode: str = Body("", description="容器代码"),
@@ -51,7 +52,7 @@ async def find_tasks_detail_api(
     edateTo: str = Body(None, description="结束时间"),
     limit: int = Body(20, description="每页数量"),
 ):
-    if cfg.get("test"):
+    if cfg.get("rcms.test_fake"):
         return {
             "total": 1,
             "code": 0,
@@ -153,7 +154,7 @@ async def find_sub_tasks_detail_api(
     search_year: int = Body(2020, description="搜索年份"),
     show_his_data: str = Body("false", description="是否显示历史数据"),
 ):
-    if cfg.get("test"):
+    if cfg.get("rcms.test_fake"):
         return {
             "data": [
                 {
@@ -303,13 +304,32 @@ async def find_sub_tasks_detail_api(
 @rcs_web_router.post("/stopagv")
 @handle_rcs_exception()
 async def stopagv(
-    agvcode=Body("", description="agv编号"), stop=Body(False, description="是否stop")
+    agvcode=Body("", description="agv编号"),
+    stop=Body(False, description="true=暂停，false=继续"),
+    map_code: str = Body("", description="地图代码，留空用 rcms.map_code"),
 ):
     async with rcs_api:
         result = await rcs_api.stopResumeOffline(
-            agvCodes=agvcode, flag="stop" if stop else "resume"
+            agvCodes=agvcode,
+            flag="stop" if stop else "resume",
+            map_code=map_code,
         )
     return result
+
+
+@rcs_web_router.get("/robot_detail")
+@handle_rcs_exception()
+async def robot_detail_api(amr_code: str = ""):
+    """AMR 静态信息 + 实时信息（只读），用于前端 AMR 信息弹窗。"""
+    if not amr_code.strip():
+        return {
+            "success": False,
+            "code": -1,
+            "message": "未指定机器人",
+            "data": {"amr": {}, "live": {}},
+        }
+    async with rcs_api:
+        return await rcs_api.get_robot_detail(amr_code.strip())
 
 
 @rcs_web_router.post("/get_agv_status")
@@ -441,6 +461,40 @@ async def freeagv_action(
         result = await rcs_api.freeagv(agvcode=agvcode)
     return result
 
+
+@rcs_web_router.post("/move_robot")
+@handle_rcs_exception()
+async def move_robot_api(
+    amr_code: str = Body(..., embed=True, description="机器人代码"),
+    map_code: str = Body("", embed=True, description="地图代码，留空用 rcms.map_code"),
+    x: float = Body(..., embed=True, description="目标 X（米）"),
+    y: float = Body(..., embed=True, description="目标 Y（米）"),
+    amr_category: str = Body("LMR", embed=True, description="机器人类型"),
+):
+    """向 RCS 4.x 下发 MOVE_AMR 移动任务（参考 HAR 的 amrControlBS 报文）。"""
+    if not amr_code:
+        return {"success": False, "message": "机器人代码不能为空"}
+    map_code = (map_code or str(cfg.get("rcms.map_code") or "")).strip()
+    if not map_code:
+        return {"success": False, "message": "地图代码不能为空"}
+    x_mm = int(round(float(x) * 1000))
+    y_mm = int(round(float(y) * 1000))
+    async with rcs_api:
+        result = await rcs_api.move_amr(
+            amr_code=amr_code,
+            map_code=map_code,
+            x_mm=x_mm,
+            y_mm=y_mm,
+            amr_category=amr_category or "LMR",
+        )
+    return {
+        "success": True,
+        "message": f"已向 {amr_code} 下发移动任务",
+        "data": result,
+        "mapCode": map_code,
+        "x_mm": x_mm,
+        "y_mm": y_mm,
+    }
 
 
 @rcs_web_router.post("/getPort")

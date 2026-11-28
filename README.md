@@ -24,7 +24,8 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 │   ├── app.py              # 应用入口，路由注册，中间件
 │   └── api/                # API 模块
 │       ├── rcmsapi.py      # RCMS REST API 代理
-│       ├── rcswebapi.py    # RCS2000 Web 接口
+│       ├── rcswebapi.py    # RCS 4.x 任务/AGV 查询接口
+│       ├── json_topology.py # RCS 4.x 拓扑地图 JSON（实时获取 + 缓存、元素/机型）
 │       ├── wcsapi.py       # WCS 设备状态接口
 │       ├── agvssh.py       # AGV SSH 远程连接
 │       ├── tcp_client.py   # TCP 调试客户端接口（REST + WebSocket）
@@ -44,8 +45,9 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 │   │   └── __version__.py  # 版本号（打包时由 build_nuitka.py 改写）
 │   ├── net/                # 外部通信
 │   │   ├── ssh.py          # SSH 连接管理
-│   │   ├── rcms_api.py     # RCMS REST API
-│   │   ├── rcs_web_api.py  # RCS2000 Web API
+│   │   ├── rcs4_api.py     # RCS 4.x Portal/RTAS/RCMS 只读查询
+│   │   ├── rcms_api.py     # RCMS 地图/设备/报警查询（4.x）
+│   │   ├── rcs_web_api.py  # RCS 4.x 任务/AGV 查询
 │   │   ├── wcs.py          # WCS 接口
 │   │   ├── rabbitmq.py     # RabbitMQ 客户端
 │   │   ├── zeromq.py       # ZeroMQ 订阅

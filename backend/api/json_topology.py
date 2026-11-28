@@ -1,0 +1,351 @@
+"""RCS 4.x 拓扑地图 JSON 接口。
+
+RCS 4.x 导出的拓扑地图是 JSON（``mapInfo`` / ``pointList`` / ``edgeList`` / ``areaList``），
+通过 ``GET /rcs/rcms/web/elcMap/exportContent?code=<mapCode>`` 获取，并缓存到
+``util/data/cache/<host>/<mapCode>/map.json``。缓存目录名只表示存放位置，
+真正的地图代码以 ``mapInfo.mapCode`` 为准。
+
+本模块只负责「列出 + 取原文」：
+
+- ``GET /api/json_topology/list``             列出 RCS 4.x 地图（失败时回退本地缓存）
+- ``GET /api/json_topology/raw?map_id=...``   读取指定地图 JSON 原文
+- ``GET /api/json_topology/map_elements``     地图元素代码 → 名称
+- ``GET /api/json_topology/amr_types``        机器人类型 → 名称 / 类别 / 尺寸
+
+JSON 的解析、渲染、实时机器人叠加、地码生成都在前端完成，
+见 ``web/src/composables/topologyJson.js`` 与 ``web/src/views/MapMonitorView.vue``。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import pathlib
+import re
+import threading
+import time
+from datetime import datetime
+from urllib.parse import quote
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
+
+from util.core.config import cfg
+from util.net.rcs4_api import Rcs4Api
+
+logger = logging.getLogger(__name__)
+
+json_topology_router = APIRouter(prefix="/json_topology", tags=["json_topology"])
+
+_BASE = pathlib.Path(__file__).parent.parent.parent
+# 地图缓存根目录：util/data/cache/<host>/<任意目录>/<任意名>.json
+_CACHE_ROOT = _BASE / "util" / "data" / "cache"
+# 单文件上限，避免误把超大文件当地图读取
+_MAX_SIZE = 128 * 1024 * 1024
+# 只读文件头做类型判断（mapInfo / pointList 都在文件开头）
+_HEAD_BYTES = 8192
+# RCS 4.x 查询客户端（懒加载，复用登录态）
+_API4: Rcs4Api | None = None
+_API4_LOCK = threading.Lock()
+_MAP_FETCH_LOCK = threading.Lock()
+# AMR 类型（尺寸）变化很少，缓存 10 分钟，避免每次打开地图页都登录查询
+_AMR_TYPES: dict[str, dict] = {}
+_AMR_TYPES_AT = 0.0
+_AMR_TYPES_TTL = 600.0
+_AMR_TYPES_LOCK = threading.Lock()
+# 这些 JSON 也包含 mapInfo/pointList，但不是独立地图文件
+_SKIP_NAMES = {"sharemapdata_dict.json", "mapdata.json"}
+
+
+def _get_api4() -> Rcs4Api:
+    global _API4
+    if _API4 is None:
+        with _API4_LOCK:
+            if _API4 is None:
+                _API4 = Rcs4Api()
+    return _API4
+
+
+def _host_dir_name() -> str:
+    """``https://192.168.6.21`` → ``192_168_6_21``（与旧缓存目录保持一致）。"""
+    host = str(cfg.get("rcms.host") or cfg.get("rcms.rcms_rest_api") or "")
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    return host.replace(".", "_").replace(":", "-")
+
+
+def _looks_like_json_topology(path: pathlib.Path) -> bool:
+    """粗略判断是否为 RCS2000 拓扑地图 JSON（只读文件头）"""
+    if path.suffix.lower() != ".json":
+        return False
+    try:
+        with path.open("rb") as fp:
+            head = fp.read(_HEAD_BYTES).decode("utf-8", errors="ignore")
+    except OSError:
+        return False
+    # edgeList 在 pointList 之后，可能远在文件后段，这里只检查文件头能看到的特征
+    return '"pointList"' in head and '"mapInfo"' in head
+
+
+def _iter_map_files() -> list[pathlib.Path]:
+    """递归扫描缓存目录，按修改时间倒序返回 JSON 拓扑地图"""
+    if not _CACHE_ROOT.is_dir():
+        return []
+    found: list[pathlib.Path] = []
+    for path in _CACHE_ROOT.rglob("*.json"):
+        try:
+            if (
+                not path.is_file()
+                or path.name in _SKIP_NAMES
+                or path.stat().st_size > _MAX_SIZE
+            ):
+                continue
+        except OSError:
+            continue
+        if _looks_like_json_topology(path):
+            found.append(path)
+    found.sort(key=lambda item: item.stat().st_mtime, reverse=True)
+    return found
+
+
+def _read_head(path: pathlib.Path) -> str:
+    try:
+        with path.open("rb") as fp:
+            return fp.read(_HEAD_BYTES).decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _extract_text(head: str, key: str) -> str:
+    match = re.search(rf'"{re.escape(key)}"\s*:\s*"([^"]*)"', head)
+    return match.group(1) if match else ""
+
+
+def _host_label(rel: pathlib.PurePosixPath) -> str:
+    """``192_168_6_21`` → ``192.168.6.21``；不是 IP 形态就原样返回"""
+    if len(rel.parts) < 2:
+        return ""
+    first = rel.parts[0]
+    ip_part = first.split("-", 1)[0]
+    parts = ip_part.split("_")
+    if len(parts) == 4 and all(part.isdigit() for part in parts):
+        return ".".join(parts)
+    return first
+
+
+def _describe(path: pathlib.Path) -> dict:
+    rel = path.relative_to(_CACHE_ROOT)
+    rel_posix = rel.as_posix()
+    head = _read_head(path)
+    # 地图代码以 mapInfo.mapCode 为准；目录名只是缓存位置，不作为代码
+    map_code = _extract_text(head, "mapCode")
+    version = _extract_text(head, "version")
+    host = _host_label(rel)
+    # 地图代码缺失时用所在目录名兜底；目录名只是展示用，不影响地码
+    display = map_code or path.parent.name or path.stem
+    name = f"{display} · {host}" if host else display
+    stat = path.stat()
+    return {
+        "id": rel_posix,
+        "path": path.relative_to(_BASE).as_posix(),
+        "name": name,
+        "host": host,
+        "mapCode": map_code,
+        "version": version,
+        "size": stat.st_size,
+        "mtime": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+    }
+
+
+def _resolve(map_id: str) -> pathlib.Path:
+    """把 ``map_id``（缓存内相对路径）解析为文件，防目录穿越"""
+    raw = (map_id or "").strip().replace("\\", "/")
+    pure = pathlib.PurePosixPath(raw)
+    if not raw or pure.is_absolute() or ".." in pure.parts:
+        raise HTTPException(status_code=400, detail="非法地图 ID")
+    if not raw.lower().endswith(".json"):
+        raise HTTPException(status_code=400, detail="仅支持 .json 拓扑地图文件")
+
+    root = _CACHE_ROOT.resolve()
+    target = (_CACHE_ROOT / pure).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="地图路径越界")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"未找到地图文件: {raw}")
+    if not _looks_like_json_topology(target):
+        raise HTTPException(status_code=404, detail=f"不是拓扑地图 JSON: {raw}")
+    return target
+
+
+def _configured_host_label() -> str:
+    return _host_label(pathlib.PurePosixPath(f"{_host_dir_name()}/x"))
+
+
+def _live_map_entries() -> tuple[list[dict], str | None]:
+    """从 RCS 4.x 查询地图列表；失败时返回 (None, 错误信息)。"""
+    try:
+        maps = _get_api4().find_map_list()
+    except Exception as exc:  # 网络/登录失败时回退本地缓存
+        logger.warning("获取 RCS 4.x 地图列表失败: %s", exc)
+        return [], str(exc)
+
+    host = _configured_host_label()
+    now = datetime.now().isoformat(timespec="seconds")
+    files = []
+    for code, name in sorted(maps.items()):
+        files.append(
+            {
+                "id": f"rcs4:{code}",
+                "path": "",
+                "name": f"{code} · {host}" if host else code,
+                "host": host,
+                "mapCode": code,
+                "mapName": name,
+                "version": "",
+                "size": None,
+                "mtime": now,
+                "source": "rcs4",
+            }
+        )
+    return files, None
+
+
+def _cached_map_path(map_code: str) -> pathlib.Path:
+    safe_code = re.sub(r"[^A-Za-z0-9_.-]", "_", map_code) or "map"
+    return _CACHE_ROOT / _host_dir_name() / safe_code / "map.json"
+
+
+def _fetch_live_map(map_code: str) -> pathlib.Path:
+    """获取 RCS 4.x 地图并缓存为 map.json；失败时回退已有缓存。"""
+    target = _cached_map_path(map_code)
+    with _MAP_FETCH_LOCK:
+        try:
+            content = _get_api4().export_map_content(map_code)
+        except Exception as exc:
+            if target.is_file() and _looks_like_json_topology(target):
+                logger.warning(
+                    "获取 RCS 4.x 地图 %s 失败，使用本地缓存 %s: %s",
+                    map_code,
+                    target,
+                    exc,
+                )
+                return target
+            raise HTTPException(
+                status_code=502, detail=f"获取 RCS 4.x 地图 {map_code} 失败: {exc}"
+            ) from exc
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name("map.json.tmp")
+        with tmp_path.open("w", encoding="utf-8") as fp:
+            json.dump(content, fp, ensure_ascii=False)
+        tmp_path.replace(target)
+    return target
+
+
+@json_topology_router.get("/list")
+def list_json_topology_maps():
+    """列出 RCS 4.x 地图；接口不可用时回退本地缓存（按修改时间倒序）。"""
+    live, error = _live_map_entries()
+    if live:
+        return {"files": live, "count": len(live), "source": "rcs4", "error": error}
+
+    files = []
+    for path in _iter_map_files():
+        try:
+            files.append(_describe(path))
+        except OSError:
+            continue
+    files.sort(key=lambda item: item["mtime"], reverse=True)
+    return {"files": files, "count": len(files), "source": "cache", "error": error}
+
+
+@json_topology_router.get("/raw")
+def get_json_topology_raw(
+    map_id: str = Query(
+        ...,
+        description="rcs4:<mapCode> 或缓存内相对路径，如 192_168_6_21/BB/map.json",
+    ),
+):
+    """返回拓扑地图 JSON 原文，由前端解析。"""
+    raw = (map_id or "").strip()
+    if raw.startswith("rcs4:"):
+        map_code = raw[5:].strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", map_code):
+            raise HTTPException(status_code=400, detail="非法地图代码")
+        path = _fetch_live_map(map_code)
+        return FileResponse(
+            path,
+            media_type="application/json",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Map-File": quote(path.name, safe=""),
+                "X-Map-Code": map_code,
+            },
+        )
+
+    path = _resolve(raw)
+    return FileResponse(
+        path,
+        media_type="application/json",
+        headers={"Cache-Control": "no-cache", "X-Map-File": quote(path.name, safe="")},
+    )
+
+
+@json_topology_router.get("/map_elements")
+def get_map_elements():
+    """地图元素代码 → 名称（RCS 4.x mapEleConf/findAllMapElement）。"""
+    try:
+        elements = _get_api4().find_map_elements()
+        return {"elements": elements, "count": len(elements), "success": True}
+    except Exception as exc:
+        logger.warning("获取 RCS 4.x 地图元素失败: %s", exc)
+        return {"elements": {}, "count": 0, "success": False, "error": str(exc)}
+
+
+def _to_float(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+@json_topology_router.get("/amr_types")
+def get_amr_types():
+    """机器人类型 → 名称 / 类别 / 长宽（mm），用于地图按机型绘制不同大小。"""
+    global _AMR_TYPES_AT
+    now = time.monotonic()
+    with _AMR_TYPES_LOCK:
+        if _AMR_TYPES and now - _AMR_TYPES_AT < _AMR_TYPES_TTL:
+            return {"types": dict(_AMR_TYPES), "count": len(_AMR_TYPES), "success": True}
+    try:
+        raw = _get_api4().find_amr_types()
+        types: dict[str, dict] = {}
+        for item in raw:
+            code = str(item.get("amrTypeCode") or "").strip()
+            if not code:
+                continue
+            types[code] = {
+                "code": code,
+                "name": str(item.get("amrTypeName") or ""),
+                "category": str(item.get("amrCategory") or ""),
+                "length": _to_float(item.get("length")),
+                "width": _to_float(item.get("width")),
+                "height": _to_float(item.get("height")),
+            }
+        with _AMR_TYPES_LOCK:
+            _AMR_TYPES.clear()
+            _AMR_TYPES.update(types)
+            _AMR_TYPES_AT = now
+        return {"types": types, "count": len(types), "success": True}
+    except Exception as exc:
+        logger.warning("获取 RCS 4.x 机器人类型失败: %s", exc)
+        with _AMR_TYPES_LOCK:
+            cached = dict(_AMR_TYPES)
+        return {
+            "types": cached,
+            "count": len(cached),
+            "success": False,
+            "error": str(exc),
+        }

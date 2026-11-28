@@ -5,12 +5,10 @@ zmq_auto = false
 test = false
 
 [rcms]
-host = "http://172.27.6.43:8181"
-rcms_rest_api = "https://172.27.6.43:8181"
+host = "https://192.168.6.21"
 wcs_rest_api = "http://172.27.6.43:8090"
 wcs_log_base = "http://172.27.6.45:8096"
-map_code = "DD"
-hash = "sha256"
+map_code = "BB"
 username = "twh"
 password = "Hik@123456"
 
@@ -98,10 +96,10 @@ parser = "python"
 [restart]
 allowed_hosts = []
 
-# 实时数据源：zeromq = RCS ZeroMQ 消息端口；exmq = RCS EXMQ(MQTT) 消息队列
+# 实时数据源：exmq = RCS 4.x EXMQ(MQTT) 消息队列；zeromq 仅兼容旧 RCS 3.x
 # 同一时间只运行一个；服务仪表盘与 WebSocket 自动启停按此配置启动
 [realtime]
-source = "zeromq"
+source = "exmq"
 
 # EXMQ MQTT（source = "exmq" 时使用）
 [EXMQ]

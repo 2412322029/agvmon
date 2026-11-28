@@ -45,14 +45,19 @@ const router = createRouter({
       },
       component: () => import('../views/MapView.vue'),
     },
-    // AGV Topology Map (MapCfg XML) / ground code tool
+    // RCS2000 地图监控（JSON 拓扑地图 + 实时机器人 + 点击移动）
     {
       path: '/topology',
       name: 'topology',
       meta: {
-        disc: '拓扑地图/地码',
+        disc: '地图监控',
       },
-      component: () => import('../views/TopologyMapView.vue'),
+      component: () => import('../views/MapMonitorView.vue'),
+    },
+    // 旧地址兼容
+    {
+      path: '/topology-json',
+      redirect: '/topology',
     },
     // Task Query Page
     {

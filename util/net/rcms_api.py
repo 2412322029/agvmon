@@ -8,9 +8,9 @@ import httpx
 from util.codec.xml2json import safe_lxml_parse
 
 from util.core.config import cfg
-from util.core.helper import sharemap2json
 from util.core.paths import DATA_DIR
 from util.codec.dataparse import generate_map_image, parse_ShareMapInfo
+from util.net.rcs4_api import Rcs4Api, build_sharemap_from_rcs4
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +26,16 @@ if not cache_path.exists():
 class RcmsApi:
     def __init__(
         self,
-        host: str = cfg.get("rcms.rcms_rest_api"),
+        host: str = cfg.get("rcms.host") or cfg.get("rcms.rcms_rest_api"),
         fake: bool = cfg.get("fake"),
     ):
         self.host = host
+        # RCS 4.x 查询客户端（Portal 统一登录 + /rcs/rcms/web、/rcs/rtas/web）
+        self.api4 = Rcs4Api(
+            host=self.host,
+            username=cfg.get("rcms.username"),
+            password=cfg.get("rcms.password"),
+        )
         self.base_url = f"{self.host}/rcms/services/rest/clientService"
         self.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
         self.client = httpx.Client(
@@ -49,9 +55,10 @@ class RcmsApi:
         self.current_cache_path = self._get_current_cache_path()
 
     def _get_current_cache_path(self):
-        current_cache_path = cache_path / self.host.split("://")[1].replace(
-            ".", "_"
-        ).replace(":", "-")
+        host_part = self.host.split("://", 1)[-1]
+        current_cache_path = cache_path / host_part.replace(".", "_").replace(
+            ":", "-"
+        )
         if not current_cache_path.exists():
             logger.info(f"创建缓存目录 {current_cache_path}")
             current_cache_path.mkdir()
@@ -77,13 +84,22 @@ class RcmsApi:
         ]:
             with open(p / f"{k}.json", "w", encoding="utf-8") as f:
                 json.dump(self.__dict__[k], f, indent=2, ensure_ascii=False)
-        with open(p / "sharemapdata.xml", "w", encoding="utf-8") as f:
-            f.write(self.sharemapdata)
+        # 4.x 的 sharemapdata 是 MapRetCfg 字典；3.x 旧缓存是 XML 字符串
+        if isinstance(self.sharemapdata, str):
+            with open(p / "sharemapdata.xml", "w", encoding="utf-8") as f:
+                f.write(self.sharemapdata)
+        else:
+            with open(p / "sharemapdata.json", "w", encoding="utf-8") as f:
+                json.dump(self.sharemapdata, f, indent=2, ensure_ascii=False)
         logger.info(f"数据已持久化到 {p}")
 
     def close(self):
         """关闭httpx客户端"""
         self.client.close()
+        try:
+            self.api4.close()
+        except Exception:
+            pass
 
     def __enter__(self):
         return self
@@ -93,255 +109,173 @@ class RcmsApi:
 
     def find_device_list_by_elc_map_code(self, elc_map_code: str):
         """
-        根据电子地图代码查找设备列表
+        根据电子地图代码查找设备列表（RCS 4.x 移动机器人列表）
         :param elc_map_code: 电子地图代码
         :return: 设备列表
         """
         method = "findDeviceListByElcMapCode"
-        c = ""
-        if self.fake:
-            result = safe_lxml_parse(xml_string=self.fake_data(method))
-        else:
-            url = f"{self.base_url}/{method}"
-            data = {"elcMapCode": elc_map_code}
-            response = self.client.post(url, json=data)
-            response.raise_for_status()
-            c = response.text
-            result = safe_lxml_parse(xml_string=c)
-
-        # 将结果存储到self.data
-        self.devicelist = result["rows"]["row"]
-        return method, c
+        amrs = self.api4.find_amr_list(map_code=elc_map_code)
+        self.devicelist = [
+            {
+                "code": item.get("amrCode"),
+                "name": item.get("amrName") or item.get("amrCode"),
+                "typeCode": item.get("typeCode"),
+                "typeName": item.get("typeName"),
+                "mapCode": item.get("currentMapCode") or item.get("mapCode"),
+                "status": item.get("status"),
+                "statusText": item.get("statusText"),
+                "ip": item.get("ip"),
+                "amrCategory": item.get("amrCategory"),
+            }
+            for item in amrs
+        ]
+        return method, ""
 
     def find_map_list_by_rcs_code(self, rcs_code: str):
         """
-        根据RCS代码查找地图列表
+        查找地图列表（RCS 4.x 地图为全局列表，rcs_code 仅保留签名兼容）
         :param rcs_code: RCS代码
         :return: 地图列表
         """
         method = "findMapListByRcsCode"
-        c = ""
-        if self.fake:
-            result = safe_lxml_parse(xml_string=self.fake_data(method))
-        else:
-            url = f"{self.base_url}/{method}"
-            data = {"rcsCode": rcs_code}
-            response = self.client.post(url, json=data)
-            response.raise_for_status()
-            c = response.text
-            result = safe_lxml_parse(xml_string=c)
-
-        # 将结果存储到self.data
-        self.maplist = result["rows"]["row"]
-        return method, c
+        maps = self.api4.find_map_list()
+        self.maplist = [
+            {"code": code, "name": name} for code, name in sorted(maps.items())
+        ]
+        return method, ""
 
     def find_remove_agv(self, map_code: str):
         """
-        根据地图代码查找排除AGV列表
-        :param map_code: 地图代码
-        :return: 排除AGV列表以及原因
+        查找排除AGV列表。
+
+        RCS 4.x 的排除状态不在 amr/page 返回，保持空列表避免误报。
         """
-        method = "findRemoveAgv"
-        url = f"{self.base_url}/{method}"
-        data = {"mapCode": map_code}
-        response = self.client.post(url, json=data)
-        response.raise_for_status()
-        return safe_lxml_parse(xml_string=response.text)
+        return []
 
     def find_all_rcs_list(self):
         """
-        查找所有RCS列表
+        查找所有RCS列表（RCS 4.x client/getRcsInfo）
         :return: RCS列表
         """
         method = "findAllRcsList"
-        c = ""
-        if self.fake:
-            result = safe_lxml_parse(xml_string=self.fake_data(method))
-            logger.info("使用模拟数据")
-        else:
-            url = f"{self.base_url}/{method}"
-            response = self.client.get(url)
-            response.raise_for_status()
-            c = response.text
-            if not c.startswith("<"):
-                raise Exception(str(c))
-            # print(url,c)
-            result = safe_lxml_parse(xml_string=c)
-        # 将结果存储到self.data
-        self.rcsdata = result["rows"]["row"]
-        return method, c
+        self.rcsdata = [
+            {
+                "code": item.get("rcsName") or item.get("rcsIp"),
+                "name": item.get("rcsName"),
+                "ip": item.get("rcsVip") or item.get("rcsIp"),
+                # 4.x 实时数据统一走 EXMQ，ZeroMQ 端口不再由接口返回
+                "zeroMqCtrlPort": item.get("zeroMqCtrlPort"),
+                "zeroMqMessagePort": item.get("zeroMqMessagePort"),
+            }
+            for item in self.api4.find_rcs_list()
+        ]
+        return method, ""
 
     def find_display_biz_ele_typ(self):
         """
-        查找显示业务元素类型
+        查找地图元素类型（RCS 4.x mapEleConf/findAllMapElement）
         :return: 业务元素类型列表
         """
         method = "findDisplayBizEleTyp"
-        c = ""
-        if self.fake:
-            result = safe_lxml_parse(xml_string=self.fake_data(method))
-        else:
-            url = f"{self.base_url}/{method}"
-            response = self.client.get(url)
-            response.raise_for_status()
-            c = response.text
-            result = safe_lxml_parse(xml_string=c)
-
-        # 将结果存储到self.data
-        self.displaytype = result["MapEleTyps"]["MapEleTyp"]
-        return method, c
+        elements = self.api4.find_map_elements()
+        self.displaytype = [
+            {"code": code, "name": name} for code, name in sorted(elements.items())
+        ]
+        return method, ""
 
     def find_alarm_typ_list(self):
         """
-        查找报警类型列表
+        查找报警类型列表（RCS 4.x alarmLog/alarmTypeTree）
         :return: 报警类型列表
         """
         method = "findAlarmTypList"
-        c = ""
-        if self.fake:
-            result = safe_lxml_parse(xml_string=self.fake_data(method))
-        else:
-            url = f"{self.base_url}/{method}"
-            response = self.client.get(url)
-            response.raise_for_status()
-            c = response.text
-            result = safe_lxml_parse(xml_string=c)
-
-        # 将结果存储到self.data
-        self.alarmtype = result["rows"]["row"]
-        return method, c
+        types = self.api4.find_alarm_type_names()
+        self.alarmtype = [
+            {"code": code, "name": name} for code, name in sorted(types.items())
+        ]
+        return method, ""
 
     def get_map_data_info(self, map_code: str):
         """
-        获取地图数据信息
+        获取地图数据信息（RCS 4.x elcMap/mapInfo）
         :param map_code: 地图代码
         :return: 地图数据信息
         """
         method = "getMapDataInfo"
-        c = ""
-        if self.fake:
-            result = safe_lxml_parse(xml_string=self.fake_data(method))
-        else:
-            url = f"{self.base_url}/{method}"
-            data = {"mapCode": map_code}
-            response = self.client.post(url, json=data)
-            response.raise_for_status()
-            c = response.text
-            result = safe_lxml_parse(xml_string=c)
-
-        self.mapdata = result["rows"]["row"]    
-        return method, c
+        self.mapdata = self.api4.get_map_info(map_code)
+        return method, ""
 
     def get_line_info(self, map_code: str):
+        """RCS 4.x 地图线段已包含在 exportContent 的 edgeList 中。"""
         method = "findByElcMapCode"
-        c = ""
-        if self.fake:
-            with open(f"{fake_path}/{method}.json", "r", encoding="utf-8") as f:
-                c = sharemap2json(json.load(f))
-        else:
-            url = f"{self.base_url}/{method}"
-            payload = {"mapCode": map_code}
-            response = self.client.post(url, data=payload)
-            response.raise_for_status()
-            c = sharemap2json(response.json())
-        self.maplinedata = c
-        return method, c
+        self.maplinedata = ""
+        return method, ""
 
     def get_share_map_data_info(self, map_code: str, typen: int = 1):
         """
-        获取共享地图数据信息
-        :param map_code: 地图代码
-        :param type: 共享类型，1为共享，2为非共享
-        :return: 地图数据信息
+        获取共享地图数据信息（RCS 4.x elcMap/exportContent）
+
+        与 3.x 不同，4.x 返回的是拓扑 JSON（mapInfo/pointList/edgeList/areaList）。
+        ``sharemapdata`` 保存为旧 MapComponent 可用的区域结构，
+        ``sharemapdata_dict`` 保存完整 4.x JSON，供拓扑页/缓存使用。
         """
         method = "getShareMapInfoByMapCode"
-        # c = map_code="DD"
-        if self.fake:
-            with open(f"{fake_path}/{method}.json", "r", encoding="utf-8") as f:
-                c = sharemap2json(json.load(f))
-        else:
-            url = f"{self.base_url}/{method}"
-            data = {"mapCode": map_code, "shareInfos": {"content": "", "type": typen}}
-            response = self.client.post(url, json=data)
-            response.raise_for_status()
-            # print(response.text)
-            c = sharemap2json(response.json())
-        self.sharemapdata = c
-        self.sharemapdata_dict = safe_lxml_parse(xml_string=c)
-        return method, c
+        content = self.api4.export_map_content(map_code)
+        self.sharemapdata_dict = content
+        self.sharemapdata = build_sharemap_from_rcs4(content)
+        return method, ""
 
     def get_rabbit_mq_param(self):
         """
-        获取RabbitMQ参数
-        :return: RabbitMQ参数
+        获取消息队列参数。
+
+        RCS 4.x 使用 EXMQ(MQTT)，参数在 config.toml 的 [EXMQ] 中，
+        不再通过 RCMS 接口下发，这里返回空结构保持旧接口兼容。
         """
         method = "getRabbitMqParam"
-        c = ""
-        if self.fake:
-            result = safe_lxml_parse(xml_string=self.fake_data(method))
-        else:
-            url = f"{self.base_url}/{method}"
-            response = self.client.get(url)
-            response.raise_for_status()
-            c = response.text
-            result = safe_lxml_parse(xml_string=c)
-
-        # 将结果存储到self.data
-        self.rabbitmqdata = result["result"]
-        return method, c
+        self.rabbitmqdata = {}
+        return method, ""
 
     def auto_set_dynamic_cfg(self):
         """
-        自动设置动态配置，按照API依赖关系调用
+        自动设置动态配置，按照API依赖关系调用（RCS 4.x 只读查询）
         """
-        logger.info("开始自动设置动态配置...")
+        logger.info("开始自动设置动态配置（RCS 4.x）...")
 
-        # 1. 先获取所有RCS列表
+        # 1. 获取所有 RCS 列表
         logger.info("1. 获取所有RCS列表...")
         self.find_all_rcs_list()
 
-        # 2. 从RCS列表中获取第一个RCS的code
-        if isinstance(self.rcsdata, dict):
-            self.rcsdata = [self.rcsdata]
+        # 2. 获取地图列表（4.x 地图为全局列表）
+        logger.info("2. 获取地图列表...")
+        self.find_map_list_by_rcs_code("")
 
-        if self.rcsdata:
-            rcs_code = self.rcsdata[0].get("code", "")
-            logger.info(f"   使用RCS代码: {rcs_code}")
+        if isinstance(self.maplist, dict):
+            self.maplist = [self.maplist]
 
-            # 3. 根据RCS代码获取地图列表
-            logger.info("2. 根据RCS代码获取地图列表...")
-            self.find_map_list_by_rcs_code(rcs_code)
+        if not self.maplist:
+            logger.warning("RCS 4.x 地图列表为空，跳过地图相关数据")
+        else:
+            map_code = cfg.get("rcms.map_code") or self.maplist[0].get("code", "")
+            logger.info(f"   使用地图代码: {map_code}")
 
-            # 4. 从地图列表中获取第一个地图的code
-            if isinstance(self.maplist, dict):
-                self.maplist = [self.maplist]
+            logger.info("3. 根据地图代码获取设备列表...")
+            self.find_device_list_by_elc_map_code(map_code)
 
-            if self.maplist:
-                map_code = cfg.get("rcms.map_code") or self.maplist[0].get("code", "")
-                
-                logger.info(f"   使用地图代码: {map_code}")
+            logger.info("4. 获取地图数据信息...")
+            self.get_map_data_info(map_code)
 
-                # 5. 根据地图代码获取设备列表
-                logger.info("3. 根据地图代码获取设备列表...")
-                self.find_device_list_by_elc_map_code(map_code)
+            logger.info("5. 获取共享地图数据信息...")
+            self.get_share_map_data_info(map_code)
 
-                # 6. 获取地图数据信息
-                logger.info("4. 获取地图数据信息...")
-                self.get_map_data_info(map_code)
-
-        # 7. 获取其他配置信息
-        logger.info("5. 获取显示业务元素类型...")
+        logger.info("6. 获取显示业务元素类型...")
         self.find_display_biz_ele_typ()
 
-        logger.info("6. 获取报警类型列表...")
+        logger.info("7. 获取报警类型列表...")
         self.find_alarm_typ_list()
 
-        logger.info("7. 获取RabbitMQ参数...")
+        logger.info("8. 获取消息队列参数（4.x 使用 EXMQ）...")
         self.get_rabbit_mq_param()
-
-        # 8. 获取共享地图数据信息
-        logger.info("8. 获取共享地图数据信息...")
-        self.get_share_map_data_info(map_code)
 
         logger.info("自动设置动态配置完成！")
 
@@ -371,20 +305,26 @@ class RcmsApi:
         ]:
             file_path = self.current_cache_path / f"{d}.json"
             if not file_path.exists():
-                logger.warning(f"缓存文件不存在: {file_path}")
+                # logger.warning(f"缓存文件不存在: {file_path}")
                 retmsg.append(f"缓存文件不存在: {file_path}")
                 continue
 
             with open(file_path, "r", encoding="utf-8") as f:
                 setattr(self, d, json.load(f))
+
+        # 4.x 缓存：sharemapdata.json 为 MapRetCfg，sharemapdata_dict.json 为完整拓扑 JSON
+        sharemap_json = self.current_cache_path / "sharemapdata.json"
         map_data_path = self.current_cache_path / "sharemapdata.xml"
-        if map_data_path.exists():
+        if sharemap_json.exists():
+            with open(sharemap_json, "r", encoding="utf-8") as f:
+                self.sharemapdata = json.load(f)
+        elif map_data_path.exists():
             with open(map_data_path, "r", encoding="utf-8") as f:
                 self.sharemapdata = f.read()
                 self.sharemapdata_dict = safe_lxml_parse(xml_string=self.sharemapdata)
         else:
-            logger.warning(f"地图数据缓存文件不存在: {map_data_path}")
-            retmsg.append(f"地图数据缓存文件不存在: {map_data_path}")
+            logger.warning(f"地图数据缓存文件不存在: {sharemap_json} / {map_data_path}")
+            retmsg.append(f"地图数据缓存文件不存在: {sharemap_json} / {map_data_path}")
         # logger.info("从缓存数据构建API对象完成！")
         return retmsg
 
@@ -398,32 +338,16 @@ class RcmsApi:
         return xml_content
 
     def make_fake_data(self):
-        """
-        生成模拟数据
-        """
-
-        self.fake = False
-        methods = [
-            self.find_all_rcs_list,
-            self.find_map_list_by_rcs_code,
-            self.find_device_list_by_elc_map_code,
-            self.find_display_biz_ele_typ,
-            self.find_alarm_typ_list,
-            self.get_map_data_info,
-            self.get_rabbit_mq_param,
-            self.get_share_map_data_info,
-            self.find_remove_agv,
-        ]
-        for method in methods:
-            n, content = method()
-            with open(f"{fake_path}/{n}.xml", "w", encoding="utf-8") as f:
-                f.write(content)
-                logger.info(f"已生成模拟数据: {n}")
+        """RCS 4.x 使用实时查询，不再生成 3.x 的 XML 模拟数据。"""
+        logger.warning("RCS 4.x 不支持生成 3.x 模拟数据，已跳过")
 
     def genmapimage(self):
         """
-        生成地图图片
+        生成地图图片（仅支持 3.x XML 共享地图）
         """
+        if not isinstance(self.sharemapdata, str):
+            logger.warning("RCS 4.x 地图为拓扑 JSON，暂不支持生成 3.x 风格地图图片")
+            return
         try:
             # Parse the XML content
             json_result = parse_ShareMapInfo(self.sharemapdata)

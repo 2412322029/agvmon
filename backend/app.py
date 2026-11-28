@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.api.agvssh import agv_web_router
 from backend.api.gossip import gossip_router, websocket_gossip_endpoint
+from backend.api.json_topology import json_topology_router
 from backend.api.log_parser import log_parser_router
 from backend.api.map_topology import map_topology_router
 from backend.api.other import util_web_router, websocket_chat_endpoint
@@ -146,6 +147,9 @@ app.include_router(gossip_router, prefix="/api")
 
 # 包含拓扑地图（MapCfg XML）路由
 app.include_router(map_topology_router, prefix="/api")
+
+# 包含 RCS2000 拓扑地图 JSON 路由
+app.include_router(json_topology_router, prefix="/api")
 
 # 包含UpdateApi路由
 app.include_router(update_router, prefix="/api")

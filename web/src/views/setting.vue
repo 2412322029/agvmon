@@ -113,10 +113,10 @@
         </n-space>
       </template>
 
-      <n-collapse :default-expanded-names="defaultExpanded">
+      <n-collapse v-model:expanded-names="expandedNames">
         <n-collapse-item v-for="group in configGroups" :key="group.name" :name="group.name">
           <template #header>
-            <span class="section-title">{{ SECTION_LABELS[group.name] || group.name || '全局' }}</span>
+            <span class="section-title">{{ group.name }}</span>
             <span class="section-count">{{ group.fields.length }} 项</span>
           </template>
           <n-form label-placement="top" size="small" :model="editData">
@@ -336,7 +336,7 @@ const showChangesModal = ref(false)
 const changesData = ref([])
 const editData = reactive({})
 const originalData = ref({})
-const defaultExpanded = ref([])
+const expandedNames = ref([])
 
 // ── 本机检测 ──
 const isLocalhost = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
@@ -389,8 +389,8 @@ function bgHasChanges() {
 function triggerFileInput() { fileInputRef.value?.click() }
 
 const realtimeSourceOptions = [
-  { label: 'ZeroMQ（RCS 消息端口）', value: 'zeromq' },
-  { label: 'EXMQ（MQTT 消息队列）', value: 'exmq' },
+  { label: 'EXMQ（RCS 4.x MQTT）', value: 'exmq' },
+  { label: 'ZeroMQ（仅兼容旧 RCS 3.x）', value: 'zeromq' },
 ]
 
 const filterOptions = [
@@ -483,26 +483,22 @@ async function resetBg() {
 
 // ── 字段元数据 ──────────────────────────────────────────────
 const FIELD_META = {
-  'fake': { label: '测试模式', desc: '启用后使用内置模拟数据，不连接真实 RCMS 系统' },
   'log_level': { label: '日志级别', desc: 'Python logging 输出等级', hint: 'DEBUG / INFO / WARNING / ERROR' },
-  'zmq_auto': { label: '实时数据源自动启停', desc: '有 WebSocket 连接时自动启动配置的实时数据源（ZeroMQ/EXMQ），无连接超时后自动停止' },
+  'zmq_auto': { label: '实时数据自动启停', desc: '有 WebSocket 连接时自动启动实时数据源（EXMQ），无连接超时后自动停止' },
   'zmq_auto_kill_timedelta': { label: '自动停止延迟', desc: '所有 WebSocket 断开后等待此分钟数，再终止实时数据进程' },
-  'realtime.source': { label: '实时数据源', desc: '实时机器人状态来源；保存后启动/自动启停按此配置运行', hint: 'zeromq / exmq' },
+  'realtime.source': { label: '实时数据源', desc: 'RCS 4.x 使用 EXMQ；ZeroMQ 仅用于兼容旧 3.x 系统', hint: 'exmq / zeromq' },
   'EXMQ.host': { label: 'EXMQ 地址', desc: 'EXMQ MQTT broker 的主机名或 IP' },
   'EXMQ.port': { label: 'EXMQ 端口', desc: 'EXMQ MQTT broker 端口', hint: '默认 32106' },
   'EXMQ.username': { label: 'EXMQ 用户名', desc: 'MQTT 登录用户名' },
   'EXMQ.password': { label: 'EXMQ 密码', desc: 'MQTT 登录密码，非本机访问时隐藏' },
   'EXMQ.topic': { label: 'EXMQ 订阅主题', desc: '机器人状态 topic 通配符', hint: 'pubmsg/amr/#' },
-  'test': { label: '测试标记', desc: '供开发调试使用的开关，部分接口返回 mock 数据' },
 
-  'rcms.host': { label: 'RCMS Web 地址', desc: 'RCS2000 管理后台地址，用于 Web 登录与页面操作', hint: 'http(s)://host:port' },
-  'rcms.rcms_rest_api': { label: 'RCMS REST API', desc: 'RCMS 数据接口，获取地图/设备/告警等数据', hint: 'http(s)://host:port' },
-  'rcms.wcs_rest_api': { label: 'WCS REST API', desc: '仓储控制系统 (WCS) 接口地址', hint: 'http(s)://host:port' },
-  'rcms.wcs_log_base': { label: 'WCS 日志服务', desc: 'WCS 日志查询服务地址，用于远程日志解析', hint: 'http(s)://host:port' },
-  'rcms.map_code': { label: '地图代码', desc: '默认地图短码，如 DD / AA' },
-  'rcms.hash': { label: '密码哈希算法', desc: '登录 RCMS 时密码所使用的哈希方式', hint: 'md5 / sha256' },
-  'rcms.username': { label: 'RCMS 用户名', desc: '登录 RCMS 系统的账号' },
-  'rcms.password': { label: 'RCMS 密码', desc: '登录 RCMS 系统的密码，非本机访问时隐藏' },
+  'rcms.host': { label: 'RCS 4.x Portal 地址', desc: 'RCS 4.x 统一登录地址，如 https://host/portal/', hint: 'http(s)://host[:port]' },
+  'rcms.wcs_rest_api': { label: 'WCS REST API', desc: '旧 WCS 仓储控制系统接口地址（扩展工具使用）', hint: 'http(s)://host:port' },
+  'rcms.wcs_log_base': { label: 'WCS 日志服务', desc: '旧 WCS 日志查询服务地址（扩展工具使用）', hint: 'http(s)://host:port' },
+  'rcms.map_code': { label: '默认地图代码', desc: '首页/地图监控默认加载的地图，如 BB' },
+  'rcms.username': { label: 'RCS 4.x 用户名', desc: '登录 RCS Portal 的账号' },
+  'rcms.password': { label: 'RCS 4.x 密码', desc: '登录 RCS Portal 的密码，非本机访问时隐藏' },
 
   'redis.host': { label: 'Redis 地址', desc: 'Redis 服务器 IP 或主机名' },
   'redis.port': { label: 'Redis 端口', desc: 'Redis 服务器端口号', hint: '1-65535' },
@@ -566,21 +562,49 @@ const FIELD_META = {
   'update.check_interval_hours': { label: '检查间隔(小时)', desc: '自动检查更新的时间间隔' },
 }
 
-const SECTION_LABELS = {
-  '': '全局',
-  'agvlog': 'AGV 日志解析器',
-  'realtime': '实时数据源',
-  'EXMQ': 'EXMQ MQTT',
-  'rcms': 'RCMS 连接',
-  'redis': 'Redis 服务',
-  'web': 'Web 服务',
-  'agv': 'AGV SSH 登录',
-  'webshell': 'Web Shell',
-  'tcp_client': 'TCP 客户端',
-  'user_script': '用户脚本',
-  'chat': '聊天',
-  'update': '更新',
-  'restart': '服务重启',
+// 旧 RCS 3.x / 重复配置不在设置页展示（仍保留在 config.toml，避免误改）
+const HIDDEN_CONFIG_KEYS = new Set([
+  'fake',               // 旧 3.x 模拟数据开关
+  'test',               // 旧 WCS 联调开关
+  'rcms.hash',          // 4.x Portal 登录固定使用 SHA-256 / SHA-512
+  'rcms.rcms_rest_api', // 与 rcms.host 重复，4.x 统一走 Portal 地址
+])
+
+// 分类精简：不再按 config.toml 每个 section 展开，归并为 3 个大类
+const SECTION_CATEGORY = {
+  rcms: 'RCS 4.x 连接',
+  realtime: 'RCS 4.x 连接',
+  EXMQ: 'RCS 4.x 连接',
+  web: '服务与运行',
+  redis: '服务与运行',
+  restart: '服务与运行',
+  update: '服务与运行',
+  agvlog: '服务与运行',
+  '': '服务与运行',
+  agv: '工具与扩展',
+  webshell: '工具与扩展',
+  tcp_client: '工具与扩展',
+  user_script: '工具与扩展',
+  chat: '工具与扩展',
+}
+// 个别字段虽然位于 [rcms]，但属于独立扩展系统
+const KEY_CATEGORY = {
+  'rcms.wcs_rest_api': '工具与扩展',
+  'rcms.wcs_log_base': '工具与扩展',
+}
+const CATEGORY_ORDER = ['RCS 4.x 连接', '服务与运行', '工具与扩展', '其他']
+// RCS 4.x 常用字段优先展示，其余按 key 排序
+const FIELD_ORDER = {
+  'rcms.host': 0,
+  'rcms.username': 1,
+  'rcms.password': 2,
+  'rcms.map_code': 3,
+  'realtime.source': 10,
+  'EXMQ.host': 20,
+  'EXMQ.port': 21,
+  'EXMQ.username': 22,
+  'EXMQ.password': 23,
+  'EXMQ.topic': 24,
 }
 
 function metaOf(key) {
@@ -622,17 +646,24 @@ function inferItemType(arr) {
 // ── 分组 ──
 const configGroups = computed(() => {
   const map = {}
-  const order = []
   for (const key of Object.keys(editData).sort()) {
+    if (HIDDEN_CONFIG_KEYS.has(key)) continue
     const sec = key.includes('.') ? key.split('.')[0] : ''
-    if (!map[sec]) { map[sec] = []; order.push(sec) }
+    const category = KEY_CATEGORY[key] || SECTION_CATEGORY[sec] || '其他'
+    if (!map[category]) map[category] = []
     const val = editData[key]
     const type = inferType(val)
     const field = { key, type }
     if (type === 'list') field.itemType = inferItemType(val)
-    map[sec].push(field)
+    map[category].push(field)
   }
-  return order.map(name => ({ name, fields: map[name] }))
+  return CATEGORY_ORDER.filter(name => map[name]).map(name => ({
+    name,
+    fields: map[name].sort(
+      (a, b) => (FIELD_ORDER[a.key] ?? 999) - (FIELD_ORDER[b.key] ?? 999)
+        || a.key.localeCompare(b.key),
+    ),
+  }))
 })
 
 // ── 列表操作 ──
@@ -659,9 +690,8 @@ async function loadConfig() {
       for (const k of Object.keys(editData)) delete editData[k]
       Object.assign(editData, flat)
       originalData.value = JSON.parse(JSON.stringify(flat))
-      defaultExpanded.value = Object.keys(flat).length <= 12
-        ? [...new Set(Object.keys(flat).map(k => k.includes('.') ? k.split('.')[0] : ''))]
-        : ['']
+      // 默认只展开 RCS 4.x 常用配置，其余大类保持折叠，页面更清爽
+      expandedNames.value = ['RCS 4.x 连接']
     } else {
       message.error('加载配置失败')
     }
@@ -779,7 +809,6 @@ onMounted(async () => {
 .section-title {
   font-weight: 600;
   font-size: 14px;
-  text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 

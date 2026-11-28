@@ -141,6 +141,16 @@ async def start_realtime_management_task():
 start_zeromq_management_task = start_realtime_management_task
 
 
+def _decode_optional_json(raw, default):
+    """解析可选的 Redis JSON 值；缺失或损坏时返回默认值，不影响其他字段合并。"""
+    if not raw:
+        return default
+    try:
+        return orjson.loads(raw.decode("utf-8"))
+    except (orjson.JSONDecodeError, UnicodeDecodeError):
+        return default
+
+
 async def broadcast_robot_status(rdstag):
     """广播机器人状态数据到所有连接的客户端"""
     while True:
@@ -164,18 +174,18 @@ async def broadcast_robot_status(rdstag):
                         robots[robot_id_str] = status
                         robots[robot_id_str].update(
                             {
-                                "taskinfo": orjson.loads(
-                                    (task_info_results[idx] or b"").decode("utf-8")
+                                "taskinfo": _decode_optional_json(
+                                    task_info_results[idx], {}
                                 ),
-                                "paths": orjson.loads(
-                                    (robot_path_results[idx] or b"").decode("utf-8")
+                                "paths": _decode_optional_json(
+                                    robot_path_results[idx], {}
                                 ),
-                                "block_cell": orjson.loads(
-                                    (block_cell_results[idx] or b"").decode("utf-8")
+                                "block_cell": _decode_optional_json(
+                                    block_cell_results[idx], {}
                                 ),
                             }
                         )
-                    except orjson.JSONDecodeError:
+                    except (orjson.JSONDecodeError, UnicodeDecodeError):
                         continue
 
             if robots:

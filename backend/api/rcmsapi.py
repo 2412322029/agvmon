@@ -448,15 +448,13 @@ def get_block_cell_info_api():
 def find_remove_agv_api():
     """查找排除AGV列表以及原因"""
     try:
-        
-        map_code = rapi.maplist[0].get("code", "")
+        if not rapi.maplist:
+            rapi.find_map_list_by_rcs_code("")
+        map_code = (rapi.maplist or [{}])[0].get("code", "")
         retmsg = rapi.find_remove_agv(map_code)
     except Exception as e:
         return {"message": str(e), "errors": [str(e)], "success": False}
-    if not retmsg:
-        return {"message": "error", "errors": retmsg, "success": False}
-    else:
-        return {"message": "排除AGV列表获取成功", "data": retmsg, "success": True}
+    return {"message": "排除AGV列表获取成功", "data": retmsg, "success": True}
 
 @rcms_router.get("/build_from_cache")
 def build_rcms_from_cache_api():
@@ -495,9 +493,14 @@ def build_rcms_from_raw_api(request: Request):
 
 @rcms_router.get("/genmap")
 def genmap_api():
-    """生成地图图片（PNG + SVG）"""
+    """生成地图图片（PNG + SVG，仅 3.x XML 地图支持）"""
     try:
         rapi.build_from_cache()
+        if not isinstance(rapi.sharemapdata, str):
+            return {
+                "message": "RCS 4.x 地图为拓扑 JSON，暂不支持生成 3.x 风格地图图片",
+                "success": False,
+            }
         rapi.genmapimage()
         return {"message": "success"}
     except Exception as e:
@@ -532,6 +535,17 @@ def transport_api():
 # 获取共享地图数据
 @rcms_router.get("/sharemapdata")
 def get_sharemapdata_api():
+    if not rapi.sharemapdata:
+        try:
+            if not rapi.maplist:
+                rapi.find_map_list_by_rcs_code("")
+            map_code = cfg.get("rcms.map_code") or (
+                (rapi.maplist or [{}])[0].get("code", "")
+            )
+            if map_code:
+                rapi.get_share_map_data_info(map_code)
+        except Exception as e:
+            return {"message": str(e), "success": False}
     if isinstance(rapi.sharemapdata, str):
         return safe_lxml_parse(xml_string=rapi.sharemapdata)
     return rapi.sharemapdata
@@ -539,6 +553,11 @@ def get_sharemapdata_api():
 
 @rcms_router.get("/maplist")
 def get_maplist_api():
+    if not rapi.maplist:
+        try:
+            rapi.find_map_list_by_rcs_code("")
+        except Exception as e:
+            return {"message": str(e), "success": False}
     return rapi.maplist
 
 
