@@ -114,3 +114,32 @@ port = 32106
 username = "robot_client"
 password = "robot_client321++"
 topic = "pubmsg/amr/#"
+
+# AI 助手（对话式运维 + 让 AI 调用本系统接口）
+#   base_url 填任何 OpenAI 兼容端点都行：
+#     火山方舟     https://ark.cn-beijing.volces.com/api/v3
+#     DeepSeek     https://api.deepseek.com/v1
+#     Moonshot     https://api.moonshot.cn/v1
+#     本地 Ollama  http://127.0.0.1:11434/v1
+#   AI 只能调用 /api 下的自家接口，权限三档：
+#     readonly   GET 与查询类 POST，直接放行
+#     write      其它写操作，需要 allow_write = true
+#     dangerous  动车 / 取消任务 / 改配置 / 清日志，需要 allow_write 且前端逐次确认
+[ai]
+enabled = true
+base_url = "https://ark.cn-beijing.volces.com/api/v3"
+model = "doubao-seed-1-6-flash-250715"
+api_key = ""                 # 必填，设置页保存后写在这里
+temperature = 0.2
+timeout_s = 120
+max_tool_rounds = 8          # 一次提问最多允许几轮工具调用（每轮都要重发上下文）
+result_budget_bytes = 6000   # 单个接口返回交给模型的字节上限
+list_row_limit = 30          # 列表默认只给 30 行
+str_limit = 220              # 单个字符串最多保留 220 字
+max_context_chars = 60000    # 整个会话上下文字符上限，超出就把旧结果摘要化
+allow_write = false          # 是否允许 AI 下发任务/改配置
+require_confirm = true       # 危险接口是否需要用户在前端点确认
+allow_remote = false         # 默认仅本机可调用 /api/ai/*
+api_key_remote = ""          # allow_remote = true 时远程调用要带的 X-API-Key
+deny_apis = []               # 额外禁用（精确路径），如 "/api/rcms/build_from_raw"
+system_hint = ""             # 追加到系统提示，写现场约定，如"只关注 BB 厂区"

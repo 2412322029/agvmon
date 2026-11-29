@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.api.agvssh import agv_web_router
+from backend.api.assistant import ai_router
 from backend.api.gossip import gossip_router, websocket_gossip_endpoint
 from backend.api.json_topology import json_topology_router
 from backend.api.log_parser import log_parser_router
@@ -162,6 +163,9 @@ app.include_router(tcp_client_router, prefix="/api")
 
 # 包含用户自定义 Lua 脚本（沙箱执行）REST路由 — 默认仅本机可调用
 app.include_router(user_script_router, prefix="/api")
+
+# 包含 AI 助手路由 — 默认仅本机可调用，工具目录复用上面的全部 /api 接口
+app.include_router(ai_router, prefix="/api")
 
 # 设置WebSocket路由
 @app.websocket("/ws/robot-status")

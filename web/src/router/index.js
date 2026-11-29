@@ -77,6 +77,15 @@ const router = createRouter({
       },
       component: () => import('../views/RCSWebLogin.vue'),
     },
+    // AI 助手（对话式运维：让模型调用本系统 /api 接口）
+    {
+      path: '/assistant',
+      name: 'assistant',
+      meta: {
+        disc: 'AI 助手',
+      },
+      component: () => import('../views/AssistantView.vue'),
+    },
     // Exception Records Page
     {
       path: '/exception-records',

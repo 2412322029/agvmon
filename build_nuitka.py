@@ -77,7 +77,7 @@ def get_site_packages(venv_dir: Path):
 
 def get_version(project_dir):
     """自动生成版本号: pyproject.toml基版本 + git提交数"""
-    base = "0.1.0"
+    base = "2.0.0"
     pp = project_dir / "pyproject.toml"
     if pp.exists():
         try:

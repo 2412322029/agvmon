@@ -15,6 +15,7 @@ import {
   MessageOutlined,
   QrcodeOutlined,
   RadiusSettingOutlined,
+  RobotOutlined,
   SettingOutlined,
   SwitcherOutlined,
   SwapOutlined,
@@ -45,10 +46,13 @@ import { applyBodyBg } from './composables/bg';
 import { useAccentColor } from './composables/theme';
 import { sendPagePath } from './composables/gossipNotif';
 import { ribbon } from './composables/ribbon';
+import { useScrollCat } from './composables/scrollCat';
 import { useShellStore } from './composables/useShellStore';
 
 const shellStore = useShellStore();
 shellStore.checkEnabled();
+
+const { showScrollCat } = useScrollCat();
 
 // 快速终端抽屉 ref
 const shellPanelRef = ref(null);
@@ -63,6 +67,7 @@ function onGlobalKeydown(e) {
 onMounted(() => document.addEventListener('keydown', onGlobalKeydown));
 onUnmounted(() => document.removeEventListener('keydown', onGlobalKeydown));
 const buildTime = __BUILD_TIME__ || "null";
+const REPO = 'https://github.com/2412322029/agvmon';
 const backendVersion = ref("");
 const backendGitHash = ref("");
 const router = useRouter();
@@ -80,6 +85,12 @@ async function fetchBackendVersion() {
 }
 fetchBackendVersion();
 
+function scrollToTop(e) {
+  e?.preventDefault?.();
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+}
+
 onMounted(() => {
   applyBodyBg();
   document.documentElement.dataset.theme = darkMode.value ? 'dark' : 'light';
@@ -96,14 +107,6 @@ onMounted(() => {
       backToTop.style.top = '-999px';
     }
   };
-  const scrollToTop = (e) => {
-    e.preventDefault();
-    window.scrollTo({
-      top: 0,
-      behavior: 'smooth'
-    });
-  };
-
   window.addEventListener('scroll', handleScroll);
   backToTop.addEventListener('click', scrollToTop);
 
@@ -142,6 +145,12 @@ const menuOptions = computed(() => [
     key: '/',
     icon: renderIcon(HomeOutlined),
     onClick: () => router.push('/')
+  },
+  {
+    label: 'AI 助手',
+    key: '/assistant',
+    icon: renderIcon(RobotOutlined),
+    onClick: () => router.push('/assistant')
   },
   {
     label: '管理',
@@ -378,19 +387,34 @@ onUnmounted(() => {
         <!-- 主要内容区域 -->
         <main id="main-content">
           <router-view />
-          <div class="back-to-top cd-top faa-float animated cd-is-visible" style="top: -900px;"></div>
-          <footer v-if="!(route.path === '/chat')" style="text-align: center;">
-            <p>© 2026 Lolik | Powered by <a href="https://github.com/2412322029/agvmon" target="_blank">agvmon</a>
-              <br>
-              AGV Monitor API <a href="/docs" target="_blank"> swagger-docs</a> / <a href="/redoc"
-                target="_blank">redoc</a>
-              <br>
-              <span style="font-size: 12px; color: #999;">
-                v{{ backendVersion || '0.1.0' }}
-                <template v-if="backendGitHash"> | {{ backendGitHash }}</template>
-                | build: {{ buildTime }}
-              </span>
-            </p>
+          <div v-show="showScrollCat" class="back-to-top cd-top faa-float animated cd-is-visible" style="top: -900px;"></div>
+          <footer
+            class="app-footer"
+            :class="{ 'footer-hidden-chat': route.path === '/chat' }"
+            :style="{ '--accent': accentColor || '#18a058' }"
+          >
+            <div class="footer-inner">
+              <div class="footer-brand">
+                <span class="footer-mark"><NIcon :component="RobotOutlined" /></span>
+                <span class="footer-name">AGVmon</span>
+                <span class="footer-sep">·</span>
+                <span>© 2026 Lolik</span>
+                <span
+                  v-if="backendVersion"
+                  class="footer-ver"
+                  :title="'build: ' + buildTime + (backendGitHash ? ' · ' + backendGitHash : '')"
+                >v{{ backendVersion }}</span>
+              </div>
+              <div class="footer-links">
+                <a :href="REPO" target="_blank" rel="noopener">GitHub</a>
+                <span>·</span>
+                <a href="/docs" target="_blank" rel="noopener">Swagger</a>
+                <span>·</span>
+                <a href="/redoc" target="_blank" rel="noopener">ReDoc</a>
+                <span>·</span>
+                <a href="#" @click.prevent="scrollToTop">回到顶部 ↑</a>
+              </div>
+            </div>
           </footer>
           <canvas id="cbg" class="rib"
             style="opacity: 0.6; position: fixed; top: 0px; left: 0px; z-index: -2; width: 100%; height: 70%; pointer-events: none;">
@@ -417,6 +441,122 @@ a {
   padding: 3px;
   max-width: 1400px;
   margin: 0 auto;
+}
+
+/* ── 全站页脚 ── */
+.app-footer {
+  margin-top: 40px;
+  font-size: 11.5px;
+  color: rgb(118, 124, 130);
+  /* 与关于页一致的柔光，保证页脚在动态丝带上也清晰 */
+  text-shadow: 0 1px 2px #fff, 0 0 12px #fff, 0 0 24px #fff;
+}
+
+[data-theme="dark"] .app-footer {
+  color: rgba(255, 255, 255, 0.52);
+  text-shadow: 0 1px 2px #18181c, 0 0 12px #18181c, 0 0 24px #18181c;
+}
+
+/* 聊天室保持全屏，仅隐藏页脚，不参与路由容器重排 */
+.app-footer.footer-hidden-chat {
+  display: none;
+}
+
+.footer-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 20px 16px 6px;
+  border-top: 1px solid #ebebf0;
+}
+
+[data-theme="dark"] .footer-inner {
+  border-top-color: rgba(255, 255, 255, 0.12);
+}
+
+.footer-brand {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-weight: 600;
+  color: rgb(51, 54, 57);
+}
+
+[data-theme="dark"] .footer-brand {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.footer-mark {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: #fff;
+  background: var(--accent, #18a058);
+}
+
+.footer-name {
+  font-weight: 650;
+}
+
+.footer-sep {
+  color: #d9d9d9;
+}
+
+[data-theme="dark"] .footer-sep {
+  color: rgba(255, 255, 255, 0.18);
+}
+
+.footer-ver {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 400;
+  color: rgb(150, 155, 160);
+}
+
+[data-theme="dark"] .footer-ver {
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.footer-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.footer-links span {
+  color: #d9d9d9;
+}
+
+[data-theme="dark"] .footer-links span {
+  color: rgba(255, 255, 255, 0.18);
+}
+
+.footer-links a {
+  color: inherit;
+  text-decoration: none;
+  transition: color 0.16s ease;
+}
+
+.footer-links a:hover {
+  color: var(--accent, #18a058);
+}
+
+@media (max-width: 640px) {
+  .footer-inner {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 9px;
+    padding: 18px 12px 6px;
+  }
 }
 
 @media (max-width: 992px) {

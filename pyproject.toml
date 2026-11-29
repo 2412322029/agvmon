@@ -46,6 +46,7 @@ include-package = [
     "util.logs",
     "util.codec",
     "util.lua",
+    "util.ai",
     "lupa",
 ]
 include-data-files = [
@@ -63,6 +64,7 @@ follow-import-to = [
     "util.logs",
     "util.codec",
     "util.lua",
+    "util.ai",
 ]
 output-dir = "dist"
 remove-output = true

@@ -59,6 +59,16 @@
 
         <div class="setting-row">
           <div class="row-text">
+            <span class="row-title">滚动小猫</span>
+            <span class="row-desc">宽屏下滚动页面时，从右侧垂下的小猫回到顶部入口</span>
+          </div>
+          <div class="row-control">
+            <n-switch :value="showScrollCat" size="small" @update:value="setShowScrollCat" />
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
             <span class="row-title">时间偏移</span>
             <span class="row-desc">服务器时间 − 本地时间（秒）；服务器比本地快填正数，用于修正掉线时间判断</span>
           </div>
@@ -387,6 +397,7 @@ import {
 import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import UpdateNotification from '../components/UpdateNotification.vue'
 import { applyBodyBg, resetBodyBg } from '../composables/bg'
+import { useScrollCat } from '../composables/scrollCat'
 import { useAccentColor } from '../composables/theme'
 import { useTimeOffset } from '../composables/timeOffset'
 import { useUpdate } from '../composables/useUpdate'
@@ -415,6 +426,7 @@ async function handleCheckUpdate() {
 }
 
 const { accentColor, setAccent, resetAccent: resetAccentColor } = useAccentColor()
+const { showScrollCat, setShowScrollCat } = useScrollCat()
 const accentSaved = ref('')
 
 const accentPresets = [
@@ -756,6 +768,24 @@ const FIELD_META = {
 
   'chat.expire_days': { label: '消息保留天数', desc: '聊天记录在 Redis 中的 TTL 天数' },
 
+  'ai.enabled': { label: '启用 AI 助手', desc: '关闭后 /api/ai/* 一律返回 403，菜单里的问题也不再被回答' },
+  'ai.base_url': { label: '接口地址', desc: '任何 OpenAI 兼容端点均可：火山方舟 https://ark.cn-beijing.volces.com/api/v3、DeepSeek https://api.deepseek.com/v1、本地 Ollama http://127.0.0.1:11434/v1', hint: 'https://host/v1' },
+  'ai.model': { label: '模型名', desc: '填端点支持的模型 ID 或推理接入点 ID（如 ep-xxx）' },
+  'ai.api_key': { label: 'API Key', desc: '调用模型服务的密钥，只在保存后写进 config.toml，不会回传给页面' },
+  'ai.allow_write': { label: '允许 AI 下发指令', desc: '默认只读：AI 只能查询车辆、任务、日志、地图。开启后才可以派单、取消任务、改配置（危险接口仍需逐次确认）' },
+  'ai.require_confirm': { label: '危险操作需确认', desc: '动车、取消任务、清日志、改配置这类接口，AI 发起后会在对话页弹出确认，你点"确认执行"才真的下发' },
+  'ai.allow_remote': { label: '允许远程调用 AI 接口', desc: '默认仅本机浏览器可用。从别的电脑打开本页要用 AI，需要开启并设置远程 API Key' },
+  'ai.api_key_remote': { label: '远程调用 Key', desc: 'allow_remote 开启后，非本机调用 /api/ai/* 需带请求头 X-API-Key' },
+  'ai.max_tool_rounds': { label: '最多查询轮次', desc: '一个问题允许 AI 往返几轮（每轮都会重发整段上下文，越大越费 token）', hint: '1 - 20，默认 8' },
+  'ai.result_budget_bytes': { label: '单次返回预算(字节)', desc: '一个接口返回给模型的最大体积，超出会继续裁行、裁字段。调小更省 token，调大看得更全', hint: '2000 - 30000，默认 6000' },
+  'ai.list_row_limit': { label: '列表默认行数上限', desc: '接口返回数组时最多给模型几行，模型也可以自己用 row_limit 收紧', hint: '默认 30' },
+  'ai.str_limit': { label: '单字段文本上限(字)', desc: '日志、报错这类长文本字段保留的前缀字数', hint: '默认 220' },
+  'ai.max_context_chars': { label: '上下文字符上限', desc: '超过后把更早的工具结果压成一行摘要，防止长对话把 token 烧光', hint: '默认 60000' },
+  'ai.temperature': { label: '温度', desc: '运维问答建议 0.1-0.3，越高越发散但也更容易编造', hint: '0 - 1' },
+  'ai.timeout_s': { label: '请求超时(秒)', desc: '单次模型请求的超时时间' },
+  'ai.deny_apis': { label: '禁用接口', desc: 'AI 绝对不能调用的接口路径（精确匹配），一行一个，如 /api/rcms/build_from_raw' },
+  'ai.system_hint': { label: '现场约定', desc: '追加到系统提示的一句话，写你厂里的固定前提，如"只关注 BB 厂区，车号 1-20"' },
+
   'update.update_url': { label: '更新服务器地址', desc: 'AGVmon 更新服务器 URL', hint: 'http(s)://host:port' },
   'update.channel': { label: '更新通道', desc: 'stable 正式版 / beta 测试版', hint: 'stable / beta' },
   'update.auto_check': { label: '自动检查更新', desc: '启动时自动检查是否有新版本' },
@@ -787,6 +817,7 @@ const SECTION_CATEGORY = {
   tcp_client: '工具与扩展',
   user_script: '工具与扩展',
   chat: '工具与扩展',
+  ai: '工具与扩展',
 }
 // 个别字段虽然位于 [rcms]，但属于独立扩展系统
 const KEY_CATEGORY = {
@@ -834,6 +865,7 @@ const SECTION_SUBCATEGORY = {
   agvlog: '日志与解析',
   restart: '服务重启',
   chat: '聊天记录',
+  ai: 'AI 助手',
 }
 const KEY_SUBCATEGORY = {
   'rcms.wcs_rest_api': 'WCS 扩展',
@@ -860,6 +892,7 @@ const SUBCATEGORY_META = {
   '脚本 HTTP': { order: 24, desc: '脚本访问外部 HTTP 的权限与限额' },
   'WCS 扩展': { order: 25, desc: '旧 WCS 仓储系统接口，仅扩展工具使用' },
   '聊天记录': { order: 26, desc: '聊天消息保留时长' },
+  'AI 助手': { order: 27, desc: '模型接入、可调用接口范围与 token 预算' },
   '其他': { order: 99, desc: '' },
 }
 
@@ -955,6 +988,24 @@ const FIELD_ORDER = {
   'rcms.wcs_log_base': 151,
 
   'chat.expire_days': 160,
+
+  'ai.enabled': 170,
+  'ai.base_url': 171,
+  'ai.model': 172,
+  'ai.api_key': 173,
+  'ai.allow_write': 174,
+  'ai.require_confirm': 175,
+  'ai.allow_remote': 176,
+  'ai.api_key_remote': 177,
+  'ai.max_tool_rounds': 178,
+  'ai.result_budget_bytes': 179,
+  'ai.list_row_limit': 180,
+  'ai.max_context_chars': 181,
+  'ai.str_limit': 182,
+  'ai.temperature': 183,
+  'ai.timeout_s': 184,
+  'ai.deny_apis': 185,
+  'ai.system_hint': 186,
 }
 
 function metaOf(key) {
