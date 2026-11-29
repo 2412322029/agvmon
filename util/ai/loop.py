@@ -273,10 +273,10 @@ async def resume_confirm(
             }
             continue
         for item in plan["items"]:
-            _announce(item)
-            payload, ev = await _run_one(session, item, config)
+            yield _announce(item, session.rounds)
+            payload, ev = await _run_one(session, item, config, confirmed=True)
             plan.setdefault("_payloads", []).append(payload)
-            yield ev
+            yield {**ev, "round": session.rounds, "confirmed": True}
         _append_tool(session, plan["tool_call_id"], plan.get("_payloads") or [{"skipped": True}])
 
     errored = None
@@ -287,8 +287,8 @@ async def resume_confirm(
     yield _done(session, errored)
 
 
-def _announce(item: dict) -> dict:
-    """执行前先告诉前端"正在调哪个接口"，长查询不至于一片空白。"""
+def _announce(item: dict, round_no: int = 0) -> dict:
+    """执行前先告诉前端"正在调哪个接口、带什么参数"，长查询不至于一片空白。"""
     return {
         "type": "tool_call",
         "id": item["ui_id"],
@@ -296,7 +296,30 @@ def _announce(item: dict) -> dict:
         "method": item["method"],
         "path": item.get("path_clean") or item["path"],
         "tier": item.get("tier", "readonly"),
+        "round": round_no,
+        "query": item.get("query"),
+        "body": _brief_body(item.get("body")),
+        "fields": item.get("fields"),
     }
+
+
+def _brief_body(body: Any, limit: int = 160) -> Any:
+    """给前端看的参数摘要：标量原样，容器只给键名，避免把整个请求体回传一遍。"""
+    if body is None or isinstance(body, (bool, int, float, str)):
+        return body
+    if isinstance(body, dict):
+        return {k: _brief_body(v, 40) for k, v in list(body.items())[:12]}
+    if isinstance(body, list):
+        return body[:3] + (["…"] if len(body) > 3 else [])
+    return str(body)[:limit]
+
+
+def _args_brief(args: dict) -> str:
+    try:
+        text = json.dumps(args, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = str(args)
+    return text[:200]
 
 
 def _done(session: Session, error: str | None) -> dict:
@@ -324,6 +347,8 @@ async def _loop(session: Session, config: AiConfig) -> AsyncIterator[dict[str, A
                 if ev["type"] == "delta":
                     text_parts.append(ev["text"])
                     yield {"type": "delta", "text": ev["text"]}
+                elif ev["type"] == "reasoning":
+                    yield {"type": "reasoning", "text": ev["text"], "round": session.rounds}
                 elif ev["type"] == "tool_calls":
                     tool_calls = ev["calls"]
                 elif ev["type"] == "usage":
@@ -357,20 +382,33 @@ async def _loop(session: Session, config: AiConfig) -> AsyncIterator[dict[str, A
         )
 
         plans, hold = _plan_round(tool_calls, config)
+        round_no = session.rounds
         for plan in plans:
             if plan["kind"] == "api":
                 payloads = []
                 for item in plan["items"]:
-                    yield _announce(item)
+                    yield _announce(item, round_no)
                     payload, ev = await _run_one(session, item, config)
                     payloads.append(payload)
-                    yield ev
+                    yield {**ev, "round": round_no}
                 _append_tool(session, plan["tool_call_id"], payloads)
             else:
+                call = plan["call"]
+                yield {
+                    "type": "tool_call",
+                    "id": call["id"],
+                    "name": call["name"],
+                    "args_brief": _args_brief(call.get("args") or {}),
+                    "round": round_no,
+                }
+                started = time.monotonic()
                 content, brief = _run_meta(plan["call"], config)
                 _append_text(session, plan["tool_call_id"], content)
-                yield {"type": "tool_result", "id": plan["tool_call_id"], "ok": True,
-                       "name": plan["call"]["name"], "brief": brief}
+                yield {
+                    "type": "tool_result", "id": plan["tool_call_id"], "ok": True,
+                    "name": call["name"], "brief": brief, "round": round_no,
+                    "ms": int((time.monotonic() - started) * 1000),
+                }
 
         if hold:
             confirm_id = new_id()
@@ -468,7 +506,7 @@ def _flatten_calls(call: dict) -> list[dict]:
     return out
 
 
-async def _run_one(session: Session, item: dict, config: AiConfig) -> tuple[dict, dict]:
+async def _run_one(session: Session, item: dict, config: AiConfig, *, confirmed: bool = False) -> tuple[dict, dict]:
     """执行一条接口调用，返回 (给模型的结果, 给前端的事件)。不写消息。"""
     path = item.get("path_clean") or item["path"]
     method = item["method"]
@@ -490,9 +528,11 @@ async def _run_one(session: Session, item: dict, config: AiConfig) -> tuple[dict
         }
 
     session.api_calls += 1
+    started = time.monotonic()
     try:
         result = await api_invoke.call_api(
-            method, path, query=item.get("query"), body=item.get("body"), config=config
+            method, path, query=item.get("query"), body=item.get("body"),
+            config=config, confirmed=confirmed,
         )
         # 先压缩 handler 自己的返回（顺带解包它的 {code,msg,data} 信封），
         # 再由我们套上 http/path —— 反过来做会被解包逻辑把状态码一起丢掉。
@@ -525,6 +565,7 @@ async def _run_one(session: Session, item: dict, config: AiConfig) -> tuple[dict
         "method": method,
         "path": path,
         "brief": _result_brief(compact, ok),
+        "ms": int((time.monotonic() - started) * 1000),
         "raw_bytes": stats.raw_bytes,
         "out_bytes": stats.out_bytes,
         "saved": max(0, stats.raw_bytes - stats.out_bytes),
@@ -653,7 +694,12 @@ def _result_brief(compact: Any, ok: bool) -> str:
             return f"被拒绝：{str(compact.get('reason', ''))[:80]}"
         if compact.get("error"):
             return f"失败：{str(compact['error'])[:80]}"
-        return f"HTTP {compact.get('http')} · {_count_rows(compact.get('data'))} 行" + ("" if ok else " · 失败")
+        data = compact.get("data")
+        if isinstance(data, dict) and data.get("_no_such_fields"):
+            return "fields 没命中，已把可用字段回给模型"
+        if isinstance(data, dict) and data.get("cancelled"):
+            return "用户已取消"
+        return f"HTTP {compact.get('http')} · {_count_rows(data)} 行" + ("" if ok else " · 失败")
     return "已返回"
 
 

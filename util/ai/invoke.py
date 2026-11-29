@@ -100,10 +100,15 @@ async def call_api(
     body: Any = None,
     config: AiConfig | None = None,
     timeout: float | None = None,
+    confirmed: bool = False,
 ) -> dict[str, Any]:
     """调用自家接口，返回 ``{status, ok, data}``；``data`` 为解析后的 JSON。
 
     HTTP 4xx/5xx 不抛异常，而是原样带回状态码与 detail，让模型自己纠正参数。
+
+    ``confirmed`` 是纵深防御：危险接口正常只能由 loop 在用户点确认后带
+    ``confirmed=True`` 进来。别指望调用方自觉 —— 这里不确认就直接拒绝，
+    以后谁新加一条调用路径忘记过确认流程，也不会把动车指令漏出去。
     """
     config = config or ai_config()
     method = (method or "GET").upper()
@@ -114,6 +119,8 @@ async def call_api(
     policy = check_policy(method, clean, spec, config)
     if not policy["allow"]:
         raise AiPolicyBlocked(policy["reason"])
+    if policy["confirm"] and not confirmed:
+        raise AiPolicyBlocked(f"{method} {clean} 需要用户确认后才能执行（未带 confirmed）")
     if spec and spec.binary:
         logger.debug(f"AI 调用流式接口 {method} {clean}，结果会被截断")
 

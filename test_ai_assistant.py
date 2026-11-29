@@ -136,6 +136,16 @@ def test_shrink() -> None:
     text = json.dumps(out, ensure_ascii=False)
     check("fields 只保留指定字段", "carId" in text and '"p": 1' in text and "big" not in text, text[:120])
 
+    # fields 猜错时给回可用字段，别让模型原样再试一次白烧一轮
+    real = {"code": 0, "data": {"cpu": 12.5, "mem_used_mb": 512, "uptime": 3600}}
+    out, stats = shrink(real, fields=["memory", "process"])
+    text = json.dumps(out, ensure_ascii=False)
+    check("猜错 fields 时返回可用字段名", out.get("_no_such_fields") == ["memory", "process"]
+          and "cpu" in out.get("available", []) and "uptime" in out.get("available", []), text[:160])
+    check("猜错 fields 不把值带出去", "512" not in text and "3600" not in text, text[:120])
+    out, _ = shrink(real, fields=["cpu"])
+    check("猜对 fields 时正常投影", out.get("cpu") == 12.5 or "cpu" in json.dumps(out, ensure_ascii=False), str(out)[:100])
+
     # 字节预算：塞 300 KB 也绝不超预算
     fat = {"code": 0, "data": [{"id": i, "blob": ("数据" * 500)} for i in range(300)]}
     out, stats = shrink(fat, budget_bytes=4000, row_limit=30)
@@ -279,14 +289,44 @@ def test_policy() -> None:
     result = asyncio.run(api_invoke.call_api("GET", "/api/_aitest/not_exist"))
     check("404 不抛异常而是回状态码", result["status"] == 404 and not result["ok"], str(result)[:100])
 
+    # 显式传配置：这几条断言不能依赖开发者本机 config.toml 里 allow_write 的开关
+    ro_cfg = AiConfig(raw={"allow_write": False, "require_confirm": True})
+    wr_cfg = AiConfig(raw={"allow_write": True, "require_confirm": True})
+
     try:
-        asyncio.run(api_invoke.call_api("POST", api_path(catalog, "move_robot").split(" ", 1)[1], body={"carId": "1"}))
+        asyncio.run(api_invoke.call_api("POST", api_path(catalog, "move_robot").split(" ", 1)[1],
+                                        body={"carId": "1"}, config=ro_cfg))
         bad("闸门在 invoke 层再拦一次", "居然调用成功")
     except AiPolicyBlocked as e:
         ok("闸门在 invoke 层再拦一次", str(e)[:60])
 
+    # 纵深防御：即使 allow_write=true，没带 confirmed 也不该真把指令发出去 ——
+    # 不能只指望 loop 记得走确认流程
     try:
-        asyncio.run(api_invoke.call_api("GET", "/api/rcms/get_config"))
+        asyncio.run(api_invoke.call_api("POST", api_path(catalog, "move_robot").split(" ", 1)[1],
+                                        body={"carId": "1"}, config=wr_cfg))
+        bad("未确认时 call_api 不该放行危险接口", "居然调用成功")
+    except AiPolicyBlocked as e:
+        ok("未确认时 call_api 自己就拦下危险接口", str(e)[:70])
+
+    # 用临时接口验证 confirmed=True 这条正路（不碰真实 RCS）
+    @app.post("/api/_aitest/stop_probe")
+    async def _stop_probe(payload: dict = Body(...)):
+        return {"message": "success", "data": {"got": payload}}
+
+    app.openapi_schema = None
+    cat.get_catalog(refresh=True)
+    res = asyncio.run(api_invoke.call_api("POST", "/api/_aitest/stop_probe", body={"x": 1},
+                                         config=wr_cfg, confirmed=True))
+    check("confirmed=True 才真正执行", res["ok"] and res["data"]["data"]["got"] == {"x": 1}, str(res)[:120])
+    try:
+        asyncio.run(api_invoke.call_api("POST", "/api/_aitest/stop_probe", body={"x": 1}, config=wr_cfg))
+        bad("危险接口缺 confirmed 应被拦", "居然调用成功")
+    except AiPolicyBlocked as e:
+        ok("危险接口缺 confirmed 应被拦", str(e)[:70])
+
+    try:
+        asyncio.run(api_invoke.call_api("GET", "/api/rcms/get_config", config=wr_cfg))
         bad("DENY_ALWAYS 在 invoke 层硬拦", "居然调用成功")
     except AiPolicyBlocked as e:
         ok("DENY_ALWAYS 在 invoke 层硬拦", str(e)[:60])
@@ -324,7 +364,8 @@ def delta_chunk(text: str) -> dict:
     return {"choices": [{"delta": {"content": text}, "finish_reason": None}]}
 
 
-def turn(*, text: str = "", calls=(), usage_obj: dict | None = None, reason: str = "tool_calls") -> list[str]:
+def turn(*, text: str = "", calls=(), usage_obj: dict | None = None, reason: str = "tool_calls",
+      reasoning: str = "") -> list[str]:
     """构造"模型回一轮"的完整 SSE 响应。
 
     :param text: 本轮的正文增量
@@ -332,6 +373,8 @@ def turn(*, text: str = "", calls=(), usage_obj: dict | None = None, reason: str
     :param usage_obj: 收尾 chunk 里带的 usage
     """
     events = []
+    if reasoning:
+        events.append({"choices": [{"delta": {"reasoning_content": reasoning}, "finish_reason": None}]})
     if text:
         events.append(delta_chunk(text))
     if calls:
@@ -515,7 +558,7 @@ def test_loop_readonly() -> None:
     asyncio.run(run())
     state = reset()
 
-    calls = [e for e in events if e["type"] == "tool_call"]
+    calls = [e for e in events if e["type"] == "tool_call" and e.get("name") == "call_api"]
     results = [e for e in events if e["type"] == "tool_result"]
     deltas = "".join(e["text"] for e in events if e["type"] == "delta")
     done = [e for e in events if e["type"] == "done"]
@@ -546,6 +589,17 @@ def test_loop_readonly() -> None:
     # 第二轮请求的 payload 里，messages 应该仍然包含 tools 定义（3 个元工具）
     check("只暴露 3 个元工具", len(state["payloads"][0]["tools"]) == 3, str([t["function"]["name"] for t in state["payloads"][0]["tools"]]))
 
+    # ── 运行过程可见性：每一步在执行前就推事件，并带轮次/参数/耗时
+    meta_calls = [e for e in events if e["type"] == "tool_call" and e.get("name") == "search_apis"]
+    check("检索类元工具也有执行中事件", len(meta_calls) == 1, str(meta_calls)[:120])
+    api_calls_ev = [e for e in events if e["type"] == "tool_call" and e.get("name") == "call_api"]
+    check("过程事件带轮次", all(e.get("round") for e in api_calls_ev), str([e.get("round") for e in api_calls_ev]))
+    check("过程事件带参数摘要", any(e.get("body") or e.get("query") or e.get("fields") for e in api_calls_ev),
+          str([(e.get("query"), e.get("body"), e.get("fields")) for e in api_calls_ev])[:120])
+    results_all = [e for e in events if e["type"] == "tool_result"]
+    check("结果事件带耗时", all(isinstance(e.get("ms"), int) for e in results_all if e.get("name") != "call_api")
+          and all("ms" in e for e in results_all), str([e.get("ms") for e in results_all])[:80])
+
     # 重复调用省略：同一轮提问里用完全相同的参数查两次
     t_dup = turn(calls=[("t9", "call_api", args({"calls": [{"method": "GET", "path": "/api/_aitest/ping"}]}))])
     t_end = finish_stop(text="同上。")
@@ -573,6 +627,27 @@ def test_loop_readonly() -> None:
 
     asyncio.run(run3())
     check("新一轮提问会重新查询而不是复用旧结果", not any(e.get("duplicate") for e in events_cross), "")
+
+
+def test_loop_reasoning() -> None:
+    from util.ai import loop as agent
+
+    section("7. 模型思考内容透传")
+
+    stream = turn(reasoning="先看车在线数量，再查任务", text="答案", reason="stop")
+    _patch_open([stream, stream])
+    sess = agent.get_session("test-reasoning")
+    events = []
+
+    async def run():
+        async for ev in agent.run_turn(sess, "有几台车", config=cfgx(max_tool_rounds=3)):
+            events.append(ev)
+
+    asyncio.run(run())
+    reasoning = "".join(e["text"] for e in events if e["type"] == "reasoning")
+    check("reasoning 事件原样透传", reasoning == "先看车在线数量，再查任务", reasoning)
+    check("思考内容不进正式回答", all("先看车在线" not in (m.get("content") or "") for m in sess.messages if m["role"] == "assistant"),
+          str([m.get("content") for m in sess.messages if m["role"] == "assistant"])[:120])
 
 
 def test_loop_context_and_confirm() -> None:
@@ -677,7 +752,7 @@ def test_loop_context_and_confirm() -> None:
 
 
 def test_http() -> None:
-    section("7. HTTP 接口（TestClient）")
+    section("8. HTTP 接口（TestClient）")
 
     from fastapi.testclient import TestClient
 
@@ -835,6 +910,7 @@ def main() -> int:
         test_policy()
         test_provider()
         test_loop_readonly()
+        test_loop_reasoning()
         test_loop_context_and_confirm()
         test_http()
     except Exception as e:  # noqa: BLE001

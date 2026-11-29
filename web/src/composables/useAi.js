@@ -48,9 +48,12 @@ function newMessage(role = 'assistant') {
   return {
     role,
     content: '',
+    reasoning: '',
     trace: [],
     error: '',
     streaming: false,
+    startedAt: Date.now(),
+    elapsed: 0,
     time: Date.now(),
   }
 }
@@ -60,8 +63,10 @@ function persist() {
     const keep = messages.value.slice(-MAX_STORED).map((m) => ({
       role: m.role,
       content: m.content,
+      reasoning: m.reasoning,
       trace: m.trace,
       error: m.error,
+      elapsed: m.elapsed,
       time: m.time,
     }))
     localStorage.setItem(STORE_KEY, JSON.stringify({ sessionId: sessionId.value, messages: keep }))
@@ -121,16 +126,26 @@ function applyEvent(msg, ev) {
     case 'delta':
       msg.content += ev.text
       break
+    case 'reasoning':
+      // 端点单独流式返回的思考内容（DeepSeek-R1 / 豆包深度思考）
+      msg.reasoning += ev.text
+      break
     case 'status':
       msg.trace.push({ kind: 'status', text: ev.message, time: Date.now() })
       break
     case 'tool_call':
       msg.trace.push({
-        kind: 'api',
+        kind: ev.name && ev.name !== 'call_api' ? 'meta' : 'api',
         id: ev.id,
         method: ev.method,
         path: ev.path,
         tier: ev.tier,
+        tool: ev.name,
+        argsBrief: ev.args_brief,
+        query: ev.query,
+        body: ev.body,
+        fields: ev.fields,
+        round: ev.round,
         state: 'running',
         time: Date.now(),
       })
@@ -138,12 +153,14 @@ function applyEvent(msg, ev) {
     case 'tool_result': {
       const hit = msg.trace.find((t) => t.id === ev.id && t.state === 'running')
       const info = {
-        kind: ev.name ? 'meta' : 'api',
+        kind: ev.name && ev.name !== 'call_api' ? 'meta' : 'api',
         id: ev.id,
         method: ev.method,
         path: ev.path,
         // tool_result 事件不带 tier，别把 tool_call 已经标好的档位覆盖成 undefined
         tier: ev.tier || (hit && hit.tier) || 'readonly',
+        tool: ev.name,
+        round: ev.round || (hit && hit.round),
         time: Date.now(),
       }
       if (hit) Object.assign(hit, info, {
@@ -151,9 +168,11 @@ function applyEvent(msg, ev) {
         brief: ev.brief,
         saved: ev.saved || 0,
         out: ev.out_bytes,
+        ms: ev.ms,
+        confirmed: ev.confirmed || hit.confirmed,
         duplicate: !!ev.duplicate,
       })
-      else msg.trace.push({ ...info, state: ev.ok ? 'ok' : 'fail', brief: ev.brief, saved: ev.saved || 0 })
+      else msg.trace.push({ ...info, state: ev.ok ? 'ok' : 'fail', brief: ev.brief, saved: ev.saved || 0, ms: ev.ms })
       break
     }
     case 'usage':
@@ -201,6 +220,7 @@ async function streamTo(url, body, msg) {
     }
   } finally {
     msg.streaming = false
+    msg.elapsed = Date.now() - (msg.startedAt || Date.now())
     busy.value = false
     persist()
   }

@@ -125,6 +125,11 @@ async def _consume(resp: httpx.Response) -> AsyncIterator[dict[str, Any]]:
             if isinstance(content, str) and content:
                 text_parts.append(content)
                 yield {"type": "delta", "text": content}
+            # DeepSeek-R1 / 豆包深度思考这类端点会单独流式返回思考内容，
+            # 拿到的话正好可以在前端展示"模型过程"
+            reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+            if isinstance(reasoning, str) and reasoning:
+                yield {"type": "reasoning", "text": reasoning}
             for tc in delta.get("tool_calls") or []:
                 slot = calls.setdefault(
                     int(tc.get("index") or 0), {"id": "", "name": "", "args": ""}

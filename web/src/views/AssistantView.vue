@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch, nextTick, onMounted } from 'vue'
 import { marked } from 'marked'
 import {
   NAlert,
@@ -23,7 +23,7 @@ const ai = useAi()
 
 const input = ref('')
 const scrollRef = ref(null)
-const showTrace = ref({})
+const collapsed = ref({})
 
 const SUGGESTIONS = [
   '现在有几台车在线？分别在干什么',
@@ -37,6 +37,23 @@ const SUGGESTIONS = [
 const configured = computed(() => !ai.config.value || ai.config.value.api_key_set)
 const notLocal = computed(() => /只允许本机/.test(ai.error.value || ''))
 const busy = ai.busy
+
+// 运行过程要有"活着"的感觉：跑的时候每 200ms 刷一次耗时
+const now = ref(Date.now())
+let ticker = null
+watch(
+  busy,
+  (running) => {
+    if (running) {
+      now.value = Date.now()
+      ticker = setInterval(() => { now.value = Date.now() }, 200)
+    } else if (ticker) {
+      clearInterval(ticker)
+      ticker = null
+    }
+  }
+)
+onUnmounted(() => { if (ticker) clearInterval(ticker) })
 
 // 模型输出里可能夹带 HTML（日志文本、外部数据都可能进提示词），
 // 所以先把原文转义再交给 marked：只渲染 markdown 语法，不渲染任何 HTML 标签。
@@ -67,25 +84,87 @@ function renderMarkdown(text) {
   return marked.parse(escapeHtml(text))
 }
 
+const isOpen = (index) => collapsed.value[index] !== false
+
 function toggleTrace(index) {
-  showTrace.value[index] = !showTrace.value[index]
+  collapsed.value[index] = !isOpen(index)
 }
 
-const runningText = computed(() => {
+function stepsOf(msg) {
+  const out = []
+  let round = null
+  for (const t of msg.trace || []) {
+    const r = t.round ?? round
+    const newRound = r !== null && r !== round
+    round = r ?? round
+    out.push({ ...t, key: `${t.id}-${t.time}-${out.length}`, newRound })
+  }
+  return out
+}
+
+function apiCount(msg) {
+  return (msg.trace || []).filter((t) => t.kind === 'api').length
+}
+
+function msText(ms) {
+  if (ms == null) return ''
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
+}
+
+function stepElapsed(t) {
+  if (t.state !== 'running') return ''
+  return msText(Math.max(0, now.value - t.time))
+}
+
+function msgElapsed(msg) {
+  if (msg.elapsed) return msText(msg.elapsed)
+  if (msg.streaming) return msText(Math.max(0, now.value - (msg.startedAt || msg.time)))
+  return ''
+}
+
+function argsText(t) {
+  if (t.kind === 'meta') return t.argsBrief || ''
+  const bits = []
+  if (t.query && Object.keys(t.query).length) bits.push('query ' + JSON.stringify(t.query))
+  if (t.body !== undefined && t.body !== null && t.body !== '') {
+    const b = typeof t.body === 'string' ? t.body : JSON.stringify(t.body)
+    bits.push('body ' + (b.length > 90 ? b.slice(0, 90) + '…' : b))
+  }
+  if (t.fields && t.fields.length) bits.push('fields ' + t.fields.join(','))
+  return bits.join(' · ')
+}
+
+function stepText(t) {
+  if (t.kind === 'meta') return t.tool === 'search_apis' ? `检索接口 ${t.argsBrief || ''}` : `查看参数 ${t.argsBrief || ''}`
+  return `${t.method} ${t.path}`
+}
+
+function stateIcon(t) {
+  if (t.state === 'running') return '…'
+  return t.state === 'ok' ? '✓' : '✕'
+}
+
+const runningHint = computed(() => {
   const last = ai.messages.value[ai.messages.value.length - 1]
   if (!last || !last.streaming) return ''
-  const api = (last.trace || []).filter((t) => t.kind === 'api' && t.state === 'running').pop()
-  if (api) return `正在调用 ${api.method} ${api.path}`
-  return '模型思考中…'
+  const running = (last.trace || []).filter((t) => t.state === 'running').pop()
+  if (running) return `正在 ${stepText(running)}`
+  const n = (last.trace || []).length
+  return n ? `等模型回话（已查 ${apiCount(last)} 个接口）…` : '模型思考中…'
 })
 
+async function scrollToBottom() {
+  await nextTick()
+  const el = scrollRef.value?.getScrollContainer?.() || scrollRef.value?.wrapEl
+  if (el) el.scrollTop = el.scrollHeight
+}
+
 watch(
-  () => [ai.messages.value.length, ai.messages.value.map((m) => (m.content || '') + (m.trace || []).length).join(',')],
-  async () => {
-    await nextTick()
-    const el = scrollRef.value?.getScrollContainer?.() || scrollRef.value?.wrapEl
-    if (el) el.scrollTop = el.scrollHeight
-  }
+  () => [
+    ai.messages.value.length,
+    ai.messages.value.map((m) => (m.content || '') + (m.reasoning || '') + (m.trace || []).length).join(','),
+  ].join('|'),
+  scrollToBottom
 )
 
 function submit() {
@@ -103,8 +182,8 @@ function useSuggestion(text) {
 
 function tierLabel(tier) {
   if (tier === 'dangerous') return '危险'
-  if (tier === 'write') return '写操作'
-  return '只读'
+  if (tier === 'write') return '写'
+  return '查'
 }
 
 function tierType(tier) {
@@ -133,6 +212,7 @@ function onKeydown(e) {
 
 onMounted(() => {
   ai.loadConfig()
+  ai.loadCapabilities()
 })
 </script>
 
@@ -148,9 +228,7 @@ onMounted(() => {
           <n-tag v-if="ai.config.value && !ai.config.value.allow_write" size="small" :bordered="false" type="warning">
             只读
           </n-tag>
-          <n-text v-if="!configured" depth="3" style="font-size: 12px; margin-left: 8px;">
-            未配置 API Key
-          </n-text>
+          <n-text v-if="!configured" depth="3" style="font-size: 12px; margin-left: 8px;">未配置 API Key</n-text>
         </div>
         <n-space :size="8">
           <n-button size="small" tertiary :disabled="!ai.messages.value.length" @click="copyLast">复制回答</n-button>
@@ -169,8 +247,8 @@ onMounted(() => {
       <div v-if="!ai.messages.value.length" class="welcome">
         <div class="welcome-title">直接问现场情况，答案来自本系统的真实接口</div>
         <div class="welcome-desc">
-          我会自己检索并调用 agvmon 的 {{ ai.capabilities?.total || 100 }}+ 个接口（任务、车辆状态、日志、地图、异常记录…），
-          默认只读，不会下发任何指令。
+          我会自己检索并调用 agvmon 的 {{ ai.capabilities?.total || 126 }} 个接口（任务、车辆状态、日志、地图、异常记录…），
+          默认只读，不会下发任何指令。运行过程中每一步调了哪个接口都会实时列出来。
         </div>
         <div class="suggestions">
           <div v-for="s in SUGGESTIONS" :key="s" class="suggestion" @click="useSuggestion(s)">{{ s }}</div>
@@ -186,23 +264,53 @@ onMounted(() => {
         <div class="bubble" :class="m.role === 'user' ? 'bubble-user' : 'bubble-ai'">
           <template v-if="m.role === 'user'">{{ m.content }}</template>
           <template v-else>
-            <div v-if="m.trace && m.trace.length" class="trace-bar">
-              <span class="trace-toggle" @click="toggleTrace(i)">
-                {{ showTrace[i] ? '▾' : '▸' }} 调用了 {{ m.trace.filter((t) => t.kind === 'api').length }} 个接口<template
-                  v-if="m.trace.reduce((n, t) => n + (t.saved || 0), 0)">，省了 {{ ai.formatBytes(m.trace.reduce((n, t) => n + (t.saved || 0), 0)) }}</template>
-              </span>
-              <span v-if="m.streaming" class="trace-running">{{ runningText }}</span>
-            </div>
-            <div v-if="showTrace[i] && m.trace && m.trace.length" class="trace-list">
-              <div v-for="t in m.trace" :key="t.id + t.time" class="trace-item">
-                <n-tag v-if="t.kind === 'api'" size="tiny" :bordered="false" :type="tierType(t.tier)">{{ tierLabel(t.tier) }}</n-tag>
-                <n-tag v-else size="tiny" :bordered="false">{{ t.kind === 'status' ? '提示' : '检索' }}</n-tag>
-                <code v-if="t.kind === 'api'" class="trace-api">{{ t.method }} {{ t.path }}</code>
-                <span v-else class="trace-text">{{ t.text || t.brief }}</span>
-                <n-text v-if="t.state === 'running'" depth="3" class="trace-state">执行中…</n-text>
-                <n-text v-else-if="t.kind === 'api'" :depth="t.state === 'ok' ? 3 : 1" class="trace-state">
-                  {{ t.duplicate ? '重复，已省略' : t.brief }}
-                </n-text>
+            <div v-if="(m.trace && m.trace.length) || m.streaming || m.reasoning" class="process">
+              <div class="process-head" @click="toggleTrace(i)">
+                <span class="proc-toggle">{{ isOpen(i) ? '▾' : '▸' }} 运行过程</span>
+                <span class="proc-meta">
+                  <template v-if="apiCount(m)">调了 {{ apiCount(m) }} 个接口</template>
+                  <template v-if="m.trace && m.trace.reduce((n, t) => n + (t.saved || 0), 0)">
+                    · 压缩省了 {{ ai.formatBytes(m.trace.reduce((n, t) => n + (t.saved || 0), 0)) }}</template>
+                  <template v-if="msgElapsed(m)"> · {{ msgElapsed(m) }}</template>
+                </span>
+              </div>
+
+              <div v-show="isOpen(i)" class="process-body">
+                <div v-if="m.reasoning" class="reasoning">
+                  <div class="reason-label">模型思考</div>
+                  <div class="reason-text">{{ m.reasoning }}</div>
+                </div>
+
+                <div v-for="t in stepsOf(m)" :key="t.key" class="step-wrap">
+                  <div v-if="t.newRound && t.round" class="round-chip">第 {{ t.round }} 轮</div>
+                  <div class="step" :class="'step-' + t.state">
+                    <span class="step-state" :class="'st-' + t.state">
+                      <n-spin v-if="t.state === 'running'" size="small" />
+                      <template v-else>{{ stateIcon(t) }}</template>
+                    </span>
+                    <n-tag v-if="t.kind === 'api'" size="tiny" :bordered="false" :type="tierType(t.tier)">
+                      {{ tierLabel(t.tier) }}
+                    </n-tag>
+                    <n-tag v-else size="tiny" :bordered="false" :type="t.kind === 'status' ? 'default' : 'info'">
+                      {{ t.kind === 'status' ? '提示' : '检索' }}
+                    </n-tag>
+                    <code v-if="t.kind !== 'status'" class="step-main">{{ stepText(t) }}</code>
+                    <span v-else class="step-main">{{ t.text }}</span>
+                    <span v-if="t.confirmed" class="step-flag">已确认</span>
+                    <span v-if="argsText(t)" class="step-args">{{ argsText(t) }}</span>
+                    <span class="step-tail">
+                      <n-text v-if="stepElapsed(t)" depth="3">{{ stepElapsed(t) }}</n-text>
+                      <n-text v-else-if="t.ms != null && t.kind !== 'status'" depth="3">{{ msText(t.ms) }}</n-text>
+                      <n-text v-if="t.brief" :depth="t.state === 'fail' ? 1 : 3" class="step-brief">{{ t.brief }}</n-text>
+                      <n-text v-if="t.saved" depth="3">{{ ai.formatBytes(t.saved) }}</n-text>
+                    </span>
+                  </div>
+                </div>
+
+                <div v-if="m.streaming && !(m.trace || []).some((t) => t.state === 'running')" class="step step-running">
+                  <span class="step-state st-running"><n-spin size="small" /></span>
+                  <span class="step-main">{{ runningHint }}</span>
+                </div>
               </div>
             </div>
 
@@ -230,11 +338,6 @@ onMounted(() => {
                   <n-button size="small" tertiary @click="ai.resolveConfirm(false)">取消</n-button>
                 </n-space>
               </n-alert>
-            </div>
-
-            <div v-if="!m.content && !m.error && m.streaming" class="typing">
-              <n-spin size="small" />
-              <n-text depth="3" style="margin-left: 8px;">{{ runningText }}</n-text>
             </div>
           </template>
         </div>
@@ -361,7 +464,7 @@ onMounted(() => {
 }
 
 .bubble {
-  max-width: 88%;
+  max-width: 92%;
   padding: 10px 14px;
   border-radius: 14px;
   line-height: 1.65;
@@ -379,7 +482,141 @@ onMounted(() => {
   background: rgba(128, 128, 128, 0.1);
   border-bottom-left-radius: 4px;
   white-space: normal;
-  min-width: 240px;
+  min-width: 320px;
+}
+
+/* ── 运行过程 ── */
+.process {
+  margin-bottom: 8px;
+  border: 1px solid rgba(128, 128, 128, 0.2);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.process-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  background: rgba(128, 128, 128, 0.08);
+  flex-wrap: wrap;
+}
+
+.proc-toggle:hover {
+  color: rgb(24, 144, 255);
+}
+
+.proc-meta {
+  opacity: 0.75;
+}
+
+.process-body {
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 340px;
+  overflow: auto;
+}
+
+.reasoning {
+  margin-bottom: 4px;
+}
+
+.reason-label {
+  font-size: 11px;
+  opacity: 0.65;
+  margin-bottom: 2px;
+}
+
+.reason-text {
+  font-size: 12px;
+  line-height: 1.55;
+  opacity: 0.8;
+  white-space: pre-wrap;
+  border-left: 2px solid rgba(128, 128, 128, 0.3);
+  padding-left: 8px;
+  max-height: 140px;
+  overflow: auto;
+}
+
+.round-chip {
+  font-size: 11px;
+  opacity: 0.6;
+  margin: 6px 0 2px;
+}
+
+.step-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  flex-wrap: wrap;
+}
+
+.step-state {
+  width: 14px;
+  text-align: center;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.st-ok {
+  color: #18a058;
+}
+
+.st-fail {
+  color: #d03050;
+}
+
+.st-running {
+  color: #2080f0;
+}
+
+.step-main {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.step-args {
+  opacity: 0.6;
+  font-size: 11.5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step-flag {
+  font-size: 11px;
+  color: #f0a020;
+}
+
+.step-tail {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 11.5px;
+  margin-left: auto;
+}
+
+.step-brief {
+  font-size: 11.5px;
+}
+
+.step-fail .step-main {
+  color: #d03050;
 }
 
 .markdown :deep(p) {
@@ -435,61 +672,6 @@ onMounted(() => {
   margin-top: 8px;
 }
 
-.trace-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 12px;
-  color: var(--n-text-color-3);
-  margin-bottom: 6px;
-  flex-wrap: wrap;
-}
-
-.trace-toggle {
-  cursor: pointer;
-  user-select: none;
-}
-
-.trace-toggle:hover {
-  color: rgb(24, 144, 255);
-}
-
-.trace-running {
-  font-size: 12px;
-  opacity: 0.8;
-}
-
-.trace-list {
-  border-left: 2px solid rgba(128, 128, 128, 0.25);
-  padding: 4px 0 4px 10px;
-  margin-bottom: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.trace-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  flex-wrap: wrap;
-}
-
-.trace-api {
-  font-size: 12px;
-  opacity: 0.9;
-}
-
-.trace-text {
-  opacity: 0.8;
-}
-
-.trace-state {
-  font-size: 11.5px;
-}
-
 .confirm-box {
   margin-top: 10px;
 }
@@ -521,11 +703,6 @@ onMounted(() => {
   font-size: 12px;
 }
 
-.typing {
-  display: flex;
-  align-items: center;
-}
-
 .composer {
   display: flex;
   gap: 10px;
@@ -548,11 +725,16 @@ onMounted(() => {
 
 @media (max-width: 760px) {
   .bubble {
-    max-width: 96%;
+    max-width: 97%;
+    min-width: 0;
   }
 
   .suggestions {
     grid-template-columns: 1fr;
+  }
+
+  .step-tail {
+    margin-left: 0;
   }
 }
 </style>

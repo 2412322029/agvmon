@@ -64,6 +64,7 @@ class ShrinkStats:
     strings_cut: int = 0
     blobs_cut: int = 0
     depth_cut: int = 0
+    fields_matched: int = 0
     levels_used: int = 1
     raw_bytes: int = 0
     out_bytes: int = 0
@@ -226,8 +227,19 @@ def shrink(
 
     wanted = [f.strip().lower() for f in fields if f.strip()] if fields else None
     if wanted:
+        before = _json_safe(work)
         work = _project(work, wanted, stats)
         work, _ = _unwrap_envelope(work)
+        # 模型猜错字段名时，投影会把结果掏空 —— 那样它只会原样再试一次，白烧一轮。
+        # 直接把真实字段名回给它。
+        if stats.fields_matched == 0:
+            result = {
+                "_no_such_fields": wanted,
+                "_hint": "这些字段在返回里都不存在，可用字段见 available；改用其中几个或直接去掉 fields",
+                "available": _collect_keys(before),
+            }
+            stats.out_bytes = len(_dumps(result).encode("utf-8"))
+            return result, stats
 
     levels = [
         {"row_limit": row_limit, "str_limit": str_limit, "scalar_limit": row_limit * 6, "keep_empty": keep_empty},
@@ -283,6 +295,7 @@ def _project(value: Any, wanted: list[str], stats: ShrinkStats) -> Any:
         out = {}
         for k, v in value.items():
             if str(k).lower() in wanted:
+                stats.fields_matched += 1
                 out[k] = _project(v, wanted, stats)
             else:
                 child = _project(v, wanted, stats)
@@ -294,6 +307,27 @@ def _project(value: Any, wanted: list[str], stats: ShrinkStats) -> Any:
     if isinstance(value, list):
         return [_project(i, wanted, stats) for i in value]
     return value
+
+
+def _collect_keys(value: Any, limit: int = 40, depth: int = 0) -> list[str]:
+    """列出返回里实际有哪些键，供模型纠正 fields。"""
+    found: list[str] = []
+
+    def walk(node: Any, level: int) -> None:
+        if len(found) >= limit or level > 3:
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                name = str(k)
+                if name not in found:
+                    found.append(name)
+                walk(v, level + 1)
+        elif isinstance(node, list):
+            for item in node[:3]:
+                walk(item, level + 1)
+
+    walk(value, depth)
+    return found[:limit]
 
 
 def _json_safe(value: Any) -> Any:
