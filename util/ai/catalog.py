@@ -17,6 +17,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from util.ai import api_docs
+from util.ai.api_docs import docs_for
 from util.ai.errors import AiError
 
 # 命中这些 glob 的路径不进目录：文件下载 / 图片流 / SSE 进度流 / 整张地图原文，
@@ -70,6 +72,19 @@ GET_MUTATORS = (
     "/api/agv/encode_dmdtx_file",  # 在服务端生成文件
 )
 
+# 目录即白名单：不在目录里（被 _SKIP_PATH_GLOBS 排除的二进制/流式/超大接口）
+# 或标了 hidden（前端管线、3.x 遗留）的接口，AI **既看不到也调不到**。
+# 只"藏"不"拦"是自欺欺人 —— 路径是公开的，/docs 里全写着，模型换个写法就能命中。
+# 确实需要放开时用 [ai] allow_extra_apis 显式加 glob，而不是靠模型猜。
+def is_offered(spec: ApiSpec | None, *, allow_extra: tuple[str, ...] = ()) -> bool:
+    """这个接口是否对 AI 开放（可检索 = 可调用，同一个判定）。"""
+    if spec is None:
+        return False
+    if not spec.hidden:
+        return True
+    return any(fnmatch.fnmatch(spec.path, g) for g in allow_extra)
+
+
 TIER_READONLY = "readonly"
 TIER_WRITE = "write"
 TIER_DANGEROUS = "dangerous"
@@ -110,25 +125,50 @@ class ApiSpec:
     body_style: str = "none"        # none / object / raw
     tier: str = TIER_READONLY
     binary: bool = False
+    # 来自 api_docs 的人工说明（模型主要靠这些判断该不该调）
+    use: str = ""
+    when: str = ""
+    avoid: str = ""
+    needs: str = ""
+    risk: str = ""
+    pair: tuple[str, ...] = ()
+    core: bool = False
+    hidden: bool = False
 
     @property
     def api_id(self) -> str:
         return f"{self.method} {self.path}"
 
+    @property
+    def label(self) -> str:
+        """索引行里代表"这是干什么的"那句话。"""
+        return self.use or self.description or self.summary
+
     def one_line(self) -> str:
-        """索引行：约 40~70 字符。"""
+        """索引行：约 60~90 字符，模型据此决定要不要看详情。"""
         names = ",".join(p.name for p in self.params if p.required) or "-"
         mark = "" if self.tier == TIER_READONLY else ("[写]" if self.tier == TIER_WRITE else "[危]")
         binary = "[流]" if self.binary else ""
-        return f"{self.method} {self.path}{mark}{binary} {self.summary[:48]} 参数:{names}"
+        star = "*" if self.core else ""
+        return f"{self.method} {self.path}{mark}{binary}{star} {self.label[:66]} 必传:{names}"
 
     def detail(self) -> str:
         """详情文本：get_api_schema 的返回内容。"""
         lines = [self.api_id]
-        if self.summary:
-            lines.append(f"说明: {self.summary}")
-        if self.description:
-            lines.append(f"细节: {self.description[:400]}")
+        if self.summary and self.summary != self.label:
+            lines.append(f"接口: {self.summary}")
+        if self.label:
+            lines.append(f"用途: {self.label}")
+        if self.when:
+            lines.append(f"何时用: {self.when}")
+        if self.avoid:
+            lines.append(f"别用/改用: {self.avoid}")
+        if self.needs:
+            lines.append(f"前置: {self.needs}")
+        if self.risk:
+            lines.append(f"风险: {self.risk}")
+        if self.pair:
+            lines.append(f"常搭配: {'、'.join(self.pair)}")
         if self.tier != TIER_READONLY:
             need = "需要 allow_write=true，且每次都要用户确认" if self.tier == TIER_DANGEROUS else "需要 allow_write=true"
             lines.append(f"权限: {need}")
@@ -156,8 +196,15 @@ class ApiSpec:
 class Catalog:
     """从 OpenAPI 文档构建的只读工具目录。"""
 
-    def __init__(self, doc: dict, *, rules: dict[str, tuple[str, ...]] | None = None):
+    def __init__(
+        self,
+        doc: dict,
+        *,
+        rules: dict[str, tuple[str, ...]] | None = None,
+        legacy_enabled: bool = False,
+    ):
         self._rules = rules or {}
+        self._legacy_enabled = legacy_enabled
         self.components = doc.get("components", {}).get("schemas", {})
         self.specs: list[ApiSpec] = []
         self._build(doc)
@@ -210,7 +257,26 @@ class Catalog:
             binary=binary,
         )
         spec.tier = self._tier(method, path, body_style, desc)
+        self._apply_docs(spec)
         return spec
+
+    def _apply_docs(self, spec: ApiSpec) -> None:
+        """把 api_docs 里的人工说明并进来。"""
+        doc = docs_for(spec.path)
+        spec.use = doc.get("use", "")
+        spec.when = doc.get("when", "")
+        spec.avoid = doc.get("avoid", "")
+        spec.needs = doc.get("needs", "")
+        spec.risk = doc.get("risk", "")
+        spec.pair = tuple(doc.get("pair") or ())
+        spec.core = bool(doc.get("core"))
+        # hidden = 不进检索池（省 token、防误调）。它**不再是安全边界**：
+        # 能不能调由 tier 规则决定，见 invoke.check_policy 与 DEFAULT_ALLOW_EXTRA。
+        spec.hidden = any(
+            fnmatch.fnmatch(spec.path, g) for g in self._rule("hidden", api_docs.HIDDEN_PATHS)
+        ) or (not self._legacy_enabled and any(
+            fnmatch.fnmatch(spec.path, g) for g in api_docs.LEGACY_PATHS
+        ))
 
     def _body(self, op: dict, params: list[Param]) -> tuple[str, str]:
         """解析 requestBody，把字段摊平成 Param（body 位置）。"""
@@ -252,8 +318,9 @@ class Catalog:
         return "object", ""
 
     def _tier(self, method: str, path: str, body_style: str, _desc: str) -> str:
-        if path in DENY_ALWAYS:
-            return TIER_DANGEROUS
+        # DENY_ALWAYS 不再在这里变成 dangerous：那是"绝对禁止"，不是"确认后可用"，
+        # 混进三档里会让 allow_write=true 顺手把它放过。绝对禁止只在
+        # invoke.check_policy 一处判。
         # GET 默认视为只读，除非它本身会改状态 —— 否则清单里一半接口都要用户确认，
         # AI 连"看一眼 shell 会话列表"都做不到。
         if method == "GET" and path not in GET_MUTATORS:
@@ -329,47 +396,80 @@ class Catalog:
             cands = [s for s in cands if s.method == method_hint.upper()] or cands
         return cands[0] if cands else None
 
-    def search(self, keyword: str = "", *, limit: int = 18, tag: str = "", tier: str = "") -> list[ApiSpec]:
-        """按关键词打分排序。空关键词返回全部（受 limit 限制），供分组浏览。"""
+    def search(
+        self,
+        keyword: str = "",
+        *,
+        limit: int = 18,
+        tag: str = "",
+        tier: str = "",
+        include_hidden: bool = False,
+    ) -> list[ApiSpec]:
+        """按关键词打分排序。空关键词返回全部（受 limit 限制），供分组浏览。
+
+        默认跳过 hidden（纯前端管线接口、以及 4.x 现场的 3.x 遗留接口）——
+        候选越少，模型越不会拿着不相干的接口乱试。
+        """
         terms = [t.lower() for t in re.split(r"[\s,，/]+", keyword) if t]
         out = []
         for s in self.specs:
+            if s.hidden and not include_hidden:
+                continue
             if tag and tag.lower() not in " ".join(s.tags).lower():
                 continue
             if tier and s.tier != tier:
                 continue
-            score = _score(s, terms) if terms else 1
+            score = _score(s, terms) if terms else (2 if s.core else 1)
             if terms and score <= 0:
                 continue
             out.append((score, s))
         out.sort(key=lambda kv: (-kv[0], kv[1].path))
         return [s for _, s in out[:limit]]
 
-    def index_text(self, keyword: str = "", *, limit: int = 18, tag: str = "", tier: str = "") -> str:
-        specs = self.search(keyword, limit=limit, tag=tag, tier=tier)
+    def index_text(
+        self,
+        keyword: str = "",
+        *,
+        limit: int = 18,
+        tag: str = "",
+        tier: str = "",
+        include_hidden: bool = False,
+    ) -> str:
+        specs = self.search(keyword, limit=limit, tag=tag, tier=tier, include_hidden=include_hidden)
         if not specs:
-            return "没有匹配的接口。换个关键词，或用 list_tags 看看有哪些分组。"
+            return (
+                "没有匹配的接口。系统里对口接口大概长这样："
+                + "、".join(t for t, _ in self.tags_summary()[:6])
+                + "；再确认一次问题需要哪类数据，或者直接告诉用户没有这个能力，不要继续换词试探。"
+            )
         return "\n".join(s.one_line() for s in specs)
 
 
 def _score(spec: ApiSpec, terms: list[str]) -> int:
     path = spec.path.lower()
-    summary = spec.summary.lower()
-    desc = spec.description.lower()
+    # 人工说明比自动生成的 "Find Tasks Detail Api" 有信息量得多，命中它才排得上号
+    label = spec.label.lower()
+    guided = " ".join(
+        t for t in (spec.when, spec.avoid, spec.needs, " ".join(spec.pair)) if t
+    ).lower()
     tags = " ".join(spec.tags).lower()
     pnames = " ".join(p.name.lower() + " " + p.description.lower() for p in spec.params)
     total = 0
     for t in terms:
         if t in path:
             total += 10
-        if t in summary:
-            total += 7
-        if t in desc:
+        if t in label:
+            total += 8
+        if t in guided:
+            total += 6
+        if t in spec.description.lower():
             total += 3
         if t in tags:
             total += 3
         if t in pnames:
             total += 4
+    if total and spec.core:
+        total += 5
     return total
 
 
@@ -412,16 +512,19 @@ def _clean_text(text: str) -> str:
 
 
 _cache: Catalog | None = None
+_cache_key: Any = None
 
 
 def get_catalog(*, refresh: bool = False) -> Catalog:
-    """构建并缓存目录（进程内一次）。"""
-    global _cache
-    if _cache is None or refresh:
-        from util.ai.settings import ai_config
+    """构建并缓存目录。缓存键带上 legacy_apis —— 它是行为开关，不是可选项。"""
+    global _cache, _cache_key
+    from util.ai.settings import ai_config
 
-        doc = _openapi_doc()
-        _cache = Catalog(doc, rules=ai_config().tool_rules)
+    config = ai_config()
+    key = (config.legacy_apis, tuple(sorted(config.tool_rules.items())))
+    if _cache is None or refresh or _cache_key != key:
+        _cache = Catalog(_openapi_doc(), rules=config.tool_rules, legacy_enabled=config.legacy_apis)
+        _cache_key = key
     return _cache
 
 

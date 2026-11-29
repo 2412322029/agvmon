@@ -390,7 +390,7 @@ onUnmounted(() => {
           <div v-show="showScrollCat" class="back-to-top cd-top faa-float animated cd-is-visible" style="top: -900px;"></div>
           <footer
             class="app-footer"
-            :class="{ 'footer-hidden-chat': route.path === '/chat' }"
+            :class="{ 'footer-hidden-chat': route.path === '/chat' || route.path === '/assistant' }"
             :style="{ '--accent': accentColor || '#18a058' }"
           >
             <div class="footer-inner">

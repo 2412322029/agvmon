@@ -133,6 +133,9 @@ api_key = ""                 # 必填，设置页保存后写在这里
 temperature = 0.2
 timeout_s = 120
 max_tool_rounds = 8          # 一次提问最多允许几轮工具调用（每轮都要重发上下文）
+max_api_calls = 6            # 一次提问最多调几个接口，防止模型到处乱试
+max_search_calls = 2         # 一次提问最多检索几次接口清单，防止换词反复试探
+legacy_apis = false          # 现场是 RCS 4.x 就保持 false；true 才把 3.x 遗留接口放进检索结果
 result_budget_bytes = 6000   # 单个接口返回交给模型的字节上限
 list_row_limit = 30          # 列表默认只给 30 行
 str_limit = 220              # 单个字符串最多保留 220 字
@@ -142,4 +145,7 @@ require_confirm = true       # 危险接口是否需要用户在前端点确认
 allow_remote = false         # 默认仅本机可调用 /api/ai/*
 api_key_remote = ""          # allow_remote = true 时远程调用要带的 X-API-Key
 deny_apis = []               # 额外禁用（精确路径），如 "/api/rcms/build_from_raw"
+allow_extra_apis = []        # 默认不开放的接口（管线/下载/3.x）既看不到也调不动；确需放开在这里加 glob
+upstream_probe = true        # 调 RCS/WCS 接口前先探 TCP 通不通：离线现场立刻告知，不把次数耗在超时上
+probe_timeout_s = 2.0        # 预检等待秒数，超时即判为不可达
 system_hint = ""             # 追加到系统提示，写现场约定，如"只关注 BB 厂区"

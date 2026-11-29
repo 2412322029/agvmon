@@ -824,7 +824,15 @@ def update_config(
         return {"message": "error", "errors": ["仅允许本机访问"]}
 
     try:
+        skipped = []
         for key, value in config_data.items():
+            if _is_sensitive_key(str(key).split(".")[-1]) and value == "":
+                # 读取时敏感字段被抹成空串，所以"空串"只代表没改，不能当成"清空密码"。
+                # 真要清除某项，请显式传 null。
+                skipped.append(key)
+                continue
+            if _is_sensitive_key(str(key).split(".")[-1]) and value is None:
+                value = ""
             cfg.set(key, value)
         cfg.save()
         cfg.reload()
@@ -833,12 +841,17 @@ def update_config(
         # rapi.build_from_cache()
         # refresh_rcs_api()
 
-        return {"message": "success"}
+        return {"message": "success", "unchanged_secrets": skipped}
     except Exception as e:
         return {"message": "error", "errors": [str(e)]}
 
 
-SENSITIVE_KEY_PATTERNS = ["password", "passwd", "secret", "token"]
+SENSITIVE_KEY_PATTERNS = [
+    "password", "passwd", "pwd", "secret", "token",
+    # 原来这四项之外的都不过滤：新加的 [ai] api_key / 用户脚本 api_key 会被
+    # 直接明文发给任何能打开设置页的局域网客户端。
+    "api_key", "apikey", "access_key", "private_key", "credential", "authorization",
+]
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -848,7 +861,7 @@ def _is_sensitive_key(key: str) -> bool:
 
 
 def _filter_sensitive(data):
-    """递归过滤敏感字段"""
+    """递归丢弃敏感字段（远程访问时用，键都不给）"""
     if isinstance(data, dict):
         return {
             k: _filter_sensitive(v)
@@ -857,6 +870,34 @@ def _filter_sensitive(data):
         }
     if isinstance(data, list):
         return [_filter_sensitive(item) for item in data]
+    return data
+
+
+def _redact_secrets(data, prefix="", acc=None):
+    """把敏感字段的**值**抹掉但保留键，同时记下哪些键原本有值。
+
+    为什么本机也要抹：设置页把整个 config 一次性发给浏览器，明文密钥就在
+    F12 / Network / 任何一处 XSS 里躺着 —— 输入框 type="password" 只是不打字出来，
+    值早就在页面里了。工厂内网人人能开这个页面，等于共享一份所有系统的密码。
+
+    保留键是为了让设置页还能渲染这一项；``secrets_set`` 让界面能说"已配置，
+    留空表示不修改"。
+    """
+    if acc is None:
+        acc = []
+    if isinstance(data, dict):
+        out = {}
+        for k, v in data.items():
+            path = f"{prefix}.{k}" if prefix else str(k)
+            if _is_sensitive_key(str(k)):
+                if v not in (None, "", [], {}, ""):
+                    acc.append(path)
+                out[k] = [] if isinstance(v, list) else ("" if isinstance(v, str) or v is None else "")
+            else:
+                out[k] = _redact_secrets(v, path, acc)
+        return out
+    if isinstance(data, list):
+        return [_redact_secrets(item, prefix, acc) for item in data]
     return data
 
 
@@ -872,29 +913,42 @@ def get_config(
     key: str | None = None,
     keys: str | None = None,
 ):
-    """获取配置项（非本机访问时隐藏敏感字段）"""
+    """获取配置项。**敏感字段的值一律不下发**（本机也一样），只回"配没配"。"""
     try:
+        secrets: list[str] = []
+
         if keys:
             key_list = [k.strip() for k in keys.split(",") if k.strip()]
             config_data = {}
             for k in key_list:
-                value = cfg.get(k)
-                config_data[k] = value
-            # 非本机访问时过滤敏感字段（顶层 + 递归嵌套）
+                config_data[k] = cfg.get(k)
+            # 非本机连键都不给（老行为）；本机保留键但抹掉值，设置页才渲染得出来
             if not _is_localhost(request):
-                config_data = _filter_sensitive(config_data)
-            return {"message": "success", "data": config_data}
+                return {"message": "success", "data": _filter_sensitive(config_data)}
+            return {
+                "message": "success",
+                "data": _redact_secrets(config_data, "", secrets),
+                "secrets_set": secrets,
+            }
 
         if key:
-            # 非本机访问时禁止查看敏感字段
-            if not _is_localhost(request) and _is_sensitive_key(key):
+            if _is_sensitive_key(key.split(".")[-1]) and not _is_localhost(request):
                 return {"message": "error", "errors": ["无权限查看此配置项"]}
             value = cfg.get(key)
-            # 非本机访问时递归过滤嵌套值中的敏感字段
             if not _is_localhost(request):
                 value = _filter_sensitive(value)
+            elif _is_sensitive_key(key.split(".")[-1]):
+                return {
+                    "message": "success",
+                    "data": {key: [] if isinstance(value, list) else ""},
+                    "secrets_set": [key] if value not in (None, "", [], {}) else [],
+                }
             return {"message": "success", "data": {key: value}}
 
-        return {"message": "success", "data": _filter_sensitive(cfg.data) if not _is_localhost(request) else cfg.data}
+        return {
+            "message": "success",
+            "data": _filter_sensitive(cfg.data) if not _is_localhost(request) else _redact_secrets(cfg.data, "", secrets),
+            "secrets_set": secrets,
+        }
     except Exception as e:
         return {"message": "error", "errors": [str(e)]}

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,8 +33,19 @@ DEFAULTS: dict[str, Any] = {
     # AI 接口自身是否允许远程调用（默认仅本机，和 用户脚本 一致）
     "allow_remote": False,
     "api_key_remote": "",
+    # 每个问题允许的接口调用总数 / 接口检索次数上限（防止模型到处乱调烧 token）
+    "max_api_calls": 6,
+    "max_search_calls": 2,
+    # 现场是 RCS 4.x 时，3.x 遗留接口（XML 地图、ZeroMQ、build_from_raw…）不给模型检索
+    "legacy_apis": False,
     # 目录里额外禁掉的路径（DENY_ALWAYS 之外）
     "deny_apis": [],
+    # 调接口前先探上游 TCP 是否可达：离线现场 RCS/WCS 连不上时立刻告知，
+    # 而不是每个接口都卡到 HTTP 超时、把调用次数耗光
+    "upstream_probe": True,
+    "probe_timeout_s": 2.0,
+    # hidden / 未进目录的接口默认也调不动；确实需要时用 glob 显式加回
+    "allow_extra_apis": [],
     # 权限分档规则覆盖（glob 列表）
     "readonly_post": [],
     "dangerous": [],
@@ -119,12 +131,36 @@ class AiConfig:
         return str(self.raw.get("api_key_remote") or "")
 
     @property
+    def max_api_calls(self) -> int:
+        return max(1, int(self.get("max_api_calls")))
+
+    @property
+    def max_search_calls(self) -> int:
+        return max(1, int(self.get("max_search_calls")))
+
+    @property
+    def legacy_apis(self) -> bool:
+        return bool(self.get("legacy_apis"))
+
+    @property
+    def upstream_probe(self) -> bool:
+        return bool(self.get("upstream_probe"))
+
+    @property
+    def probe_timeout_s(self) -> float:
+        return max(0.2, float(self.get("probe_timeout_s")))
+
+    @property
     def system_hint(self) -> str:
         return str(self.get("system_hint"))
 
     @property
     def deny_apis(self) -> tuple[str, ...]:
         return tuple(self.raw.get("deny_apis") or ())
+
+    @property
+    def allow_extra_apis(self) -> tuple[str, ...]:
+        return tuple(self.raw.get("allow_extra_apis") or ())
 
     @property
     def tool_rules(self) -> dict[str, tuple[str, ...]]:
@@ -150,19 +186,61 @@ class AiConfig:
             "allow_write": self.allow_write,
             "require_confirm": self.require_confirm,
             "allow_remote": self.allow_remote,
+            "max_api_calls": self.max_api_calls,
+            "max_search_calls": self.max_search_calls,
+            "legacy_apis": self.legacy_apis,
+            "upstream_probe": self.upstream_probe,
+            "probe_timeout_s": self.probe_timeout_s,
             "system_hint": self.system_hint,
             "deny_apis": list(self.deny_apis),
+            "allow_extra_apis": list(self.allow_extra_apis),
             "api_key_set": bool(self.api_key),
             "api_key_remote_set": bool(self.api_key_remote),
         }
         return out
 
 
-def ai_config() -> AiConfig:
+_cfg_cache: tuple[float, dict] | None = None
+
+
+def _disk_mtime() -> float:
+    from util.core.config import CFG_PATH
+
+    try:
+        return os.path.getmtime(CFG_PATH)
+    except OSError:
+        return 0.0
+
+
+def ai_config(*, force: bool = False) -> AiConfig:
+    """读取 ``[ai]`` 配置，按 config.toml 的修改时间缓存。
+
+    为什么不直接用 ``cfg.get``：``cfg`` 只在启动和点"保存"时 reload，而现场经常是
+    **手改 config.toml**（关 allow_remote、换 key）。那样运行中的进程还拿着旧值，
+    会出现"文件里明明关了远程调用，接口照样被远程调"这种要命的不一致。
+
+    这里自己按 mtime 重读文件，不去动全局 ``cfg`` —— 别的模块也在用那份数据，
+    AI 顺手 reload 会把它们的内存态一起刷掉。
+    """
     from util.core.config import cfg
 
-    data = cfg.get("ai")
-    return AiConfig(raw=dict(data) if isinstance(data, dict) else {})
+    global _cfg_cache
+    mtime = _disk_mtime()
+    if _cfg_cache is None or force or _cfg_cache[0] != mtime:
+        data: dict | None = None
+        try:
+            import toml
+
+            from util.core.config import CFG_PATH
+
+            with open(CFG_PATH, "r", encoding="utf-8") as f:
+                data = toml.load(f).get("ai")
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            data = cfg.get("ai") or {}  # 文件读不到时退回进程内配置
+        _cfg_cache = (mtime, dict(data))
+    return AiConfig(raw=dict(_cfg_cache[1]))
 
 
 def ensure_ai_section() -> bool:

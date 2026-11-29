@@ -294,8 +294,11 @@
                     <n-select v-else-if="field.key === 'realtime.source'" v-model:value="editData[field.key]"
                       :options="realtimeSourceOptions" size="small" :disabled="!isLocalhost" />
 
-                    <!-- 字符串 -->
+                    <!-- 字符串（密钥类字段默认打码，点眼睛才显示） -->
                     <n-input v-else-if="field.type === 'str'" v-model:value="editData[field.key]" size="small"
+                      :type="isSecretKey(field.key) ? 'password' : 'text'"
+                      :show-password-on="isSecretKey(field.key) ? 'click' : undefined"
+                      :placeholder="isSecretKey(field.key) ? secretPlaceholder(field.key) : ''"
                       :disabled="!isLocalhost" />
 
                     <!-- 对象 / 其他 → JSON textarea -->
@@ -781,6 +784,12 @@ const FIELD_META = {
   'ai.list_row_limit': { label: '列表默认行数上限', desc: '接口返回数组时最多给模型几行，模型也可以自己用 row_limit 收紧', hint: '默认 30' },
   'ai.str_limit': { label: '单字段文本上限(字)', desc: '日志、报错这类长文本字段保留的前缀字数', hint: '默认 220' },
   'ai.max_context_chars': { label: '上下文字符上限', desc: '超过后把更早的工具结果压成一行摘要，防止长对话把 token 烧光', hint: '默认 60000' },
+  'ai.max_api_calls': { label: '单次提问调用上限', desc: '一个问题最多调用几个接口，超出后不再执行并提示模型收敛回答。调太小会答不全，调大会出现无关调用', hint: '默认 6' },
+  'ai.max_search_calls': { label: '接口检索次数上限', desc: '模型换关键词检索接口清单的次数上限，防止反复试探', hint: '默认 2' },
+  'ai.legacy_apis': { label: '暴露 RCS 3.x 遗留接口', desc: '默认关闭：现场是 RCS 4.x 时，XML 地图、build_from_raw、ZeroMQ 等旧接口不进检索结果，模型就不会去调', hint: '仅旧 3.x 系统开启' },
+  'ai.upstream_probe': { label: '调用前预检上游', desc: '调 RCS/WCS 接口前先探一次 TCP 是否可达。离线或跨网现场保持开启：连不上会立刻告知并停止调用该系统，而不是每个接口都卡到超时把次数耗光' },
+  'ai.probe_timeout_s': { label: '预检超时(秒)', desc: '探测上游 TCP 的等待时间，超时就判为不可达', hint: '0.5 - 5，默认 2' },
+  'ai.allow_extra_apis': { label: '额外放开的接口', desc: '默认不对 AI 开放的接口（前端管线、二进制下载、3.x 遗留）既检索不到也调不动。确有需要时在这里按 glob 显式加回', hint: 'glob，如 /api/shell/status' },
   'ai.temperature': { label: '温度', desc: '运维问答建议 0.1-0.3，越高越发散但也更容易编造', hint: '0 - 1' },
   'ai.timeout_s': { label: '请求超时(秒)', desc: '单次模型请求的超时时间' },
   'ai.deny_apis': { label: '禁用接口', desc: 'AI 绝对不能调用的接口路径（精确匹配），如 ["/api/rcms/build_from_raw"]' },
@@ -837,8 +846,21 @@ const CATEGORY_COLORS = {
   '其他': '#f0a020',
 }
 
+const secretKeys = ref(new Set())
+
+function secretPlaceholder(key) {
+  return secretKeys.value.has(key) ? '已保存（留空表示不修改）' : '未设置'
+}
+
 function categoryColor(name) {
   return CATEGORY_COLORS[name] || '#18a058'
+}
+
+// 密钥类字段：后端在非本机访问时会过滤掉，本机访问仍然拿得到明文，
+// 所以这里默认打码显示，避免设置页一投屏/一截图就把 key 漏出去。
+const SECRET_KEY_RE = /(password|passwd|pwd|secret|token|api_?key|access_key|private_key|credential|authorization)/i
+function isSecretKey(key) {
+  return SECRET_KEY_RE.test(String(key || ''))
 }
 
 const CATEGORY_ICONS = {
@@ -1004,12 +1026,18 @@ const FIELD_ORDER = {
   'ai.list_row_limit': 180,
   'ai.max_context_chars': 181,
   'ai.str_limit': 182,
-  'ai.temperature': 183,
+  'ai.max_api_calls': 183,
+  'ai.max_search_calls': 184,
+  'ai.legacy_apis': 185,
+  'ai.upstream_probe': 185.1,
+  'ai.probe_timeout_s': 185.2,
+  'ai.allow_extra_apis': 189.5,
+  'ai.temperature': 186,
   'ai.timeout_s': 184,
-  'ai.deny_apis': 185,
-  'ai.readonly_post': 186,
-  'ai.dangerous': 187,
-  'ai.system_hint': 188,
+  'ai.deny_apis': 187,
+  'ai.readonly_post': 188,
+  'ai.dangerous': 189,
+  'ai.system_hint': 190,
 }
 
 function metaOf(key) {
@@ -1172,6 +1200,8 @@ async function loadConfig() {
       for (const k of Object.keys(editData)) delete editData[k]
       Object.assign(editData, flat)
       originalData.value = JSON.parse(JSON.stringify(flat))
+      // 敏感字段的值后端已经不下发，这里只拿到"配没配"，用于占位提示
+      secretKeys.value = new Set(data.secrets_set || [])
     } else {
       message.error('加载配置失败')
     }

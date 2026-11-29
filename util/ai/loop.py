@@ -27,7 +27,9 @@ from loguru import logger
 from util.ai import catalog as cat
 from util.ai import invoke as api_invoke
 from util.ai import provider
-from util.ai.errors import AiError
+from util.ai import router
+from util.ai import upstream
+from util.ai.errors import AiError, AiUpstreamDown
 from util.ai.settings import AiConfig, ai_config
 from util.ai.shrink import ShrinkStats, shrink, to_tool_text
 
@@ -93,11 +95,15 @@ TOOLS: list[dict] = [
                         "items": {
                             "type": "object",
                             "properties": {
+                                "path": {"type": "string", "description": "以 /api/ 开头的路径"},
+                                "why": {
+                                    "type": "string",
+                                    "description": "为什么需要这次调用（一句话）。写不出来就说明不该调",
+                                },
                                 "method": {
                                     "type": "string",
                                     "enum": ["GET", "POST", "PUT", "DELETE", "PATCH"],
                                 },
-                                "path": {"type": "string", "description": "以 /api/ 开头的路径"},
                                 "query": {"type": "object", "description": "URL 查询参数"},
                                 "body": {"description": "请求体；接口标注 body(非对象) 时直接传值本身"},
                                 "fields": {
@@ -107,7 +113,7 @@ TOOLS: list[dict] = [
                                 },
                                 "row_limit": {"type": "integer", "description": "列表最多返回多少行，默认 30"},
                             },
-                            "required": ["path"],
+                            "required": ["path", "why"],
                         },
                     }
                 },
@@ -118,31 +124,78 @@ TOOLS: list[dict] = [
 ]
 
 
-def system_prompt(config: AiConfig) -> str:
-    """静态前缀。内容变化会让整段前缀缓存失效，所以只放目录统计，不放清单。"""
+# 闲聊态只留检索：模型一旦调它，就说明它认定这是本系统的问题，_loop 会当场
+# 切回平台态。除此之外一个接口都调不到，这是"无关问题不乱调接口"的结构保证。
+CHAT_TOOLS: list[dict] = [TOOLS[0]]
+
+
+def system_prompt(config: AiConfig, mode: str = "platform") -> str:
+    """静态前缀，按分流结果二选一。
+
+    平台态必须**逐字节稳定**（吃满前缀缓存），所以 ``mode="platform"`` 走的还是
+    原来那套字符串；闲聊态另给一小段，两者都不含时间、随机量、会话 id。
+    默认值 ``platform`` 让老调用方（测试、脚本）行为不变。
+    """
+    if mode != "platform":
+        return _chat_prompt(config)
+    return _platform_prompt(config)
+
+
+def _platform_prompt(config: AiConfig) -> str:
+    """平台态前缀。内容变化会让整段前缀缓存失效，所以只在目录变化时重建。
+
+    重点不是"告诉模型有哪些接口"（126 条塞不进提示），而是**给定常见问题的对口接口**
+    和**不许到处试探的硬约束**：实测没有这份约束时，模型会拿 3.x 遗留接口、shell 会话
+    列表这种跟问题无关的接口一路试下来，既慢又烧 token。
+    """
     catalog = cat.get_catalog()
+    visible = sum(1 for s in catalog.specs if not s.hidden)
     tags = "、".join(f"{t}({n})" for t, n in catalog.tags_summary())
     return (
-        "你是 agvmon 的现场运维助手。agvmon 是一个 AGV/AMR 调度监控系统，"
-        f"内置 {catalog.count} 个 REST 接口（分组：{tags}），你通过工具调用它们获取真实数据。\n\n"
-        "工作规则：\n"
-        "1. 绝不编造数据。任何关于车辆、任务、日志、地图、异常的说法必须来自接口返回；"
-        "没查到就直说没查到。\n"
-        "2. 不知道调哪个接口时用 search_apis 搜关键词，参数不清楚时用 get_api_schema 看，"
+        "你是 agvmon（AGV/AMR 调度监控系统的网页运维工具）的现场助手，通过工具调用本系统接口取真实数据。\n\n"
+        "【怎么查】\n"
+        "1. 先判断回答这个问题缺哪一份数据，只查那一份。多数问题 1-2 个接口就够，"
+        "不要为了'了解全面'顺带查一圈无关接口。\n"
+        "2. 常见问题对口接口，直接用，不要再检索：\n" + cat.api_docs.PLAYBOOK +
+        "3. 上面没有的才用 search_apis（关键词写准，一次到位）；检索最多 "
+        f"{config.max_search_calls} 次，还没有对口接口就如实告诉用户查不到，别换词反复试。\n"
+        "4. 每次 call_api 的每条调用都要填 why（为什么需要这份数据）。填不出 why，就是不该调。\n"
+        f"5. 本轮最多调 {config.max_api_calls} 次接口。用完后基于已有数据回答，"
+        "并说明还有哪些没查。\n\n"
+        "【底线】\n"
+        "6. 绝不编造：结论必须来自接口返回；没查到就说没查到，参数不清楚用 get_api_schema 看，"
         "不要猜路径或字段名。\n"
-        "3. 相互独立的查询放进同一轮 call_api 的 calls 数组（最多 6 条），减少轮次。\n"
-        "4. 用 fields 收窄字段、row_limit 限制行数。结果里出现 _shrink/_truncated 说明被裁剪过，"
-        "需要更多细节就再查一次，不要脑补。\n"
-        "5. 默认只读。write/dangerous 接口会被拒绝或要求用户确认；被挡住时把原因和解决办法"
-        "（设置 → AI 助手 → allow_write）告诉用户，不要反复重试。\n"
-        "6. 回答用中文、简洁、结论先行：先判断，再列依据（注明来自哪个接口），"
-        "最后给可执行的下一步。多车/多任务对比用 markdown 表格。\n"
-        "7. 不要用一大段 JSON 复述接口返回，也不要重复输出同一段数据。"
+        "7. 用 fields 只取需要的字段、row_limit 限制行数。结果里出现 _shrink/_truncated/"
+        "_no_such_fields 时按提示纠正，别重复同样的调用。\n"
+        "8. 默认只读。write/dangerous 接口会被拒绝或要求用户确认；被挡住就说明原因和办法"
+        "（设置 → AI 助手 → allow_write），不要反复重试。\n"
+        "9. 中文回答，结论先行，再列依据（注明接口），最后给下一步。多车/多任务对比用 markdown 表格，"
+        "不要整段复述接口返回的 JSON。\n"
+        "10. 结果里出现 _upstream_down 说明该系统当前连不上（离线/跨网），"
+        "立刻停止调用它的所有接口，直接告诉用户连不上、需要接通网络，不要换接口重试。\n"
+        f"（系统共 {catalog.count} 个接口，其中 {visible} 个可用；分组：{tags}）"
         + (
-            "\n8. 现场约定：" + config.system_hint
+            "\n现场约定：" + config.system_hint
             if config.system_hint
             else ""
         )
+    )
+
+
+def _chat_prompt(config: AiConfig) -> str:
+    """闲聊态前缀：不摆接口表、不灌查数规则，只留"别乱调、别编"。
+
+    这一段很短，但作用不是省 token——是**不给模型查数的理由**。原来的长前缀里
+    每条规则都在暗示"你得去查一份数据"，无关问题也被推着去调接口。
+    """
+    return (
+        "你是 agvmon 的助手。当前这个问题看起来和本系统无关，直接回答就好。\n"
+        "1. 中文、结论先行、简短；正常回答通用问题（闲聊、写法、概念），不用套现场术语。\n"
+        "2. 不要编造本系统的数据或结论；要说到具体车辆、任务、接口时，没有数据就说没有。\n"
+        "3. 只有当你判断这确实需要本系统的实时数据时，才用 search_apis 找对口接口——"
+        "系统会自动切到查询模式，之后你就有完整的查询能力。\n"
+        "4. 拿不准是不是本系统的问题：先按通用问题回答，并在结尾问一句要不要走系统查询。"
+        + ("\n现场约定：" + config.system_hint if config.system_hint else "")
     )
 
 
@@ -163,6 +216,13 @@ class Session:
     out_bytes: int = 0
     usage: dict[str, int] = field(default_factory=lambda: {"prompt": 0, "completion": 0, "total": 0, "cached": 0})
     pending: dict[str, Any] | None = None
+    turn_calls: int = 0       # 本次提问内的接口调用数，超上限就让它收敛
+    turn_searches: int = 0    # 本次提问内的检索次数，防止换词反复试探
+    # 本次提问里已确认连不上的外部系统：name → 说明。命中就直接短路，
+    # 不再对同一个不可达的 RCS 反复发请求（离线现场最容易把轮次耗光的地方）
+    down_upstreams: dict[str, str] = field(default_factory=dict)
+    limit_hit: str = ""       # 本次提问是被哪个上限截断的，用于给用户一个说明
+    mode: str = ""            # "platform" / "chat"，决定这一段对话暴露哪些工具
     _seen_calls: dict[str, int] = field(default_factory=dict)
 
     def touch(self) -> None:
@@ -228,13 +288,24 @@ async def run_turn(
         yield {"type": "error", "message": "消息为空"}
         return
 
+    # 先分流：闲聊态不暴露 call_api，这是"无关问题不乱调接口"的结构保证
+    mode = router.route(user_text, prev_mode=session.mode)
+    system = system_prompt(config, mode)
     if not session.messages:
-        session.messages.append({"role": "system", "content": system_prompt(config)})
+        session.messages.append({"role": "system", "content": system})
         session.messages.extend(_sanitize_history(history or []))
+    elif session.messages[0].get("role") == "system" and session.messages[0].get("content") != system:
+        # 分流结果变了就换前缀。平台态→闲聊态必须换，否则模型仍按查数规则行事
+        session.messages[0] = {"role": "system", "content": system}
+    session.mode = mode
 
     session.messages.append({"role": "user", "content": user_text})
     # 只在"这一次提问"内去重：车辆状态是实时的，跨轮复用会给模型过期数据
     session._seen_calls.clear()
+    session.turn_calls = 0
+    session.turn_searches = 0
+    session.down_upstreams.clear()
+    session.limit_hit = ""
     errored = None
     async for event in _loop(session, config):
         if event.get("type") == "error":
@@ -287,6 +358,49 @@ async def resume_confirm(
     yield _done(session, errored)
 
 
+async def _wrap_up(session: Session, config: AiConfig) -> AsyncIterator[dict[str, Any]]:
+    """轮次用尽时再要一次**不带工具**的回答，别让对话停在一堆工具调用上。
+
+    用户看到的应该是"查到这些、还差这些、为什么停"，而不是一条没有结论的流水。
+    这次调用不传 TOOLS，模型没法继续调接口，成本就是一次普通补全。
+    """
+    reason = session.limit_hit or "工具轮次上限"
+    extra = ""
+    if session.down_upstreams:
+        extra = "另外，" + "、".join(session.down_upstreams.values())[:200] + " 当前连不上，相关数据查不到。"
+    session.messages.append({
+        "role": "user",
+        "content": (
+            f"[系统] 已达到{reason}，不能再调用任何接口。{extra}"
+            "请立刻用中文收尾：1) 已经查到的结论（注明来自哪个接口）；"
+            "2) 还没查到/被限制的部分，以及原因；3) 用户可以怎么做（接通网络、调大上限、换问法）。"
+            "不要再输出工具调用。"
+        ),
+    })
+    parts: list[str] = []
+    try:
+        async for ev in provider.stream_chat(session.messages, [], config=config):
+            if ev["type"] == "delta":
+                parts.append(ev["text"])
+                yield {"type": "delta", "text": ev["text"]}
+            elif ev["type"] == "reasoning":
+                yield {"type": "reasoning", "text": ev["text"], "round": session.rounds}
+            elif ev["type"] == "usage":
+                _add_usage(session, ev["usage"])
+                yield {"type": "usage", "usage": dict(session.usage)}
+    except Exception as e:  # noqa: BLE001 收尾失败也要把"为什么停"说清楚
+        logger.warning(f"AI 收尾回答失败: {e}")
+    text = "".join(parts).strip()
+    if not text:
+        text = (
+            f"\n\n> 已到达{reason}，本次提问停止取数。"
+            "上面是已经查到的接口结果；把问题拆小一点再问，或在 设置 → AI 助手 调大 "
+            "max_tool_rounds / max_api_calls。"
+        )
+        yield {"type": "delta", "text": text}
+    session.messages.append({"role": "assistant", "content": text})
+
+
 def _announce(item: dict, round_no: int = 0) -> dict:
     """执行前先告诉前端"正在调哪个接口、带什么参数"，长查询不至于一片空白。"""
     return {
@@ -297,6 +411,7 @@ def _announce(item: dict, round_no: int = 0) -> dict:
         "path": item.get("path_clean") or item["path"],
         "tier": item.get("tier", "readonly"),
         "round": round_no,
+        "why": item.get("why") or "",
         "query": item.get("query"),
         "body": _brief_body(item.get("body")),
         "fields": item.get("fields"),
@@ -332,18 +447,32 @@ def _done(session: Session, error: str | None) -> dict:
 
 
 async def _loop(session: Session, config: AiConfig) -> AsyncIterator[dict[str, Any]]:
+    budget_noticed = False
+    down_noticed = False
     while True:
         if session.rounds >= config.max_tool_rounds:
-            yield {"type": "status", "message": f"已达最大工具轮次（{config.max_tool_rounds}），停止继续查询"}
+            session.limit_hit = f"工具轮次上限 {config.max_tool_rounds} 轮"
+            yield {
+                "type": "notice", "level": "warn",
+                "message": (
+                    f"本次提问已用满 {config.max_tool_rounds} 轮工具调用，不再继续查接口。"
+                    "下面让模型基于已查到的数据收尾；要查得更深可在 设置 → AI 助手 里调大 "
+                    "max_tool_rounds / max_api_calls。"
+                ),
+            }
+            async for ev in _wrap_up(session, config):
+                yield ev
             break
 
         session.rounds += 1
         _fit_context(session, config)
         text_parts: list[str] = []
         tool_calls: list[dict] = []
+        # 闲聊态只给 search_apis，call_api 根本不在 payload 里 —— 想乱调也调不到
+        tools = TOOLS if session.mode == "platform" else CHAT_TOOLS
 
         try:
-            async for ev in provider.stream_chat(session.messages, TOOLS, config=config):
+            async for ev in provider.stream_chat(session.messages, tools, config=config):
                 if ev["type"] == "delta":
                     text_parts.append(ev["text"])
                     yield {"type": "delta", "text": ev["text"]}
@@ -381,7 +510,7 @@ async def _loop(session: Session, config: AiConfig) -> AsyncIterator[dict[str, A
             }
         )
 
-        plans, hold = _plan_round(tool_calls, config)
+        plans, hold = _plan_round(tool_calls, config, session)
         round_no = session.rounds
         for plan in plans:
             if plan["kind"] == "api":
@@ -402,13 +531,45 @@ async def _loop(session: Session, config: AiConfig) -> AsyncIterator[dict[str, A
                     "round": round_no,
                 }
                 started = time.monotonic()
-                content, brief = _run_meta(plan["call"], config)
+                content, brief = _run_meta(plan["call"], config, session)
                 _append_text(session, plan["tool_call_id"], content)
                 yield {
                     "type": "tool_result", "id": plan["tool_call_id"], "ok": True,
                     "name": call["name"], "brief": brief, "round": round_no,
                     "ms": int((time.monotonic() - started) * 1000),
                 }
+                # 闲聊态下调了检索：说明模型认定这是本系统的问题，当场补齐工具与规则，
+                # 本轮剩下的轮次就能正常查数，不用让用户重问一遍
+                if session.mode != "platform" and call["name"] == "search_apis":
+                    session.mode = "platform"
+                    if session.messages and session.messages[0].get("role") == "system":
+                        session.messages[0] = {"role": "system", "content": system_prompt(config)}
+                    yield {
+                        "type": "notice", "level": "info",
+                        "message": "这看起来是本系统的问题，已切到查询模式。",
+                    }
+
+        # 上限/离线这类"为什么停了"必须让用户看见，不能只在工具结果里对模型说
+        if session.down_upstreams and not down_noticed:
+            down_noticed = True
+            yield {
+                "type": "notice", "level": "warn",
+                "message": (
+                    "当前环境连不上 "
+                    + "、".join(session.down_upstreams.values())[:200]
+                    + "。这些系统的接口本次不再调用（再调也只是超时），回答里会说明哪部分查不到。"
+                ),
+            }
+        if session.turn_calls >= config.max_api_calls and not budget_noticed:
+            budget_noticed = True
+            session.limit_hit = f"接口调用上限 {config.max_api_calls} 次"
+            yield {
+                "type": "notice", "level": "info",
+                "message": (
+                    f"本次提问的接口调用已用满 {config.max_api_calls} 次，接下来只作结论不再取数。"
+                    "需要查更多接口可在 设置 → AI 助手 里调大 max_api_calls。"
+                ),
+            }
 
         if hold:
             confirm_id = new_id()
@@ -434,7 +595,8 @@ async def _loop(session: Session, config: AiConfig) -> AsyncIterator[dict[str, A
 # ────────────────────────────── 单轮计划 ──────────────────────────────
 
 
-def _plan_round(tool_calls: list[dict], config: AiConfig) -> tuple[list[dict], list[dict]]:
+def _plan_round(tool_calls: list[dict], config: AiConfig,
+                session: Session | None = None) -> tuple[list[dict], list[dict]]:
     """拆成本轮要执行的计划，并挑出需要用户确认的整体挂起项。"""
     plans: list[dict] = []
     hold: list[dict] = []
@@ -446,7 +608,7 @@ def _plan_round(tool_calls: list[dict], config: AiConfig) -> tuple[list[dict], l
             continue
         items = _flatten_calls(call)
         for item in items:
-            _attach_policy(item, catalog, config)
+            _attach_policy(item, catalog, config, session)
         if any(i.get("confirm") for i in items):
             hold.append({"kind": "api", "tool_call_id": call["id"], "items": items})
         else:
@@ -454,7 +616,8 @@ def _plan_round(tool_calls: list[dict], config: AiConfig) -> tuple[list[dict], l
     return plans, hold
 
 
-def _attach_policy(item: dict, catalog: cat.Catalog, config: AiConfig) -> None:
+def _attach_policy(item: dict, catalog: cat.Catalog, config: AiConfig,
+                   session: Session | None = None) -> None:
     try:
         path = api_invoke.normalize_path(item["path"])
     except AiError as e:
@@ -468,6 +631,16 @@ def _attach_policy(item: dict, catalog: cat.Catalog, config: AiConfig) -> None:
     item["confirm"] = bool(policy["confirm"])
     if not policy["allow"]:
         item["deny"] = policy["reason"]
+        return
+    # 本次提问已经探明这个外部系统连不上：同族接口一律直接短路，连 TCP 都不再探。
+    if session is not None and session.down_upstreams:
+        up = upstream.target_for(path)
+        if up is not None and up.name in session.down_upstreams:
+            item["upstream_down"] = up.name
+            item["deny"] = (
+                f"{up.label} 本次提问已确认不可达（{session.down_upstreams[up.name]}），"
+                "该系统的接口不要再调。请直接告诉用户当前环境连不上它。"
+            )
 
 
 def _flatten_calls(call: dict) -> list[dict]:
@@ -482,6 +655,7 @@ def _flatten_calls(call: dict) -> list[dict]:
         out.append(
             {
                 "ui_id": f"{call['id']}#{i}",
+                "why": str(item.get("why") or "")[:120],
                 "method": str(item.get("method") or "GET").upper(),
                 "path": str(item.get("path") or ""),
                 "query": item.get("query") if isinstance(item.get("query"), dict) else None,
@@ -514,12 +688,34 @@ async def _run_one(session: Session, item: dict, config: AiConfig, *, confirmed:
 
     if item.get("deny"):
         payload = {"blocked": True, "reason": item["deny"]}
+        if item.get("upstream_down"):
+            payload = {
+                "_upstream_down": True,
+                "upstream": item["upstream_down"],
+                "note": item["deny"],
+            }
         return payload, {
             "type": "tool_result", "id": ui_id, "ok": False, "method": method, "path": path,
+            "skipped": bool(item.get("upstream_down")),
+            "upstream_down": item.get("upstream_down") or None,
             "brief": f"被拒绝：{item['deny'][:90]}",
         }
 
     key = _call_key(method, path, item.get("query"), item.get("body"))
+    if session.turn_calls >= config.max_api_calls:
+        session.limit_hit = f"接口调用上限 {config.max_api_calls} 次"
+        payload = {
+            "_budget": True,
+            "note": (
+                f"本次提问的接口调用已达上限（{config.max_api_calls} 次），未再执行。"
+                "请基于已有数据给出结论，并说明还有什么没查到；不要继续调用。"
+            ),
+        }
+        return payload, {
+            "type": "tool_result", "id": ui_id, "ok": False, "method": method, "path": path,
+            "skipped": True, "brief": f"超出本轮调用上限（{config.max_api_calls}），已拦下",
+        }
+
     if key in session._seen_calls:
         payload = {"duplicate": True, "note": "本次会话已用完全相同的参数调用过该接口，结果见上文，未重复返回"}
         return payload, {
@@ -528,6 +724,7 @@ async def _run_one(session: Session, item: dict, config: AiConfig, *, confirmed:
         }
 
     session.api_calls += 1
+    session.turn_calls += 1
     started = time.monotonic()
     try:
         result = await api_invoke.call_api(
@@ -549,6 +746,28 @@ async def _run_one(session: Session, item: dict, config: AiConfig, *, confirmed:
             "data": compact if isinstance(compact, (dict, list)) else {"value": compact},
         }
         ok = bool(result["ok"])
+    except AiUpstreamDown as e:
+        # 连不上不是模型的错，不该扣它的调用额度；记下这个系统，本次提问别再碰。
+        session.turn_calls = max(0, session.turn_calls - 1)
+        session.api_calls = max(0, session.api_calls - 1)
+        session.down_upstreams[e.upstream or "?"] = f"{e.label}（{e.detail or '连不上'}）"
+        compact = {
+            "_upstream_down": True,
+            "upstream": e.upstream,
+            "target": e.label,
+            "note": (
+                f"{e} 本次提问不要再调用 {e.upstream} 的任何接口，"
+                "也不要改用别的接口去绕 —— 它们走的是同一个上游。"
+                "请基于本机已有的数据回答，并明确说明哪部分因为连不上而查不到。"
+            ),
+        }
+        stats, ok = ShrinkStats(), False
+        return compact, {
+            "type": "tool_result", "id": ui_id, "ok": False, "method": method, "path": path,
+            "skipped": True, "upstream_down": e.upstream or "?",
+            "brief": f"上游不可达：{e.label}",
+            "ms": int((time.monotonic() - started) * 1000),
+        }
     except AiError as e:
         compact, stats, ok = {"error": str(e)}, ShrinkStats(), False
     except Exception as e:  # noqa: BLE001
@@ -573,11 +792,18 @@ async def _run_one(session: Session, item: dict, config: AiConfig, *, confirmed:
     }
 
 
-def _run_meta(call: dict, config: AiConfig) -> tuple[str, str]:  # noqa: ARG001
+def _run_meta(call: dict, config: AiConfig, session: Session | None = None) -> tuple[str, str]:
     name = call["name"]
     args = call.get("args") or {}
     catalog = cat.get_catalog()
     if name == "search_apis":
+        if session is not None:
+            session.turn_searches += 1
+            if session.turn_searches > config.max_search_calls:
+                return (
+                    "检索次数已用完。请从之前给出的候选里选，或者直接回答"
+                    "'这个数据我没有对口接口'，不要再换关键词试探。"
+                ), "检索次数已达上限"
         limit = min(40, max(1, _int_or(args.get("limit"), 18)))
         content = catalog.index_text(
             str(args.get("keyword") or ""), limit=limit, tag=str(args.get("tag") or "")
@@ -748,4 +974,7 @@ def summary(session: Session) -> dict:
         "saved_bytes": max(0, session.raw_bytes - session.out_bytes),
         "context_chars": session.est_chars(),
         "usage": dict(session.usage),
+        "limit_hit": session.limit_hit,
+        "upstreams_down": dict(session.down_upstreams),
+        "mode": session.mode,
     }

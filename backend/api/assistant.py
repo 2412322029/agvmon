@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 
 from util.ai import catalog as cat
 from util.ai import loop as agent
+from util.ai import upstream
 from util.ai.errors import AiError
 from util.ai.settings import DEFAULTS, ai_config
 
@@ -41,13 +42,16 @@ _LOCAL_NAMES = {"127.0.0.1", "::1", "localhost", "testclient"}
 # 允许从设置页写入的键（白名单，避免把任意配置段写花）
 _WRITABLE = {
     "enabled", "base_url", "model", "api_key", "temperature", "timeout_s",
-    "max_tool_rounds", "result_budget_bytes", "list_row_limit", "str_limit",
+    "max_tool_rounds", "max_api_calls", "max_search_calls", "legacy_apis",
+    "result_budget_bytes", "list_row_limit", "str_limit",
     "max_context_chars", "allow_write", "require_confirm", "allow_remote",
-    "api_key_remote", "deny_apis", "system_hint",
+    "api_key_remote", "deny_apis", "allow_extra_apis", "system_hint",
+    "upstream_probe", "probe_timeout_s",
 }
-_BOOL = {"enabled", "allow_write", "require_confirm", "allow_remote"}
-_INT = {"timeout_s", "max_tool_rounds", "result_budget_bytes", "list_row_limit",
-        "str_limit", "max_context_chars"}
+_BOOL = {"enabled", "allow_write", "require_confirm", "allow_remote", "legacy_apis", "upstream_probe"}
+_INT = {"timeout_s", "max_tool_rounds", "max_api_calls", "max_search_calls",
+        "result_budget_bytes", "list_row_limit", "str_limit", "max_context_chars"}
+_FLOAT = {"temperature", "probe_timeout_s"}
 
 
 class ChatBody(BaseModel):
@@ -220,7 +224,7 @@ async def api_save_config(request: Request, body: ConfigBody):
                 value = bool(value)
             elif key in _INT:
                 value = int(float(value))
-            elif key == "temperature":
+            elif key in _FLOAT:
                 value = float(value)
             cfg.set(f"ai.{key}", value)
         if payload:
@@ -243,17 +247,28 @@ async def api_capabilities(
     tag: str = "",
     limit: int = 30,
     tier: str = "",
+    probe: bool = False,
 ):
-    """目录概览；带 q 时按关键词检索。设置页/调试用。"""
-    require_access(request)
+    """目录概览；带 q 时按关键词检索。probe=true 时顺带探一次上游连通性。"""
+    config = require_access(request)
     catalog = cat.get_catalog()
     tiers = {t: sum(1 for s in catalog.specs if s.tier == t) for t in (cat.TIER_READONLY, cat.TIER_WRITE, cat.TIER_DANGEROUS)}
+    if probe:
+        for item in upstream.snapshot():
+            up = upstream.Upstream(item["name"], item["host"], item["port"])
+            await upstream.probe(up, timeout=config.probe_timeout_s)
     return {
         "message": "success",
         "data": {
             "total": catalog.count,
             "tiers": tiers,
             "active_sessions": agent.session_count(),
+            "upstreams": upstream.snapshot(),
+            "limits": {
+                "max_tool_rounds": config.max_tool_rounds,
+                "max_api_calls": config.max_api_calls,
+                "max_search_calls": config.max_search_calls,
+            },
             "tags": [{"tag": t, "count": n} for t, n in catalog.tags_summary()],
             "matched": [s.one_line() for s in catalog.search(q, limit=min(60, max(1, limit)), tag=tag, tier=tier)] if q or tag or tier else [],
         },

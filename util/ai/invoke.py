@@ -24,7 +24,8 @@ import httpx
 from loguru import logger
 
 from util.ai import catalog as cat
-from util.ai.errors import AiError, AiPolicyBlocked
+from util.ai import upstream
+from util.ai.errors import AiError, AiPolicyBlocked, AiUpstreamDown
 from util.ai.settings import AiConfig, ai_config
 
 _INTERNAL_BASE = "http://agvmon.internal"
@@ -58,7 +59,13 @@ def check_policy(
     spec: cat.ApiSpec | None,
     config: AiConfig,
 ) -> dict[str, Any]:
-    """返回 ``{"allow": bool, "confirm": bool, "tier": str, "reason": str}``。"""
+    """返回 ``{"allow": bool, "confirm": bool, "tier": str, "reason": str}``。
+
+    **目录就是白名单**：不在目录里（流式/二进制/超大接口）或者被标成 hidden
+    （前端管线接口、3.x 遗留接口）的路径，一律拒绝 —— 不看方法名、不猜档位。
+    理由很直白：路径是公开的（/docs、/openapi.json 全写着），如果"藏起来"不等于
+    "调不动"，那 hidden 就只是把接口从模型眼前挪开，安全边界形同虚设。
+    """
     method = (method or "GET").upper()
     if path in cat.DENY_ALWAYS:
         return {"allow": False, "confirm": False, "tier": "denied",
@@ -67,10 +74,21 @@ def check_policy(
         return {"allow": False, "confirm": False, "tier": "denied",
                 "reason": f"{path} 已被 [ai] deny_apis 禁用"}
 
-    tier = spec.tier if spec else (cat.TIER_READONLY if method == "GET" else cat.TIER_WRITE)
-    if spec is None and method != "GET":
-        tier = cat.TIER_WRITE
+    if not cat.is_offered(spec, allow_extra=config.allow_extra_apis):
+        if spec is None:
+            why = "该路径不在 AI 可调用目录里（文件下载 / 流式 / 非 JSON 接口）"
+        else:
+            why = f"该接口被标记为不对 AI 开放（hidden：前端管线或 3.x 遗留，档位 {spec.tier}）"
+        return {
+            "allow": False, "confirm": False, "tier": "not_offered",
+            "reason": (
+                f"{method} {path} 不可调用：{why}。"
+                "确有需要时让用户在 [ai] allow_extra_apis 里加该路径的 glob，"
+                "或开启 legacy_apis；不要绕过。"
+            ),
+        }
 
+    tier = spec.tier
     if tier == cat.TIER_READONLY:
         return {"allow": True, "confirm": False, "tier": tier, "reason": "只读查询"}
 
@@ -124,6 +142,18 @@ async def call_api(
     if spec and spec.binary:
         logger.debug(f"AI 调用流式接口 {method} {clean}，结果会被截断")
 
+    # 预检：离线现场 RCS/WCS 常常根本连不上。先花 2 秒探 TCP，比让每个接口
+    # 各自卡到 HTTP 超时（十几秒 × 6 次）划算得多，也不会把轮次白白耗光。
+    up, reachable, detail = await upstream.ensure(
+        clean, timeout=config.probe_timeout_s, enabled=config.upstream_probe
+    )
+    if up is not None and not reachable:
+        raise AiUpstreamDown(
+            f"{up.label} 不可达（{detail}）。依赖它的接口（{up.name} 相关）本次都不要调用，"
+            "请如实告诉用户：当前环境连不上该系统，需要接通网络或换到能访问它的机器上。",
+            upstream=up.name, label=up.label, detail=detail,
+        )
+
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=_get_app()),
         base_url=_INTERNAL_BASE,
@@ -132,6 +162,8 @@ async def call_api(
     try:
         resp = await client.request(method, clean, params=query or None, json=body)
     except httpx.HTTPError as e:
+        if up is not None:
+            upstream.mark_down(up, f"请求失败：{str(e)[:80]}")
         raise AiError(f"调用 {method} {clean} 失败: {e}") from e
     finally:
         await client.aclose()
