@@ -163,3 +163,25 @@ def ai_config() -> AiConfig:
 
     data = cfg.get("ai")
     return AiConfig(raw=dict(data) if isinstance(data, dict) else {})
+
+
+def ensure_ai_section() -> bool:
+    """把缺失的 [ai] 配置项补进 config.toml，返回是否写了盘。
+
+    设置页的分区是按 config.toml 里**实际存在**的段渲染的，而首次安装只在
+    config.toml 不存在时复制一次模板 —— 后续新增的配置段不会自动出现在老机器上。
+    不补这一步，现场升级完打开设置就完全看不到「AI 助手」，只能手改文件。
+    """
+    from util.core.config import cfg
+
+    current = cfg.get("ai")
+    merged = dict(DEFAULTS)
+    if isinstance(current, dict):
+        merged.update(current)  # 用户已写的值优先，只补缺
+    if merged == current:
+        return False
+
+    cfg.set("ai", merged)
+    cfg.save()
+    cfg.reload()
+    return True

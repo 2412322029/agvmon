@@ -783,7 +783,9 @@ const FIELD_META = {
   'ai.max_context_chars': { label: '上下文字符上限', desc: '超过后把更早的工具结果压成一行摘要，防止长对话把 token 烧光', hint: '默认 60000' },
   'ai.temperature': { label: '温度', desc: '运维问答建议 0.1-0.3，越高越发散但也更容易编造', hint: '0 - 1' },
   'ai.timeout_s': { label: '请求超时(秒)', desc: '单次模型请求的超时时间' },
-  'ai.deny_apis': { label: '禁用接口', desc: 'AI 绝对不能调用的接口路径（精确匹配），一行一个，如 /api/rcms/build_from_raw' },
+  'ai.deny_apis': { label: '禁用接口', desc: 'AI 绝对不能调用的接口路径（精确匹配），如 ["/api/rcms/build_from_raw"]' },
+  'ai.readonly_post': { label: '视为查询的 POST', desc: '默认已包含 find_/get_/query 这类动作；留空用内置规则。在这里加路径可让写接口的 POST 也按只读放行', hint: 'glob，如 */batch_query' },
+  'ai.dangerous': { label: '视为危险的接口', desc: '留空用内置规则（动车、取消任务、清日志、开 shell…）。命中的接口即使 allow_write=true 也要逐次确认', hint: 'glob，如 */forceCancelTask' },
   'ai.system_hint': { label: '现场约定', desc: '追加到系统提示的一句话，写你厂里的固定前提，如"只关注 BB 厂区，车号 1-20"' },
 
   'update.update_url': { label: '更新服务器地址', desc: 'AGVmon 更新服务器 URL', hint: 'http(s)://host:port' },
@@ -1005,7 +1007,9 @@ const FIELD_ORDER = {
   'ai.temperature': 183,
   'ai.timeout_s': 184,
   'ai.deny_apis': 185,
-  'ai.system_hint': 186,
+  'ai.readonly_post': 186,
+  'ai.dangerous': 187,
+  'ai.system_hint': 188,
 }
 
 function metaOf(key) {

@@ -729,6 +729,18 @@ def test_http() -> None:
     r = client.get("/api/ai/config")
     check("配置可再次读取", r.status_code == 200 and r.json()["data"]["max_tool_rounds"] == 8, str(r.json().get("data", {}).get("max_tool_rounds")))
 
+    # 老安装的 config.toml 没有 [ai] 段 → 设置页看不到 AI 助手分区，启动时要补齐
+    from util.ai.settings import ensure_ai_section
+
+    cfg.data.pop("ai", None)
+    check("缺 [ai] 段时补全并落盘", ensure_ai_section() is True and cfg.get("ai.max_tool_rounds") == 8,
+          str(cfg.get("ai"))[:120])
+    check("补全内容写入文件", "[ai]" in _tmp_cfg.read_text(encoding="utf-8"))
+    check("再次启动不重复写盘", ensure_ai_section() is False)
+    cfg.data["ai"]["api_key"] = "sk-user-keep"
+    ensure_ai_section()
+    check("用户已写的值不被默认值覆盖", cfg.get("ai.api_key") == "sk-user-keep", str(cfg.get("ai.api_key")))
+
     # chat SSE（假模型）
     from util.ai import catalog as _cat
 

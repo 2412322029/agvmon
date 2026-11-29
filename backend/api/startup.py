@@ -120,6 +120,16 @@ def setup_startup_event(app: FastAPI):
         # Clean up expired files on startup
         cleanup_expired_files()
 
+        # 老安装的 config.toml 里没有新增的 [ai] 段，设置页会整个看不到「AI 助手」分区；
+        # 这里按默认值补齐（只补缺，不覆盖用户已写的值）。
+        try:
+            from util.ai.settings import ensure_ai_section
+
+            if ensure_ai_section():
+                logging.getLogger("agvmon.startup").info("已为 config.toml 补全 [ai] 默认配置")
+        except Exception:
+            logging.getLogger("agvmon.startup").exception("补全 [ai] 配置失败，AI 助手仍按内置默认值工作")
+
         # 启动广播任务
         _background_tasks.clear()
         rdstag = cfg.get_with_reload("rcms.host").split("://")[1].replace(":", "-")
