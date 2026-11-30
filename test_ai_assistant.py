@@ -43,7 +43,7 @@ sys.path.insert(0, str(ROOT))
 
 # 路由里用到的类型必须在模块顶层导入：FastAPI 解析类型注解时看的是函数所在模块的
 # globals，写在函数里会让 request: Request 被当成 query 参数（422）。
-from fastapi import Body, Request  # noqa: E402
+from fastapi import Body, HTTPException, Request  # noqa: E402
 
 
 def api_path(catalog, suffix: str, method: str = "POST") -> str:
@@ -179,10 +179,17 @@ def test_catalog() -> None:
     ai_leak = [s.api_id for s in catalog.specs if s.path.startswith("/api/ai/")]
     check("AI 自身接口不在清单里", not ai_leak, str(ai_leak[:3]))
 
-    for suffix, method in (("get_config", "GET"), ("restart", "POST")):
-        aid = api_path(catalog, suffix, method)
-        spec = catalog.get(aid)
-        check(f"{aid} 被标记为 dangerous", spec.tier == cat.TIER_DANGEROUS, spec.tier)
+    # DENY_ALWAYS 不再混进 dangerous 档（否则 allow_write=true 会把它当成"确认后可用"）：
+    # 档位在目录里只是分类，绝对禁止只在 check_policy 一处判。
+    from util.ai import invoke as api_invoke
+    from util.ai.settings import AiConfig
+
+    aid = api_path(catalog, "get_config", "GET")
+    pol = api_invoke.check_policy("GET", aid.split(" ", 1)[1], catalog.get(aid),
+                                 AiConfig(raw={"allow_write": True, "require_confirm": False}))
+    check(f"{aid} 被绝对禁止（不看 allow_write）", not pol["allow"], pol["reason"][:60])
+    aid = api_path(catalog, "restart", "POST")
+    check(f"{aid} 被标记为 dangerous", catalog.get(aid).tier == cat.TIER_DANGEROUS, catalog.get(aid).tier)
 
     lines = catalog.index_text("任务").splitlines()
     check("中文关键词能搜到接口", len(lines) >= 1, f"{len(lines)} 条: {lines[:2]}")
@@ -223,16 +230,152 @@ def test_catalog() -> None:
 # ────────────────────────────── policy / invoke ──────────────────────────────
 
 
-def test_policy() -> None:
+def test_docs_and_limits() -> None:
     from util.ai import catalog as cat
-    from util.ai import invoke as api_invoke
-    from util.ai.errors import AiError, AiPolicyBlocked
+    from util.ai import loop as agent
     from util.ai.settings import AiConfig
 
-    section("3. 读写闸门")
+    section("3b. 接口说明与调用约束")
 
-    # 进程内调用：注册临时接口，验证真实 handler 被复用（Request/Body 在模块顶层导入）
+    catalog = cat.get_catalog()
+
+    # 说明表必须真的并进索引：原来索引行只有 "Find Tasks Detail Api" 这种废话
+    task = catalog.get(api_path(catalog, "find_tasks_detail"))
+    check("索引行使用人工用途", "运输任务" in task.one_line(), task.one_line()[:90])
+    check("详情含何时用/别用", "何时用" in task.detail() and "别用" in task.detail(),
+          " | ".join(task.detail().splitlines()[:3])[:120])
+    check("core 接口有说明", all(s.use for s in catalog.specs if s.core), str([s.path for s in catalog.specs if s.core and not s.use])[:100])
+
+    # 3.x 遗留与管线接口默认不给检索（实测模型会去调 /api/map_topology/list 回答"有哪些地图"）
+    legacy = [s for s in catalog.specs if s.path.startswith("/api/map_topology")]
+    check("3.x 接口默认 hidden", legacy and all(s.hidden for s in legacy), str([(s.path, s.hidden) for s in legacy]))
+    hits = catalog.search("地图")
+    check("默认检索不到 3.x 地图接口", not any(h.path.startswith("/api/map_topology") for h in hits),
+          str([h.path for h in hits][:4]))
+    check("include_hidden 仍能拿到", any(s.path.startswith("/api/map_topology") for s in catalog.search("map_topology", limit=40, include_hidden=True)))
+
+    # 对口表命中：问"车为什么不不动" 应该排到 robot_detail / find_tasks_detail
+    ranked = [s.path for s in catalog.search("任务")]
+    check("任务类检索优先给对口接口", any("find_tasks_detail" in p for p in ranked[:4]), str(ranked[:4]))
+
+    prompt = agent.system_prompt(AiConfig(raw={"api_key": "k"}))
+    check("系统提示含对口接口表", "/api/rcs_web/robot_detail" in prompt and "find_tasks_detail" in prompt, f"{len(prompt)} 字符")
+    check("系统提示含不许乱调的约束", "why" in prompt and "不要为了" in prompt)
+    check("系统提示仍然很小", len(prompt) < 3200, f"{len(prompt)} 字符 ≈ {len(prompt) // 2.6:.0f} token")
+
+    # why 是必填参数
+    item = next(t for t in agent.TOOLS if t["function"]["name"] == "call_api")
+    spec = item["function"]["parameters"]["properties"]["calls"]["items"]
+    check("每条调用必须填 why", set(spec["required"]) == {"path", "why"}, str(spec["required"]))
+
+    # 调用上限：超过 max_api_calls 不再真的打接口
+    big = turn(calls=[("L1", "call_api", args({"calls": [
+        {"method": "GET", "path": "/api/_aitest/ping", "why": "w"},
+        {"method": "GET", "path": "/api/_aitest/get_echo", "why": "w", "body": {"a": 1}},
+    ]}))])
+    stop = finish_stop(text="好")
+    _patch_open([big, big, big, stop, stop])
+    sess = agent.get_session("test-budget")
+    evs = []
+
+    async def run():
+        async for ev in agent.run_turn(sess, "查", config=cfgx(max_tool_rounds=20, max_api_calls=2)):
+            evs.append(ev)
+
+    asyncio.run(run())
+    skipped = [e for e in evs if e.get("skipped")]
+    check("超出本轮调用上限后拦下", len(skipped) >= 1, str(skipped)[:120])
+    done = [e for e in evs if e["type"] == "done"][0]
+    check("上限后实际调用数不超过配置", done["api_calls"] <= 2, str(done["api_calls"]))
+
+    # 检索次数上限：防止换关键词反复试探
+    s1 = turn(calls=[("S1", "search_apis", args({"keyword": "地图"}))])
+    s2 = turn(calls=[("S2", "search_apis", args({"keyword": "车辆"}))])
+    s3 = turn(calls=[("S3", "search_apis", args({"keyword": "任务"}))])
+    _patch_open([s1, s2, s3, stop, stop])
+    sess2 = agent.get_session("test-search")
+    evs2 = []
+
+    async def run2():
+        async for ev in agent.run_turn(sess2, "查", config=cfgx(max_tool_rounds=20, max_search_calls=2)):
+            evs2.append(ev)
+
+    asyncio.run(run2())
+    tool_msgs = [m["content"] for m in sess2.messages if m["role"] == "tool"]
+    check("第三次检索被拒并给出指令", any("检索次数已用完" in t for t in tool_msgs), str([t[:40] for t in tool_msgs]))
+
+    # 空结果不再误导：hint 文本
+    empty = catalog.index_text("肯定不存在的关键词zzz")
+    check("检索无命中时劝阻继续试探", "不要再换词" in empty or "没有匹配" in empty, empty[:100])
+
+
+def test_router() -> None:
+    from util.ai import loop as agent
+    from util.ai import router
+    from util.ai.settings import AiConfig
+
+    section("3c. 提问分流：无关问题不暴露 call_api")
+
+    for q in ("今天天气怎么样", "帮我写个正则过滤邮箱", "量子纠缠是什么"):
+        check(f"闲聊判定「{q}」", router.route(q) == "chat", router.route(q))
+    for q in ("查一下 3 号车在哪", "任务跑到哪一步了", "有没有封锁区", "电量还剩多少"):
+        check(f"平台判定「{q}」", router.route(q) == "platform", router.route(q))
+    check("平台态追问不丢", router.route("它为什么不走了", prev_mode="platform") == "platform")
+    check("短句闲聊不被长度带偏", router.route("今天天气怎么样", prev_mode="platform") == "chat")
+
+    p_plat = agent.system_prompt(AiConfig(raw={"api_key": "k"}))
+    p_chat = agent.system_prompt(AiConfig(raw={"api_key": "k"}), "chat")
+    check("闲聊前缀不含接口表", "/api/rcs_web/robot_detail" not in p_chat, f"{len(p_chat)} 字符")
+    check("闲聊前缀很短", len(p_chat) < 400, f"{len(p_chat)} 字符")
+    check("平台前缀保持原样", "/api/rcs_web/robot_detail" in p_plat and len(p_plat) > 1500, f"{len(p_plat)} 字符")
+    check("闲聊态只留检索元工具", [t["function"]["name"] for t in agent.CHAT_TOOLS] == ["search_apis"])
+
+    # 闲聊问题：payload 里根本没有 call_api，模型想调也调不到
+    answer = finish_stop(text="晴，26 度。")
+    get_state = _patch_open([answer, answer])
+    sess = agent.get_session("test-chat-lane")
+    evs: list = []
+
+    async def run():
+        async for ev in agent.run_turn(sess, "今天天气怎么样", config=cfgx()):
+            evs.append(ev)
+
+    asyncio.run(run())
+    names = [t["function"]["name"] for t in get_state()["payloads"][0]["tools"]]
+    check("闲聊态 payload 不含 call_api", "call_api" not in names, str(names))
+    check("闲聊态不产生任何接口调用", not [e for e in evs if e["type"] == "tool_call"])
+    check("闲聊态系统前缀已切短", "/api/rcs_web/robot_detail" not in sess.messages[0]["content"])
+    done = [e for e in evs if e["type"] == "done"]
+    check("done 事件标明闲聊态", bool(done) and done[0]["mode"] == "chat", str(done[0].get("mode")) if done else "")
+
+    # 兜底：闲聊态下模型自己调了 search_apis，说明这是本系统的问题 → 当场切平台态
+    probe = turn(calls=[("s1", "search_apis", args({"keyword": "充电桩"}))])
+    stop = finish_stop(text="已切到查询模式。")
+    get_state2 = _patch_open([probe, stop, stop])
+    sess2 = agent.get_session("test-chat-escalate")
+    evs2: list = []
+
+    async def run2():
+        async for ev in agent.run_turn(sess2, "帮我看看这个", config=cfgx()):
+            evs2.append(ev)
+
+    asyncio.run(run2())
+    payloads2 = get_state2()["payloads"]
+    check("检索后下一轮拿回全部工具", len(payloads2) > 1 and len(payloads2[1]["tools"]) == 3,
+          str([len(p.get("tools") or []) for p in payloads2]))
+    check("切模式时给出提示",
+          any(e["type"] == "notice" and "查询模式" in e.get("message", "") for e in evs2),
+          str([e.get("message") for e in evs2 if e["type"] == "notice"])[:120])
+
+
+def install_test_routes() -> None:
+    """注册临时接口并重建目录。
+
+    必须在所有测试段之前跑：目录现在就是白名单，没进 openapi 的路径会被
+    check_policy 直接拒掉，后面的调用上限/压缩测试就打不到真实 handler 了。
+    """
     from backend.app import app
+    from util.ai import catalog as cat
 
     @app.get("/api/_aitest/ping")
     async def _ping(request: Request):  # noqa: ARG001
@@ -242,8 +385,24 @@ def test_policy() -> None:
     async def _echo(payload: dict = Body(...)):
         return {"message": "success", "data": payload}
 
+    @app.get("/api/_aitest/missing")
+    async def _missing():
+        raise HTTPException(status_code=404, detail="没有这条记录")
+
     app.openapi_schema = None          # 让新路由进 openapi
     cat.get_catalog(refresh=True)
+
+
+def test_policy() -> None:
+    from util.ai import catalog as cat
+    from util.ai import invoke as api_invoke
+    from util.ai.errors import AiError, AiPolicyBlocked
+    from util.ai.settings import AiConfig
+
+    section("3. 读写闸门")
+
+    from backend.app import app
+
     catalog = cat.get_catalog()
 
     ro = AiConfig(raw={"allow_write": False, "require_confirm": True})
@@ -259,6 +418,7 @@ def test_policy() -> None:
 
     check("只读模式下 GET 放行", p1["allow"] and not p1["confirm"], str(p1))
     check("查询类 POST 放行", p2["allow"], str(p2)[:120])
+    check("危险接口被归到 dangerous 档", p3["tier"] == cat.TIER_DANGEROUS, p3["tier"])
     check("危险接口在只读模式被拒", not p3["allow"], p3["reason"][:60])
     check("开 allow_write 后需要确认", p4["allow"] and p4["confirm"], str(p4))
 
@@ -276,6 +436,19 @@ def test_policy() -> None:
         except (AiError, AiPolicyBlocked):
             ok(f"拒绝非法路径 {illegal}")
 
+    # ── 目录就是白名单：藏起来 / 没进目录的接口必须调不动，不是"看不见就算了"
+    shell_status = catalog.get("GET /api/shell/status")
+    ps = api_invoke.check_policy("GET", "/api/shell/status", shell_status, ro)
+    check("hidden 接口不可调用（以前是放行的洞）", not ps["allow"] and ps["tier"] == "not_offered",
+          ps["reason"][:70])
+    pu = api_invoke.check_policy("GET", "/api/util/download/x.zip", None, ro)
+    check("未进目录的下载接口不可调用", not pu["allow"] and pu["tier"] == "not_offered", pu["reason"][:70])
+    pl = api_invoke.check_policy("POST", "/api/user-script/run", catalog.get("POST /api/user-script/run"), wr)
+    check("hidden 的脚本执行接口连 allow_write 也绕不过", not pl["allow"], pl["reason"][:70])
+    po = api_invoke.check_policy("GET", "/api/shell/status", shell_status,
+                                 AiConfig(raw={"allow_extra_apis": ["/api/shell/status"]}))
+    check("allow_extra_apis 显式加回后可调用", po["allow"], po["reason"][:70])
+
     result = asyncio.run(api_invoke.call_api("GET", "/api/_aitest/ping"))
     check("进程内 GET 调通", result["ok"] and result["data"]["data"]["pong"] is True, str(result)[:160])
     client_ip = result["data"]["data"].get("host")
@@ -286,7 +459,15 @@ def test_policy() -> None:
     result = asyncio.run(api_invoke.call_api("POST", "/api/_aitest/get_echo", body={"a": 1}))
     check("进程内 POST 带 JSON body 调通", result["ok"] and result["data"]["data"].get("a") == 1, str(result)[:160])
 
-    result = asyncio.run(api_invoke.call_api("GET", "/api/_aitest/not_exist"))
+    # 目录外的路径不再"打过去拿 404"，而是根本不让调 —— 白名单必须在调用前生效
+    try:
+        asyncio.run(api_invoke.call_api("GET", "/api/_aitest/not_exist"))
+        bad("目录外路径直接被闸门拒掉", "居然放行了")
+    except AiPolicyBlocked as e:
+        ok("目录外路径直接被闸门拒掉", str(e)[:70])
+
+    # 目录内、但 handler 自己返回 404：仍然正常回状态码，不当异常
+    result = asyncio.run(api_invoke.call_api("GET", "/api/_aitest/missing"))
     check("404 不抛异常而是回状态码", result["status"] == 404 and not result["ok"], str(result)[:100])
 
     # 显式传配置：这几条断言不能依赖开发者本机 config.toml 里 allow_write 的开关
@@ -529,8 +710,8 @@ def test_loop_readonly() -> None:
             # 用来验证"结果很大时上下文仍然被压住"
             line = "AGV 定位丢失，重规划路径中，当前工位 P3，重试次数 4 "
             return {"message": "success", "data": {"rows": [{"id": i, "log": line * 5} for i in range(200)]}}
-
-    cat.get_catalog(refresh=False)
+        app.openapi_schema = None
+        cat.get_catalog(refresh=True)
 
     turn1 = turn(
         calls=[("t1", "call_api", args({"calls": [
@@ -778,6 +959,17 @@ def test_http() -> None:
     r = client.get("/api/ai/config")
     body = r.json() if r.status_code == 200 else {}
     check("GET /api/ai/config 200", r.status_code == 200, f"{r.status_code} {r.text[:80]}")
+    # 回归：/api/rcms/get_config 是设置页的数据源，远程访问时不能漏出模型密钥
+    from backend.api.rcmsapi import _filter_sensitive, _is_sensitive_key
+
+    check("api_key 被认定为敏感字段",
+          _is_sensitive_key("api_key") and _is_sensitive_key("api_key_remote") and _is_sensitive_key("access_key"),
+          "")
+    leaky = {"ai": {"api_key": "sk-secret", "model": "m", "system_hint": "x"}, "rcms": {"password": "p"}}
+    kept = json.dumps(_filter_sensitive(leaky), ensure_ascii=False)
+    check("非本机读取 get_config 拿不到 api_key", "sk-secret" not in kept and "api_key" not in kept, kept[:120])
+    check("非敏感配置仍然可见", "model" in kept and "system_hint" in kept, kept[:120])
+
     check("配置不回传明文 api_key", "api_key" not in body.get("data", {}) and "api_key_remote" not in body.get("data", {}),
           str(sorted(body.get("data", {})))[:160])
     check("配置含默认值参考", "defaults" in body and "result_budget_bytes" in body.get("defaults", {}))
@@ -898,6 +1090,212 @@ def test_http() -> None:
     check("配置路径已还原", core_config.CFG_PATH == _orig_path and Path(_orig_path).exists())
 
 
+def test_secret_never_shipped() -> None:
+    """密钥只能留在服务端：任何配置接口都不许把值发给浏览器。
+
+    输入框 type="password" 只是不显示，值早就在 F12 / Network 里了 —— 工厂内网
+    人人能开设置页，等于共享所有系统的密码。这里用真实 handler + 真实来源 IP 验。
+    """
+    section("9. 密钥不下发前端")
+
+    import shutil
+    import tempfile
+
+    import httpx
+
+    import util.core.config as core_config
+    from backend.app import app
+
+    orig_path = core_config.CFG_PATH
+    tmp_dir = Path(tempfile.mkdtemp(prefix="agvmon-secret-test-"))
+    tmp_cfg = tmp_dir / "config.toml"
+    tmp_cfg.write_text(
+        '[ai]\n'
+        'api_key = "sk-MODEL-SECRET-9f3"\n'
+        'api_key_remote = "REMOTE-SECRET-77"\n'
+        'model = "m"\n'
+        '[rcms]\n'
+        'password = "RCMS-SECRET-1"\n'
+        '[user_script]\n'
+        'api_key = "SCRIPT-SECRET-2"\n',
+        encoding="utf-8",
+    )
+    core_config.CFG_PATH = str(tmp_cfg)
+    core_config.cfg.reload()
+
+    async def fetch(host: str, url: str, *, method: str = "GET", json_body=None):
+        transport = httpx.ASGITransport(app=app, client=(host, 40000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+            r = await c.request(method, url, json=json_body)
+            return r.status_code, r.text
+
+    try:
+        secrets = ("sk-MODEL-SECRET-9f3", "REMOTE-SECRET-77", "RCMS-SECRET-1", "SCRIPT-SECRET-2")
+
+        code, text = asyncio.run(fetch("127.0.0.1", "/api/rcms/get_config"))
+        check("本机读全量配置 200", code == 200, f"{code} {text[:80]}")
+        check("本机也拿不到任何明文密钥", not any(s in text for s in secrets),
+              str([s for s in secrets if s in text]))
+        body = json.loads(text)
+        check("敏感键仍保留（设置页要渲染）", "api_key" in body.get("data", {}).get("ai", {}), str(body.get("data", {}).get("ai"))[:120])
+        check("secrets_set 告诉前端哪些已配置", "ai.api_key" in body.get("secrets_set", []), str(body.get("secrets_set"))[:140])
+        check("非敏感值照常下发", body.get("data", {}).get("ai", {}).get("model") == "m", text[:100])
+
+        code, text = asyncio.run(fetch("127.0.0.1", "/api/rcms/get_config?key=ai.api_key"))
+        check("按键单取也拿不到密钥", code == 200 and not any(s in text for s in secrets), text[:120])
+
+        code, text = asyncio.run(fetch("127.0.0.1", "/api/rcms/get_config?keys=ai,rcms"))
+        check("按段批量取也拿不到密钥", not any(s in text for s in secrets), text[:120])
+
+        code, text = asyncio.run(fetch("10.99.99.99", "/api/rcms/get_config"))
+        check("远程读配置连敏感键都没有", "api_key" not in text and not any(s in text for s in secrets), text[:120])
+
+        code, text = asyncio.run(fetch("127.0.0.1", "/api/ai/config"))
+        check("AI 配置接口不含密钥", not any(s in text for s in secrets) and '"api_key"' not in text, text[:120])
+        check("AI 配置只回配没配", '"api_key_set":true' in text.replace(" ", ""), text[:160])
+
+        # 保存时留空 = 不改，绝不能把已存的密钥抹掉（读回来是空串，直接回写就毁了）
+        code, text = asyncio.run(fetch("127.0.0.1", "/api/rcms/update_config", method="POST",
+                                       json_body={"ai.api_key": "", "ai.model": "m2"}))
+        check("留空的敏感项被跳过", "ai.api_key" in json.loads(text).get("unchanged_secrets", []), text[:140])
+        check("留空不抹掉已存密钥", core_config.cfg.get("ai.api_key") == "sk-MODEL-SECRET-9f3",
+              str(core_config.cfg.get("ai.api_key")))
+        check("同批的非敏感项照常写入", core_config.cfg.get("ai.model") == "m2", str(core_config.cfg.get("ai.model")))
+
+        asyncio.run(fetch("127.0.0.1", "/api/rcms/update_config", method="POST",
+                          json_body={"ai.api_key": "sk-NEW-KEY"}))
+        check("显式填新值才真的改", core_config.cfg.get("ai.api_key") == "sk-NEW-KEY", str(core_config.cfg.get("ai.api_key")))
+        asyncio.run(fetch("127.0.0.1", "/api/rcms/update_config", method="POST",
+                          json_body={"ai.api_key": None}))
+        check("显式 null 才清空", core_config.cfg.get("ai.api_key") in (None, ""), str(core_config.cfg.get("ai.api_key")))
+    finally:
+        core_config.CFG_PATH = orig_path
+        core_config.cfg.reload()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_offline_and_limits() -> None:
+    """离线现场：先探连通性再调接口；被上限截断时必须给用户一个说明。"""
+    section("10. 离线预检与上限说明")
+
+    import util.core.config as core_config
+    from util.ai import invoke as api_invoke
+    from util.ai import loop as agent
+    from util.ai import provider
+    from util.ai import upstream
+    from util.ai.errors import AiUpstreamDown
+
+    # ── 预检本身：拿一个肯定没人监听的端口当"不可达的上游"
+    up = upstream.Upstream("RCS", "127.0.0.1", 9)   # discard 端口，本机基本不开
+    upstream.forget()
+    reachable, detail = asyncio.run(upstream.probe(up, timeout=0.4))
+    check("连不上的上游被判为不可达", not reachable, detail)
+    check("不可达结论进了缓存", upstream.cached(up) is not None, str(upstream.cached(up)))
+
+    orig_host = core_config.cfg.get("rcms.host")
+    core_config.cfg.set("rcms.host", "http://127.0.0.1:9")
+    try:
+        target = upstream.target_for("/api/rcs_web/robot_detail")
+        check("rcs_web 路径能解析出上游", target is not None and target.port == 9, str(target))
+        check("本机接口不做预检", upstream.target_for("/api/util/system") is None)
+
+        real_open = provider._open
+        try:
+            asyncio.run(api_invoke.call_api("GET", "/api/rcs_web/robot_detail",
+                                            config=cfgx(upstream_probe=True, probe_timeout_s=0.4)))
+            bad("上游不可达时 call_api 直接拒", "居然发出去了")
+        except AiUpstreamDown as e:
+            ok("上游不可达时 call_api 直接拒", str(e)[:70])
+            check("异常带得上游名", e.upstream == "RCS", e.upstream)
+        except Exception as e:  # noqa: BLE001
+            bad("上游不可达时 call_api 直接拒", f"{type(e).__name__}: {e}")
+
+        # 模型连着调同一个系统的三个接口：应当只在第一次探测，后面直接短路，
+        # 而且不扣调用额度 —— 否则离线现场八轮全耗在超时上，一句结论都没有。
+        upstream.forget()
+        calls = [("c1", "call_api", args({"calls": [
+            {"method": "GET", "path": "/api/rcs_web/robot_detail", "why": "看车"},
+            {"method": "POST", "path": "/api/rcs_web/find_tasks_detail", "why": "看任务"},
+        ]}))]
+        again = turn(calls=[("c2", "call_api", args({"calls": [
+            {"method": "GET", "path": "/api/rcs_web/robot_detail", "why": "再看车"},
+        ]}))])
+        state = _patch_open([turn(calls=calls), again, finish_stop(text="连不上 RCS，查不到。")])
+        sess = agent.get_session("test-offline")
+        evs = []
+
+        async def run():
+            async for ev in agent.run_turn(sess, "车为什么不动",
+                                           config=cfgx(max_tool_rounds=6, max_api_calls=6,
+                                                       upstream_probe=True, probe_timeout_s=0.4)):
+                evs.append(ev)
+
+        asyncio.run(run())
+        provider._open = real_open  # type: ignore[assignment]
+
+        downs = [e for e in evs if e.get("upstream_down")]
+        check("不可达的调用被标记出来", len(downs) >= 2, str(downs)[:140])
+        notices = [e for e in evs if e["type"] == "notice"]
+        check("前端收到离线说明", any("连不上" in n["message"] for n in notices), str(notices)[:140])
+        done = [e for e in evs if e["type"] == "done"][0]
+        check("不可达不扣调用额度", done["api_calls"] == 0, str(done["api_calls"]))
+        check("done 里带上不可达的上游", "RCS" in done.get("upstreams_down", {}), str(done.get("upstreams_down")))
+        check("没有把轮次耗光", done["rounds"] <= 4, str(done["rounds"]))
+        check("模型仍然给了结论", any(e["type"] == "delta" and "连不上" in e["text"] for e in evs), "")
+    finally:
+        core_config.cfg.set("rcms.host", orig_host)
+        upstream.forget()
+
+    # ── 轮次上限：必须解释，并且再要一次不带工具的收尾回答
+    one = turn(calls=[("r1", "call_api", args({"calls": [
+        {"method": "GET", "path": "/api/_aitest/ping", "why": "w"},
+    ]}))])
+    # 每轮换一个 query，绕开"同参数去重"，让轮次真的被用满
+    rounds = [turn(calls=[(f"r{i}", "call_api", args({"calls": [
+        {"method": "GET", "path": "/api/_aitest/ping", "query": {"i": i}, "why": "w"},
+    ]}))]) for i in range(3)]
+    state = _patch_open([*rounds, finish_stop(text="已查到的结论：服务正常。")])
+    sess2 = agent.get_session("test-roundcap")
+    evs2 = []
+
+    async def run2():
+        async for ev in agent.run_turn(sess2, "查", config=cfgx(max_tool_rounds=3, max_api_calls=99)):
+            evs2.append(ev)
+
+    asyncio.run(run2())
+    provider._open = real_open  # type: ignore[assignment]
+
+    notices2 = [e for e in evs2 if e["type"] == "notice"]
+    check("轮次用尽时给出说明", any("max_tool_rounds" in n["message"] for n in notices2), str(notices2)[:160])
+    check("说明里告诉用户去哪调", any("设置" in n["message"] for n in notices2), str(notices2)[:120])
+    done2 = [e for e in evs2 if e["type"] == "done"][0]
+    check("done 里带上被哪个上限截断", "轮次" in done2.get("limit_hit", ""), str(done2.get("limit_hit")))
+    check("上限后仍产出收尾回答", any(e["type"] == "delta" and "结论" in e["text"] for e in evs2),
+          str([e.get("text") for e in evs2 if e["type"] == "delta"])[:120])
+    last_payload = state()["payloads"][-1]
+    check("收尾那次请求不再带工具", not last_payload.get("tools"), str(last_payload.get("tools"))[:60])
+
+    # ── 接口次数上限也要有说明
+    two = turn(calls=[("b1", "call_api", args({"calls": [
+        {"method": "GET", "path": "/api/_aitest/ping", "why": "w"},
+        {"method": "POST", "path": "/api/_aitest/get_echo", "why": "w", "body": {"a": 1}},
+        {"method": "GET", "path": "/api/_aitest/ping", "query": {"x": 1}, "why": "w"},
+    ]}))])
+    _patch_open([two, finish_stop(text="好")])
+    sess3 = agent.get_session("test-apicap")
+    evs3 = []
+
+    async def run3():
+        async for ev in agent.run_turn(sess3, "查", config=cfgx(max_tool_rounds=6, max_api_calls=2)):
+            evs3.append(ev)
+
+    asyncio.run(run3())
+    provider._open = real_open  # type: ignore[assignment]
+    check("接口次数用尽时给出说明",
+          any(e["type"] == "notice" and "max_api_calls" in e["message"] for e in evs3),
+          str([e for e in evs3 if e["type"] == "notice"])[:160])
+
+
 DEFAULT_TEMPERATURE = 0.2
 
 
@@ -905,14 +1303,19 @@ def main() -> int:
     t0 = time.time()
     print("AI 助手 P1 冒烟测试（离线：假模型 + 临时接口，不需要 Redis/RCMS）")
     try:
+        install_test_routes()
         test_shrink()
         test_catalog()
+        test_router()
+        test_docs_and_limits()
         test_policy()
         test_provider()
         test_loop_readonly()
         test_loop_reasoning()
         test_loop_context_and_confirm()
         test_http()
+        test_secret_never_shipped()
+        test_offline_and_limits()
     except Exception as e:  # noqa: BLE001
         import traceback
 

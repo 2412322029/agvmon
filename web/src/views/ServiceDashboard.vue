@@ -128,6 +128,7 @@ const runningSource = ref(null)
 
 const sourceLabel = (source) => {
   if (source === 'exmq') return 'EXMQ (MQTT)'
+  if (source === 'udp') return 'UDP 监控流'
   if (source === 'zeromq') return 'ZeroMQ'
   return '-'
 }
@@ -361,7 +362,7 @@ onMounted(() => {
       <!-- Realtime Process Management Card -->
       <NCard title="实时数据进程管理" :bordered="true" class="service-card">
         <div class="service-content">
-          <p>管理 ZeroMQ / EXMQ 实时数据进程。数据源在设置页 <code>realtime.source</code> 中选择。</p>
+          <p>管理 ZeroMQ / EXMQ / UDP 实时数据进程。数据源在设置页 <code>realtime.source</code> 中选择。</p>
           <div class="zeromq-controls">
             <NButton type="success" @click="startZeromqProcess" :loading="zeromqLoading && !isStopActionPending"
               :disabled="isRunning && runningSource === configuredSource" size="small">启动进程</NButton>

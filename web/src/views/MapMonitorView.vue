@@ -9,7 +9,7 @@
  * 地码 = {x_mm}{mapCode}{y_mm}（各 6 位补零）；地图代码取 mapInfo.mapCode。
  */
 import {
-  NAlert, NButton, NCard, NSelect, NSpace, NSpin, NSwitch, NTag, NText, useDialog, useMessage,
+  NAlert, NButton, NCard, NModal, NSelect, NSpace, NSpin, NSwitch, NTag, NText, useDialog, useMessage,
 } from 'naive-ui'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import RobotInfoModal from '../components/RobotInfoModal.vue'
@@ -63,6 +63,8 @@ function syncMobileLayout() {
 const opt = reactive({
   showPaths: true,
 })
+const settingsShow = ref(false)
+const refreshingMap = ref(false)
 
 const robots = ref([])
 const wsConnected = ref(false)
@@ -1824,8 +1826,9 @@ function applyMap(input, label) {
   return parsed
 }
 
-async function loadServerMap(id) {
-  if (!id) return
+async function loadServerMap(id, options) {
+  if (!id) return null
+  const silent = Boolean(options?.silent)
   loading.value = true
   try {
     const resp = await fetch(`/api/json_topology/raw?map_id=${encodeURIComponent(id)}`)
@@ -1834,9 +1837,11 @@ async function loadServerMap(id) {
     const file = mapFiles.value.find((item) => item.id === id)
     const parsed = applyMap(data, file?.name || id)
     currentMapId.value = id
-    message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}`)
+    if (!silent) message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}`)
+    return parsed
   } catch (error) {
     message.error(`加载地图失败：${error.message}`)
+    return null
   } finally {
     loading.value = false
   }
@@ -1886,6 +1891,43 @@ async function refreshMapFiles() {
     mapSourceError.value = ''
     mapFiles.value = []
     return []
+  }
+}
+
+/** 从 RCS 重新导出当前地图，并顺带刷新车号→车型缓存。 */
+async function refetchCurrentMap() {
+  if (refreshingMap.value) return
+  const code = String(mapCode.value || '').trim()
+  if (!code) {
+    message.warning('当前没有加载地图，无法重新获取')
+    return
+  }
+  refreshingMap.value = true
+  try {
+    const resp = await fetch(`/api/json_topology/refresh?map_code=${encodeURIComponent(code)}`, {
+      method: 'POST',
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok || data?.success === false) {
+      throw new Error(data?.detail || data?.error || `HTTP ${resp.status}`)
+    }
+    const files = await refreshMapFiles()
+    await loadElementNames()
+    await loadAmrTypes()
+    const target = files.find(
+      (item) => String(item.mapCode || '').toUpperCase() === code.toUpperCase(),
+    )
+    const loaded = await loadServerMap(target?.id || `rcs4:${code}`, { silent: true })
+    if (!loaded) throw new Error('地图已刷新，但重新加载失败，请重试')
+    if (data.robotError) {
+      message.warning(`地图 ${code} 已更新，车型缓存刷新失败：${data.robotError}`)
+    } else {
+      message.success(`已重新获取地图 ${code}，车型缓存 ${data.robots ?? 0} 台`)
+    }
+  } catch (error) {
+    message.error(`重新获取地图失败：${error.message}`)
+  } finally {
+    refreshingMap.value = false
   }
 }
 
@@ -2060,14 +2102,11 @@ onBeforeUnmount(() => {
             :options="mapFiles.map((f) => ({ label: f.name, value: f.id }))"
             @update:value="loadServerMap"
           />
-          <NButton class="map-refresh" size="small" @click="refreshMapFiles">刷新</NButton>
         </div>
         <div class="tool-group view-group">
           <NButton size="small" @click="fitView">适应视图</NButton>
           <NButton class="mobile-inline" size="small" @click="fitRobots">定位机器人</NButton>
-          <NButton class="mobile-inline" size="small" @click="refreshMapFiles">刷新地图</NButton>
-          <span class="tool-label">轨迹</span>
-          <NSwitch v-model:value="opt.showPaths" size="small" />
+          <NButton size="small" @click="settingsShow = true">设置</NButton>
         </div>
         <div class="tool-group robot-group mobile-only">
           <span class="tool-label">机器人</span>
@@ -2444,6 +2483,37 @@ onBeforeUnmount(() => {
 
     <!-- AMR 信息 / 暂停继续 -->
     <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" />
+
+    <NModal
+      v-model:show="settingsShow"
+      preset="card"
+      title="地图监控设置"
+      style="max-width: 460px; width: calc(100vw - 32px)"
+    >
+      <div class="settings-item">
+        <div class="settings-text">
+          <div class="settings-name">显示轨迹</div>
+          <div class="settings-desc">在地图上绘制机器人规划路径</div>
+        </div>
+        <NSwitch v-model:value="opt.showPaths" />
+      </div>
+      <div class="settings-item">
+        <div class="settings-text">
+          <div class="settings-name">重新获取当前拓扑地图</div>
+          <div class="settings-desc">从 RCS 重新导出当前地图，并刷新车号→车型缓存（举升按钮按车型显示）</div>
+        </div>
+        <NButton
+          size="small"
+          type="primary"
+          secondary
+          :loading="refreshingMap"
+          :disabled="!mapCode"
+          @click="refetchCurrentMap"
+        >
+          获取
+        </NButton>
+      </div>
+    </NModal>
   </div>
 </template>
 
@@ -2489,6 +2559,35 @@ onBeforeUnmount(() => {
 
 .map-select {
   width: 230px;
+}
+
+.settings-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--n-border-color, rgba(125, 125, 125, 0.18));
+}
+
+.settings-item:last-child {
+  border-bottom: none;
+}
+
+.settings-text {
+  min-width: 0;
+}
+
+.settings-name {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.settings-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--n-text-color-3, #777);
+  line-height: 1.5;
 }
 
 .robot-select {
@@ -2897,10 +2996,6 @@ onBeforeUnmount(() => {
 
   .map-group .tool-label,
   .robot-group .tool-label {
-    display: none;
-  }
-
-  .map-group .map-refresh {
     display: none;
   }
 

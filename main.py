@@ -71,6 +71,11 @@ def main():
         "exmq", help="运行EXMQ(MQTT)更新以刷新Redis地图信息"
     )
 
+    # run udp
+    run_subparsers.add_parser(
+        "udp", help="运行 RCS 监控 UDP(RCS$) 更新以刷新Redis地图信息"
+    )
+
     # run rabbitmq
     run_subparsers.add_parser("rabbitmq", help="运行RabbitMQ更新服务器")
 
@@ -285,6 +290,12 @@ def main():
             from util.net.exmq import Exmq_info_update
 
             Exmq_info_update()
+
+        # -- run udp --
+        case ("run", "udp"):
+            from util.net.rcs_udp_monitor import Udp_info_update
+
+            Udp_info_update()
 
         # -- run rabbitmq --
         case ("run", "rabbitmq"):

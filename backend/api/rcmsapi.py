@@ -34,10 +34,15 @@ def get_redis_and_rdstag():
     return rdstag
 
 
-# 实时状态数据源：zeromq（RCS 机器人消息端口）/ exmq（RCS EXMQ MQTT）
-REALTIME_SOURCES = ("zeromq", "exmq")
+# 实时状态数据源：zeromq（RCS 机器人消息端口）/ exmq（RCS EXMQ MQTT）/
+# udp（RCS 监控 UDP RCS$ 流，无需 MQTT 账号）
+REALTIME_SOURCES = ("zeromq", "exmq", "udp")
 DEFAULT_REALTIME_SOURCE = "zeromq"
-SOURCE_LABELS = {"zeromq": "ZeroMQ", "exmq": "EXMQ"}
+SOURCE_LABELS = {
+    "zeromq": "ZeroMQ",
+    "exmq": "EXMQ",
+    "udp": "UDP 监控流",
+}
 
 
 def source_label(source: str | None) -> str:
@@ -45,12 +50,13 @@ def source_label(source: str | None) -> str:
 
 
 def get_configured_realtime_source() -> str:
-    """读取 [realtime] source，非法值回退 zeromq。"""
-    source = str(cfg.get("realtime.source") or DEFAULT_REALTIME_SOURCE).strip().lower()
-    if source not in REALTIME_SOURCES:
-        print(f"未知实时数据源 {source!r}，回退 {DEFAULT_REALTIME_SOURCE}")
-        return DEFAULT_REALTIME_SOURCE
-    return source
+    """读取 [realtime] source。
+
+    空值才回退默认值；未知值原样返回，由启动流程明确报错，避免把拼错的
+    数据源静默降级成 ZeroMQ 去连错误的端口。
+    """
+    source = str(cfg.get("realtime.source") or "").strip().lower()
+    return source or DEFAULT_REALTIME_SOURCE
 
 
 # 工具函数：检查进程是否存在
@@ -125,6 +131,12 @@ def check_and_clean_zombie_process():
 
 def _validate_source_config(source: str) -> str | None:
     """启动前校验数据源配置，返回错误文本或 None。"""
+    if source == "udp":
+        from util.net.rcs_udp_monitor import get_configured_target
+
+        if get_configured_target() is None:
+            return "UDP 监控流地址未配置（rcms.monitor_udp_host 或 rcms.host）"
+        return None
     if source != "exmq":
         return None
     host = str(cfg.get("EXMQ.host") or "").strip()
@@ -154,6 +166,15 @@ def _spawn_realtime_process(target: str) -> dict:
             kwargs={"show_count": False},
             daemon=True,
         )
+    elif target == "udp":
+        # 常驻接收 RCS$ 监控流，同样不需要构建 RCMS 缓存
+        from util.net.rcs_udp_monitor import Udp_info_update
+
+        process = multiprocessing.Process(
+            target=Udp_info_update,
+            kwargs={"show_count": False},
+            daemon=True,
+        )
     else:
         process = multiprocessing.Process(
             target=start_map_update_process,
@@ -180,7 +201,10 @@ def ensure_realtime_started(source: str | None = None) -> dict:
     target = str(source or get_configured_realtime_source()).strip().lower()
     if target not in REALTIME_SOURCES:
         return {
-            "message": f"错误: 不支持的实时数据源 {target}",
+            "message": (
+                f"错误: 不支持的实时数据源 {target}"
+                f"（可选：{' / '.join(REALTIME_SOURCES)}）"
+            ),
             "pid": None,
             "source": target,
             "success": False,
@@ -332,6 +356,15 @@ def check_and_manage_realtime_process(has_active_websocket=False, timeout=False)
     """检查并管理实时更新进程状态（按配置的数据源）。"""
     running, info, _, _, _ = check_and_clean_zombie_process()
     configured = get_configured_realtime_source()
+
+    if configured not in REALTIME_SOURCES:
+        return {
+            "message": (
+                f"错误: 不支持的实时数据源 {configured}"
+                f"（可选：{' / '.join(REALTIME_SOURCES)}）"
+            ),
+            "source": configured,
+        }
 
     if has_active_websocket:
         if running:
@@ -827,8 +860,8 @@ def update_config(
         skipped = []
         for key, value in config_data.items():
             if _is_sensitive_key(str(key).split(".")[-1]) and value == "":
-                # 读取时敏感字段被抹成空串，所以"空串"只代表没改，不能当成"清空密码"。
-                # 真要清除某项，请显式传 null。
+                # 空串一律视为"没改"：旧页面仍可能按老的"敏感字段回空"逻辑提交，
+                # 不能把它们当成"清空密码"。真要清除某项，请显式传 null。
                 skipped.append(key)
                 continue
             if _is_sensitive_key(str(key).split(".")[-1]) and value is None:
@@ -873,36 +906,33 @@ def _filter_sensitive(data):
     return data
 
 
-def _redact_secrets(data, prefix="", acc=None):
-    """把敏感字段的**值**抹掉但保留键，同时记下哪些键原本有值。
-
-    为什么本机也要抹：设置页把整个 config 一次性发给浏览器，明文密钥就在
-    F12 / Network / 任何一处 XSS 里躺着 —— 输入框 type="password" 只是不打字出来，
-    值早就在页面里了。工厂内网人人能开这个页面，等于共享一份所有系统的密码。
-
-    保留键是为了让设置页还能渲染这一项；``secrets_set`` 让界面能说"已配置，
-    留空表示不修改"。
-    """
+def _collect_secrets(data, prefix="", acc=None):
+    """收集哪些敏感键有值，``secrets_set`` 给设置页做"未设置"占位提示。"""
     if acc is None:
         acc = []
     if isinstance(data, dict):
-        out = {}
         for k, v in data.items():
             path = f"{prefix}.{k}" if prefix else str(k)
             if _is_sensitive_key(str(k)):
-                if v not in (None, "", [], {}, ""):
+                if v not in (None, "", [], {}):
                     acc.append(path)
-                out[k] = [] if isinstance(v, list) else ("" if isinstance(v, str) or v is None else "")
             else:
-                out[k] = _redact_secrets(v, path, acc)
-        return out
-    if isinstance(data, list):
-        return [_redact_secrets(item, prefix, acc) for item in data]
-    return data
+                _collect_secrets(v, path, acc)
+    elif isinstance(data, list):
+        for item in data:
+            _collect_secrets(item, prefix, acc)
+    return acc
 
 
 def _is_localhost(request: Request) -> bool:
-    """判断请求是否来自本机"""
+    """判断请求是否来自本机。
+
+    带转发头（X-Forwarded-For / X-Real-IP / Forwarded）的请求按远程处理：反代
+    哪怕跑在本机，来源也是别的客户端，不能继承明文密码下发与改配置这两道闸门。
+    """
+    headers = request.headers
+    if headers.get("x-forwarded-for") or headers.get("x-real-ip") or headers.get("forwarded"):
+        return False
     client_host = request.client.host if request.client else None
     return client_host in {"127.0.0.1", "::1", "localhost"}
 
@@ -913,22 +943,20 @@ def get_config(
     key: str | None = None,
     keys: str | None = None,
 ):
-    """获取配置项。**敏感字段的值一律不下发**（本机也一样），只回"配没配"。"""
+    """获取配置项。敏感字段（密码/密钥）只在本机下发明文，远程连键都不给。"""
     try:
-        secrets: list[str] = []
-
         if keys:
             key_list = [k.strip() for k in keys.split(",") if k.strip()]
             config_data = {}
             for k in key_list:
                 config_data[k] = cfg.get(k)
-            # 非本机连键都不给（老行为）；本机保留键但抹掉值，设置页才渲染得出来
+            # 非本机连键都不给（老行为）；本机原样返回，设置页直接显示明文
             if not _is_localhost(request):
                 return {"message": "success", "data": _filter_sensitive(config_data)}
             return {
                 "message": "success",
-                "data": _redact_secrets(config_data, "", secrets),
-                "secrets_set": secrets,
+                "data": config_data,
+                "secrets_set": _collect_secrets(config_data),
             }
 
         if key:
@@ -937,18 +965,14 @@ def get_config(
             value = cfg.get(key)
             if not _is_localhost(request):
                 value = _filter_sensitive(value)
-            elif _is_sensitive_key(key.split(".")[-1]):
-                return {
-                    "message": "success",
-                    "data": {key: [] if isinstance(value, list) else ""},
-                    "secrets_set": [key] if value not in (None, "", [], {}) else [],
-                }
             return {"message": "success", "data": {key: value}}
 
+        if not _is_localhost(request):
+            return {"message": "success", "data": _filter_sensitive(cfg.data)}
         return {
             "message": "success",
-            "data": _filter_sensitive(cfg.data) if not _is_localhost(request) else _redact_secrets(cfg.data, "", secrets),
-            "secrets_set": secrets,
+            "data": cfg.data,
+            "secrets_set": _collect_secrets(cfg.data),
         }
     except Exception as e:
         return {"message": "error", "errors": [str(e)]}

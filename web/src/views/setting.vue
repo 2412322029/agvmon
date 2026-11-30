@@ -294,10 +294,9 @@
                     <n-select v-else-if="field.key === 'realtime.source'" v-model:value="editData[field.key]"
                       :options="realtimeSourceOptions" size="small" :disabled="!isLocalhost" />
 
-                    <!-- 字符串（密钥类字段默认打码，点眼睛才显示） -->
+                    <!-- 字符串（本机明文可见；远程只读且后端不下发值） -->
                     <n-input v-else-if="field.type === 'str'" v-model:value="editData[field.key]" size="small"
-                      :type="isSecretKey(field.key) ? 'password' : 'text'"
-                      :show-password-on="isSecretKey(field.key) ? 'click' : undefined"
+                      :type="isSecretKey(field.key) && !isLocalhost ? 'password' : 'text'"
                       :placeholder="isSecretKey(field.key) ? secretPlaceholder(field.key) : ''"
                       :disabled="!isLocalhost" />
 
@@ -579,6 +578,7 @@ function triggerFileInput() { fileInputRef.value?.click() }
 
 const realtimeSourceOptions = [
   { label: 'EXMQ（RCS 4.x MQTT）', value: 'exmq' },
+  { label: 'UDP 监控流（RCS$ 8990，无需 MQTT）', value: 'udp' },
   { label: 'ZeroMQ（仅兼容旧 RCS 3.x）', value: 'zeromq' },
 ]
 
@@ -695,25 +695,25 @@ async function resetBg() {
 // ── 字段元数据 ──────────────────────────────────────────────
 const FIELD_META = {
   'log_level': { label: '日志级别', desc: 'Python logging 输出等级', hint: 'DEBUG / INFO / WARNING / ERROR' },
-  'zmq_auto': { label: '实时数据自动启停', desc: '有 WebSocket 连接时自动启动实时数据源（EXMQ），无连接超时后自动停止' },
+  'zmq_auto': { label: '实时数据自动启停', desc: '有 WebSocket 连接时自动启动当前配置的实时数据源，无连接超时后自动停止' },
   'zmq_auto_kill_timedelta': { label: '自动停止延迟', desc: '所有 WebSocket 断开后等待此分钟数，再终止实时数据进程' },
-  'realtime.source': { label: '实时数据源', desc: 'RCS 4.x 使用 EXMQ；ZeroMQ 仅用于兼容旧 3.x 系统', hint: 'exmq / zeromq' },
+  'realtime.source': { label: '实时数据源', desc: 'EXMQ 走 MQTT；UDP 直接接收 RCS 监控流（封锁区/机器人状态，无需 MQTT 账号）；ZeroMQ 仅用于兼容旧 3.x 系统', hint: 'exmq / udp / zeromq' },
   'EXMQ.host': { label: 'EXMQ 地址', desc: 'EXMQ MQTT broker 的主机名或 IP' },
   'EXMQ.port': { label: 'EXMQ 端口', desc: 'EXMQ MQTT broker 端口', hint: '默认 32106' },
   'EXMQ.username': { label: 'EXMQ 用户名', desc: 'MQTT 登录用户名' },
-  'EXMQ.password': { label: 'EXMQ 密码', desc: 'MQTT 登录密码，非本机访问时隐藏' },
+  'EXMQ.password': { label: 'EXMQ 密码', desc: 'MQTT 登录密码，本机明文可见，远程隐藏' },
   'EXMQ.topic': { label: 'EXMQ 订阅主题', desc: '机器人状态 topic 通配符', hint: 'pubmsg/amr/#' },
 
   'rcms.host': { label: 'RCS 4.x Portal 地址', desc: 'RCS 4.x 统一登录地址，如 https://host/portal/', hint: 'http(s)://host[:port]' },
   'rcms.wcs_rest_api': { label: 'WCS REST API', desc: '旧 WCS 仓储控制系统接口地址（扩展工具使用）', hint: 'http(s)://host:port' },
   'rcms.wcs_log_base': { label: 'WCS 日志服务', desc: '旧 WCS 日志查询服务地址（扩展工具使用）', hint: 'http(s)://host:port' },
   'rcms.map_code': { label: '默认地图代码', desc: '首页/地图监控默认加载的地图，如 BB' },
-  'rcms.monitor_udp_enabled': { label: '封锁区 UDP 采样', desc: 'EXMQ 实时数据不含封锁区；启用后由实时进程周期性通过 UDP 采集封锁区，用于地图监控显示红色封锁区域' },
-  'rcms.monitor_udp_host': { label: '封锁区 UDP 地址', desc: 'RCS 监控服务地址（UDP RCS$ 报文的来源），通常是 RCS 服务器 IP', hint: '如 192.168.6.24' },
-  'rcms.monitor_udp_port': { label: '封锁区 UDP 端口', desc: 'RCS 监控服务注册端口', hint: '默认 8990' },
-  'rcms.monitor_udp_interval': { label: '封锁区采样间隔', desc: '使用 EXMQ 实时数据时，每隔多少秒通过 UDP 采样一次封锁区；连续收不到报文时按指数退避，最长 120 秒；其余时间不再常驻监听', hint: '单位：秒，默认 15' },
+  'rcms.monitor_udp_enabled': { label: '封锁区 UDP 采样', desc: 'EXMQ 实时数据不含封锁区，启用后由 EXMQ 实时进程周期性通过 UDP 采集；数据源选择 udp 时则由常驻 UDP 源持续接收（无需采样）' },
+  'rcms.monitor_udp_host': { label: 'UDP 监控服务地址', desc: 'RCS 监控服务地址（UDP RCS$ 报文的来源），通常是 RCS 服务器 IP；数据源选择 udp 时也使用该地址', hint: '如 192.168.6.24' },
+  'rcms.monitor_udp_port': { label: 'UDP 监控服务端口', desc: 'RCS 监控服务注册端口', hint: '默认 8990' },
+  'rcms.monitor_udp_interval': { label: '封锁区采样间隔', desc: '使用 EXMQ 实时数据时，每隔多少秒通过 UDP 采样一次封锁区；连续收不到报文时按指数退避，最长 120 秒。数据源选择 udp 时常驻接收，不使用该间隔', hint: '单位：秒，默认 15' },
   'rcms.username': { label: 'RCS 4.x 用户名', desc: '登录 RCS Portal 的账号' },
-  'rcms.password': { label: 'RCS 4.x 密码', desc: '登录 RCS Portal 的密码，非本机访问时隐藏' },
+  'rcms.password': { label: 'RCS 4.x 密码', desc: '登录 RCS Portal 的密码，本机明文可见，远程隐藏' },
 
   'redis.host': { label: 'Redis 地址', desc: 'Redis 服务器 IP 或主机名' },
   'redis.port': { label: 'Redis 端口', desc: 'Redis 服务器端口号', hint: '1-65535' },
@@ -724,7 +724,7 @@ const FIELD_META = {
   'web.workers': { label: '工作进程数', desc: 'uvicorn worker 数量，超过一个会有多进程数据不一致问题', hint: '建议 1-4' },
 
   'agv.usernames': { label: 'AGV SSH 用户名', desc: 'SSH 连接 AGV 小车时依次尝试的用户名列表' },
-  'agv.passwords': { label: 'AGV SSH 密码', desc: 'SSH 连接 AGV 小车时依次尝试的密码列表，非本机隐藏' },
+  'agv.passwords': { label: 'AGV SSH 密码', desc: 'SSH 连接 AGV 小车时依次尝试的密码列表，本机明文可见，远程隐藏' },
 
   'agvlog.parser': { label: 'AGV 日志解析器', desc: '默认Python的解析实现、跨平台；exe: 备选实现，调用原 parsezlib_2_7_8.exe（仅 Windows 携带，Linux 包不含该文件且自动回退 Python 实现）', hint: 'python / exe' },
 
@@ -747,7 +747,7 @@ const FIELD_META = {
 
   'user_script.enabled': { label: '启用用户脚本', desc: '关闭后用户脚本接口一律返回 403' },
   'user_script.allow_remote': { label: '允许远程调用', desc: '默认仅允许本机调用；开启后非本机调用必须携带正确的 API Key' },
-  'user_script.api_key': { label: 'API Key', desc: '远程调用时校验的请求头 X-API-Key，留空表示拒绝一切远程调用' },
+  'user_script.api_key': { label: 'API Key', desc: '远程调用时校验的请求头 X-API-Key，留空表示拒绝一切远程调用；本机明文可见' },
   'user_script.timeout_ms': { label: '执行超时(ms)', desc: '单次脚本执行的墙钟超时，超时直接终止子进程', hint: '50 - 60000' },
   'user_script.max_memory_mb': { label: '内存上限(MB)', desc: 'Lua 解释器可分配的内存硬上限', hint: '8 - 1024' },
   'user_script.max_payload_kb': { label: '请求体上限(KB)', desc: '提交脚本时请求体（含源码）的体积上限', hint: '1 - 8192' },
@@ -774,7 +774,7 @@ const FIELD_META = {
   'ai.enabled': { label: '启用 AI 助手', desc: '关闭后 /api/ai/* 一律返回 403，菜单里的问题也不再被回答' },
   'ai.base_url': { label: '接口地址', desc: '任何 OpenAI 兼容端点均可：火山方舟 https://ark.cn-beijing.volces.com/api/v3、DeepSeek https://api.deepseek.com/v1、本地 Ollama http://127.0.0.1:11434/v1', hint: 'https://host/v1' },
   'ai.model': { label: '模型名', desc: '填端点支持的模型 ID 或推理接入点 ID（如 ep-xxx）' },
-  'ai.api_key': { label: 'API Key', desc: '调用模型服务的密钥，只在保存后写进 config.toml，不会回传给页面' },
+  'ai.api_key': { label: 'API Key', desc: '调用模型服务的密钥，保存在 config.toml；本机设置页明文可见，远程不下发' },
   'ai.allow_write': { label: '允许 AI 下发指令', desc: '默认只读：AI 只能查询车辆、任务、日志、地图。开启后才可以派单、取消任务、改配置（危险接口仍需逐次确认）' },
   'ai.require_confirm': { label: '危险操作需确认', desc: '动车、取消任务、清日志、改配置这类接口，AI 发起后会在对话页弹出确认，你点"确认执行"才真的下发' },
   'ai.allow_remote': { label: '允许远程调用 AI 接口', desc: '默认仅本机浏览器可用。从别的电脑打开本页要用 AI，需要开启并设置远程 API Key' },
@@ -894,6 +894,10 @@ const SECTION_SUBCATEGORY = {
 const KEY_SUBCATEGORY = {
   'rcms.wcs_rest_api': 'WCS 扩展',
   'rcms.wcs_log_base': 'WCS 扩展',
+  'rcms.monitor_udp_enabled': '监控数据UDP',
+  'rcms.monitor_udp_host': '监控数据UDP',
+  'rcms.monitor_udp_port': '监控数据UDP',
+  'rcms.monitor_udp_interval': '监控数据UDP',
   'zmq_auto': '实时数据',
   'zmq_auto_kill_timedelta': '实时数据',
 }
@@ -901,6 +905,7 @@ const SUBCATEGORY_META = {
   'RCS Portal': { order: 0, desc: 'Portal 登录地址、账号与默认地图' },
   '实时数据': { order: 1, desc: '机器人实时状态源与自动启停策略' },
   'EXMQ (MQTT)': { order: 2, desc: 'RCS 4.x 机器人状态消息队列' },
+  '监控数据UDP': { order: 3, desc: 'RCS 监控服务的 RCS$ 报文：封锁区、机器人状态/路径与有效车数' },
 
   'Web 服务': { order: 10, desc: 'HTTP 监听地址、端口与进程数' },
   'Redis': { order: 11, desc: '聊天记录等缓存的存储位置' },
@@ -1200,7 +1205,7 @@ async function loadConfig() {
       for (const k of Object.keys(editData)) delete editData[k]
       Object.assign(editData, flat)
       originalData.value = JSON.parse(JSON.stringify(flat))
-      // 敏感字段的值后端已经不下发，这里只拿到"配没配"，用于占位提示
+      // 敏感字段本机直接返回明文；secrets_set 只在未配置时用于占位提示
       secretKeys.value = new Set(data.secrets_set || [])
     } else {
       message.error('加载配置失败')

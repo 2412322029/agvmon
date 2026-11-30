@@ -10,7 +10,7 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 | ASGI 服务器 | uvicorn |
 | 前端 | Vue 3 + Vite 8 + Naive UI |
 | 代码编辑器 | Monaco Editor（VS Code 内核，用户脚本页按需加载） |
-| 消息队列 | ZeroMQ / EXMQ(MQTT)（实时状态，可配置切换）、RabbitMQ（任务队列） |
+| 消息队列 | ZeroMQ / EXMQ(MQTT) / UDP 监控流（实时状态，可配置切换）、RabbitMQ（任务队列） |
 | 缓存/存储 | Redis / SQLite |
 | 数据解析 | lxml (XML)、orjson (JSON) |
 | 用户脚本沙箱 | lupa（Lua 5.5）+ 独立 worker 子进程 + 宿主代理外部 HTTP |
@@ -125,8 +125,9 @@ host = "192.168.1.100"
 rcms_url = "http://192.168.1.100:8080"
 mapcode = "your_map_code"
 
-# 封锁区不在 EXMQ/MQTT 中：实时进程按间隔通过 UDP 采样（不常驻监听；
-# 连续收不到报文时指数退避，最长 120 秒）
+# 封锁区不在 EXMQ/MQTT 中，由 RCS 监控服务的 UDP RCS$ 报文下发。
+# 使用 EXMQ 实时源时按间隔采样（不常驻监听；连续收不到报文时指数退避，
+# 最长 120 秒）；实时源选择 udp 时常驻接收，持续刷新机器人状态与封锁区。
 monitor_udp_enabled = true
 monitor_udp_host = "192.168.1.100"
 monitor_udp_port = 8990
@@ -141,7 +142,8 @@ db = 0
 host = "0.0.0.0"
 port = 8000
 
-# 实时数据源：zeromq | exmq；同一时间只运行一个
+# 实时数据源：zeromq | exmq | udp；同一时间只运行一个
+# udp 直接接收 RCS 监控服务的 RCS$ 报文（默认 8990），不需要 MQTT 账号
 [realtime]
 source = "zeromq"
 
@@ -179,6 +181,8 @@ python main.py run web
 agvmon run zeromq
 # 或使用 EXMQ (MQTT)
 agvmon run exmq
+# 或直接接收 RCS 监控 UDP 流（无需 MQTT 账号）
+agvmon run udp
 
 # 构建地图缓存
 agvmon build raw
@@ -437,6 +441,7 @@ run:
   web        启动 FastAPI Web 服务
   zeromq     启动 ZeroMQ 实时地图更新
   exmq       启动 EXMQ (MQTT) 实时地图更新
+  udp        启动 RCS 监控 UDP (RCS$) 实时地图更新
   rabbitmq   启动 RabbitMQ 消息消费
 
 tools:

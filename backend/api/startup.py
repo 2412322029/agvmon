@@ -143,8 +143,9 @@ def setup_startup_event(app: FastAPI):
         # 只刷新轻量缓存；完整拓扑地图按需加载，避免重复解析大 JSON
         rapi.build_from_cache(include_map=False)
 
-        # 封锁区由 EXMQ 实时数据进程按 rcms.monitor_udp_interval
-        # 周期性通过 UDP 采样（见 util/net/exmq.py），这里不再常驻监听。
+        # 封锁区由实时数据进程提供：source=exmq 时按 rcms.monitor_udp_interval
+        # 周期性通过 UDP 采样，source=udp 时由该进程常驻接收（见
+        # util/net/rcs_udp_monitor.py），这里不再常驻监听。
 
         # 启动 gossip 节点（独立线程）
         threading.Thread(

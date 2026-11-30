@@ -9,6 +9,7 @@ RCS 4.x 导出的拓扑地图是 JSON（``mapInfo`` / ``pointList`` / ``edgeList
 
 - ``GET /api/json_topology/list``             列出 RCS 4.x 地图（失败时回退本地缓存）
 - ``GET /api/json_topology/raw?map_id=...``   读取指定地图 JSON 原文
+- ``POST /api/json_topology/refresh``         重新导出当前地图并刷新车型缓存
 - ``GET /api/json_topology/map_elements``     地图元素代码 → 名称
 - ``GET /api/json_topology/amr_types``        机器人类型 → 名称 / 类别 / 尺寸
 
@@ -365,6 +366,91 @@ def get_json_topology_raw(
         media_type="application/json",
         headers={"Cache-Control": "no-cache", "X-Map-File": quote(path.name, safe="")},
     )
+
+
+def _write_devicelist_cache(items: list[dict]) -> int:
+    """把 RCS 机器人列表写成 RcmsApi.cache_data 同款 devicelist.json。
+
+    UDP 实时源从这里读 车号→机型（不改实时进程的报文解析），格式与
+    ``RcmsApi.find_device_list_by_elc_map_code`` 保持一致，build_from_cache
+    仍能直接加载。
+    """
+    devicelist = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("amrCode") or "").strip()
+        if not code:
+            continue
+        devicelist.append(
+            {
+                "code": code,
+                "name": item.get("amrName") or code,
+                "typeCode": item.get("typeCode"),
+                "typeName": item.get("typeName"),
+                "mapCode": item.get("currentMapCode") or item.get("mapCode"),
+                "status": item.get("status"),
+                "statusText": item.get("statusText"),
+                "ip": item.get("ip"),
+                "amrCategory": item.get("amrCategory"),
+            }
+        )
+    path = _CACHE_ROOT / _host_dir_name() / "devicelist.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name("devicelist.json.tmp")
+    with tmp_path.open("w", encoding="utf-8") as fp:
+        json.dump(devicelist, fp, indent=2, ensure_ascii=False)
+    tmp_path.replace(path)
+    return len(devicelist)
+
+
+@json_topology_router.post("/refresh")
+def refresh_json_topology_map(
+    map_code: str = Query(..., description="要重新获取的地图代码（mapInfo.mapCode）"),
+):
+    """重新从 RCS 导出当前拓扑地图，并刷新机器人机型缓存。
+
+    车型基本不变，平时实时进程只读本地 devicelist.json；只有这里
+    （地图监控 → 设置 → 重新获取当前拓扑地图）才回源 RCS amr/page。
+    """
+    global _AMR_TYPES_AT
+    code = (map_code or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", code):
+        raise HTTPException(status_code=400, detail="非法地图代码")
+    if not _rcs_reachable():
+        raise HTTPException(status_code=503, detail="RCS 服务不可达，无法重新获取地图")
+
+    started = time.time()
+    path = _fetch_live_map(code)
+    try:
+        refreshed = path.stat().st_mtime >= started - 2.0
+    except OSError:
+        refreshed = False
+    if not refreshed:
+        raise HTTPException(
+            status_code=502,
+            detail="重新获取地图失败（仍保留本地缓存），请稍后重试",
+        )
+
+    robots = 0
+    robot_error = None
+    try:
+        robots = _write_devicelist_cache(_get_api4().find_amr_list(page_size=500))
+    except Exception as exc:
+        robot_error = str(exc)
+        logger.warning("刷新机器人机型缓存失败: %s", exc)
+
+    # 让下次 /amr_types 重新查询，地图按最新机型尺寸绘制
+    with _AMR_TYPES_LOCK:
+        _AMR_TYPES_AT = 0.0
+
+    return {
+        "success": True,
+        "mapCode": code,
+        "mapFile": path.relative_to(_BASE).as_posix(),
+        "robots": robots,
+        "robotError": robot_error,
+    }
 
 
 @json_topology_router.get("/map_elements")

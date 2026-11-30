@@ -218,7 +218,7 @@ DOCS: dict[str, dict[str, Any]] = {
 
     # ── 服务自身 ──
     "realtime_program_info": {
-        "use": "实时数据进程（EXMQ/ZeroMQ）运行状态与信息",
+        "use": "实时数据进程（EXMQ/ZeroMQ/UDP）运行状态与信息",
         "when": "怀疑'数据是不是没刷新/实时监控没数据'，先查它再解释车辆状态",
         "core": True,
     },

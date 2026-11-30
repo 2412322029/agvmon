@@ -9,11 +9,12 @@ host = "https://192.168.6.21"
 wcs_rest_api = "http://172.27.6.43:8090"
 wcs_log_base = "http://172.27.6.45:8096"
 map_code = "BB"
-# 封锁区由 RCS 监控服务的 UDP RCS$ 报文下发；EXMQ 实时进程按间隔周期采样
+# 封锁区由 RCS 监控服务的 UDP RCS$ 报文下发；EXMQ 实时进程按间隔周期采样，
+# 实时数据源选择 udp 时则常驻接收同一地址
 monitor_udp_enabled = true
 monitor_udp_host = "192.168.6.24"
 monitor_udp_port = 8990
-# 采样间隔（秒）：每次注册接收端后短暂采集，不再常驻监听 UDP
+# 采样间隔（秒）：EXMQ 模式下每次注册接收端后短暂采集；udp 模式不使用
 monitor_udp_interval = 15
 username = "twh"
 password = "Hik@123456"
@@ -102,7 +103,8 @@ parser = "python"
 [restart]
 allowed_hosts = []
 
-# 实时数据源：exmq = RCS 4.x EXMQ(MQTT) 消息队列；zeromq 仅兼容旧 RCS 3.x
+# 实时数据源：exmq = RCS 4.x EXMQ(MQTT)；udp = RCS 监控 UDP RCS$ 流（无需
+# MQTT 账号，持续刷新机器人状态/路径与封锁区）；zeromq 仅兼容旧 RCS 3.x
 # 同一时间只运行一个；服务仪表盘与 WebSocket 自动启停按此配置启动
 [realtime]
 source = "exmq"
