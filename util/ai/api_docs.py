@@ -322,18 +322,10 @@ DOCS: dict[str, dict[str, Any]] = {
         "use": "顶升/放下货柜",
         "risk": "物理动作",
     },
-    "cancel_trans_tasks": {
-        "use": "取消 RCS 运输任务",
+    "cancel_task_chain": {
+        "use": "取消 RCS 4.x 任务链：cancel_type=CANCEL 软取消(回区域)，DROP 强制取消",
         "risk": "影响业务任务",
-        "needs": "先 check_soft_cancel 判断能否取消",
-    },
-    "forceCancelTask": {
-        "use": "强制取消任务",
-        "risk": "跳过正常流程，可能留下脏状态",
-    },
-    "resumeAction": {
-        "use": "恢复车辆被暂停的 action",
-        "risk": "改变调度状态",
+        "needs": "task_chain_code；软取消需 area_code/return_task_type，强制取消需 reason",
     },
     "transport": {
         "use": "由缓存端口生成 cmsindexmap（配置重建动作）",

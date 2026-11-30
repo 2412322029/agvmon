@@ -1,28 +1,7 @@
 <script setup>
-import { NButton, NCard, NH3, NModal, NRadioButton, NRadioGroup, NScrollbar, NSpin, NTable, NTag, useDialog, useMessage } from 'naive-ui';
-import { computed, ref, watch } from 'vue';
-import xmlFormat from 'xml-formatter';
+import { NButton, NCard, NForm, NFormItem, NH3, NInput, NModal, NRadioButton, NRadioGroup, NScrollbar, NSelect, NSpin, NSwitch, NTable, NTag, useDialog, useMessage } from 'naive-ui';
+import { computed, reactive, ref, watch } from 'vue';
 const dialog = useDialog()
-// Safe XML formatter that handles errors gracefully
-const safeXmlFormat = (xmlString) => {
-    if (!xmlString) return '';
-    xmlString = xmlString.replace(/&#x27;/g, "'")
-        .replace(/&quot;/g, '"')
-        .replace(/&gt;/g, '>')
-        .replace(/&lt;/g, '<')
-        .replace(/&amp;/g, '&')
-    try {
-        return xmlFormat(xmlString, {
-            collapseContent: true,
-            indentation: '    ',
-            lineSeparator: '\n'
-        });
-    } catch (error) {
-        console.warn('XML formatting error:', error.message);
-        // Return the original string if formatting fails, but with safe HTML escaping
-        return xmlString;
-    }
-};
 const props = defineProps({
     tasks: {
         type: Array,
@@ -47,6 +26,7 @@ const props = defineProps({
 })
 
 const message = useMessage()
+const emit = defineEmits(['task-canceled'])
 const loading = ref(false)
 const error = ref("")
 const internalTasks = ref([])
@@ -55,9 +35,6 @@ const showModal = ref(false)
 const expandedTasks = ref(new Set())
 const subTasksData = ref({})
 const subTasksLoading = ref({})
-const softCancelLoading = ref(false)
-const fCancelLoading = ref(false)
-const resumeActionLoading = ref(false)
 
 // 首页任务查询最多展示最新 30 条
 const taskQueryLimit = 30
@@ -142,33 +119,254 @@ watch(() => props.robotCode, (newRobotCode) => {
     }
 }, { immediate: true });
 
-// 任务状态映射
-const taskStatusMap = {
-    '0': '待分配',
-    '1': '已分配',
+// RCS 4.x 任务状态（0-12）
+const taskStatusTextMap = {
+    '0': '发送异常',
+    '1': '已创建',
     '2': '正在执行',
-    '3': '执行完成',
-    '4': '执行失败',
-    '5': '已取消'
+    '3': '正在发送',
+    '4': '正在取消',
+    '5': '已取消',
+    '7': '已重发',
+    '8': '待重发',
+    '9': '已结束',
+    '10': '被打断',
+    '12': '延迟发送'
 }
 
-// 获取任务状态文本
-const getTaskStatusText = (status) => {
-    return taskStatusMap[status] || status
+const taskStatusTypeMap = {
+    '0': 'error',
+    '1': 'warning',
+    '2': 'success',
+    '3': 'info',
+    '4': 'warning',
+    '5': 'default',
+    '7': 'info',
+    '8': 'warning',
+    '9': 'primary',
+    '10': 'warning',
+    '12': 'info'
 }
+
+// 获取任务状态文本（优先使用 RCS 返回的 taskStatusText）
+const getTaskStatusText = (status) => {
+    return taskStatusTextMap[String(status)] || (status === undefined || status === null ? '-' : String(status))
+}
+
+const taskStatusTextOf = (task) => task?.taskStatusText || getTaskStatusText(task?.taskStatus)
 
 // 获取任务状态对应的标签类型
-const getStatusType = (status) => {
-    const typeMap = {
-        '0': 'warning',  // 待分配
-        '1': 'info',     // 已分配
-        '2': 'success',  // 正在执行
-        '3': 'primary',  // 执行完成
-        '4': 'error',    // 执行失败
-        '5': 'default'   // 已取消
-    }
-    return typeMap[status] || 'default'
+const getStatusType = (status) => taskStatusTypeMap[String(status)] || 'default'
+
+// RCS 4.x 原始字段
+const taskIdOf = (task) => task?.taskChainCode || task?.tranTaskNum || task?.taskId || ''
+const subTaskIdOf = (task) => task?.subTaskCode || task?.subTaskNum || ''
+const taskTypeOf = (task) => task?.taskChainType || task?.processDefName || task?.taskTyp || '-'
+const subTaskTypeOf = (task) => task?.subTaskType || task?.taskNodeType || '未知任务'
+
+const taskStartPointOf = (task) =>
+    task?.startRouteName || task?.startRouteCode || task?.startSlotCode || task?.startSiteCode ||
+    task?.startEqptName || task?.startEqptCode || task?.srcEqName || '-'
+
+const taskEndPointOf = (task) =>
+    task?.endRouteName || task?.endRouteCode || task?.endSlotCode || task?.endSiteCode ||
+    task?.endEqptName || task?.endEqptCode || task?.desEqName || '-'
+
+function taskStartTimeText(task) {
+    const start = task?.createTime || task?.sendTaskTime || task?.dateCr
+    return start ? (timeAgo(start) || start) : '-'
 }
+
+function taskEndTimeText(task) {
+    const end = task?.endTime || task?.dateChg
+    return end ? (timeAgo(end) || end) : '进行中'
+}
+
+function taskStartTimeRaw(task) {
+    return task?.createTime || task?.sendTaskTime || task?.dateCr || '-'
+}
+
+function taskEndTimeRaw(task) {
+    return task?.endTime || task?.dateChg || '进行中'
+}
+
+function parseJsonObject(value) {
+    if (!value) return null
+    if (typeof value === 'object') return value
+    try {
+        return JSON.parse(value)
+    } catch {
+        return null
+    }
+}
+
+// 字段名中文说明（未列出的字段直接显示原字段名）
+const fieldLabels = {
+    taskChainCode: '任务链编号',
+    businessKey: '业务键',
+    piCode: '流程实例 ID',
+    taskChainType: '任务链类型',
+    processDefName: '流程名称',
+    processDefId: '流程定义 ID',
+    taskGroupCode: '任务组',
+    groupSeq: '组序号',
+    seqTask: '顺序任务',
+    parentTaskCode: '父任务',
+    seqId: '序号',
+    amrCode: '机器人',
+    mapCode: '地图',
+    taskStatus: '任务状态码',
+    taskStatusText: '任务状态',
+    maxTime: '最大耗时',
+    priority: '优先级',
+    taskGenParam: '任务生成参数',
+    sendTaskTime: '下发时间',
+    taskStartTime: '开始时间',
+    loadItemTime: '载货时间',
+    endTime: '结束时间',
+    createTime: '创建时间',
+    updateTime: '更新时间',
+    timeout: '超时',
+    existStartSubTask: '存在开始子任务',
+    existCancelingSubTask: '存在取消中子任务',
+    taskCancelParam: '取消参数',
+    cancelReason: '取消原因',
+    startSlotCode: '起点货位',
+    endSlotCode: '终点货位',
+    needHistory: '需要历史',
+    migrate: '迁移',
+    needLink: '需要链接',
+    strategyValue: '策略值',
+    dataLabel: '数据标签',
+    carrierCode: '载具编号',
+    startRouteType: '起点类型',
+    startRouteCode: '起点代码',
+    endRouteType: '终点类型',
+    endRouteCode: '终点代码',
+    traceId: '追踪 ID',
+    createUser: '创建用户',
+    crossMapResources: '跨图资源',
+    startRouteName: '起点名称',
+    endRouteName: '终点名称',
+    startEqptCode: '起点设备代码',
+    endEqptCode: '终点设备代码',
+    startEqptName: '起点设备',
+    endEqptName: '终点设备',
+    subTaskCode: '子任务编号',
+    taskNodeType: '节点类型',
+    subTaskType: '子任务类型',
+    itemCode: '物料编号',
+    applyStatus: '申请状态码',
+    applyStatusText: '申请状态',
+    startSiteCode: '起点站点',
+    endSiteCode: '终点站点',
+    endMapCode: '终点地图',
+    subTaskMsg: '子任务消息',
+    subTaskMsgDesc: '消息字段解析',
+    amrCategory: '机器人类别',
+    amrType: '机器人类型',
+    amrTypeText: '机器人类型名称',
+    carrierType: '载具类型',
+    carrierTypeText: '载具类型名称',
+    carrierCategory: '载具类别',
+    carrierCategoryText: '载具类别名称',
+    nodeId: '节点 ID',
+    nodeName: '节点名称',
+    orgCode: '组织编码',
+    remark: '备注',
+    assign: '指定',
+    interrupt: '打断',
+    cancelSubTaskCode: '被取消子任务',
+    cancelType: '取消类型',
+    cancelTypeText: '取消类型名称',
+    switchSubTaskCode: '切换子任务',
+    temporaryCarrier: '临时载具',
+    labelValue: '标签值',
+    notifyEventCode: '通知事件',
+    notifyEvents: '通知事件列表',
+    notifyFlag: '通知标志',
+    notifySystems: '通知系统',
+    subTaskGenParam: '子任务生成参数',
+    startSlotCategory: '起点货位类别',
+    endSlotCategory: '终点货位类别',
+    startSlotName: '起点货位名称',
+    endSlotName: '终点货位名称',
+    startStackCode: '起点堆垛',
+    endStackCode: '终点堆垛',
+}
+
+const detailHiddenKeys = new Set(['subTaskMsgDesc'])
+const secretKeyPattern = /^(authorization|token|accessToken|refreshToken|password|longPwd|secret|apiKey|api_key)$/i
+
+function redactSecrets(value) {
+    if (Array.isArray(value)) return value.map(redactSecrets)
+    if (value && typeof value === 'object') {
+        const out = {}
+        for (const [key, item] of Object.entries(value)) {
+            out[key] = secretKeyPattern.test(key) ? '***' : redactSecrets(item)
+        }
+        return out
+    }
+    return value
+}
+
+// 任务参数里会带 RCS 内部的 authorization，展示前必须打码
+function maskSecretText(text) {
+    return String(text)
+        .replace(/("?(?:authorization|token|accessToken|refreshToken|password|longPwd|secret|apiKey|api_key)"?\s*[:=]\s*")[^"]*(")/gi, '$1***$2')
+        .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer ***')
+}
+
+function isJsonLike(value) {
+    if (value && typeof value === 'object') return true
+    if (typeof value !== 'string') return false
+    const text = value.trim()
+    if (!((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']')))) return false
+    return parseJsonObject(text) !== null
+}
+
+function prettyJson(value) {
+    const parsed = typeof value === 'string' ? parseJsonObject(value) : value
+    if (parsed === null || parsed === undefined) return maskSecretText(value)
+    return maskSecretText(JSON.stringify(redactSecrets(parsed), null, 2))
+}
+
+function formatFieldValue(value) {
+    if (value === null || value === undefined || value === '') return '-'
+    if (typeof value === 'boolean') return value ? '是' : '否'
+    return maskSecretText(String(value))
+}
+
+const detailEntries = computed(() => {
+    const task = selectedTask.value
+    if (!task) return []
+    // 任务生成参数 / 子任务生成参数放到详情最后
+    const lastFields = subTaskIdOf(task) ? ['subTaskGenParam'] : ['taskGenParam']
+    return Object.entries(task)
+        .filter(([key]) => !detailHiddenKeys.has(key))
+        .map(([key, value]) => ({
+            key,
+            label: fieldLabels[key] || key,
+            value,
+            json: isJsonLike(value),
+            wide: isJsonLike(value) || (value !== null && typeof value === 'object') || String(value ?? '').length > 80,
+        }))
+        .sort((a, b) => {
+            const aLast = lastFields.includes(a.key)
+            const bLast = lastFields.includes(b.key)
+            if (aLast === bLast) return 0
+            return aLast ? 1 : -1
+        })
+})
+
+const detailMessageDescriptions = computed(() => {
+    const list = selectedTask.value?.subTaskMsgDesc
+    return Array.isArray(list)
+        ? list.filter(item => item && (item.fieldPath || item.description))
+        : []
+})
+
+const detailTitle = computed(() => (subTaskIdOf(selectedTask.value) ? '子任务详情' : '任务详情'))
 
 // 显示任务详情
 const showTaskDetail = (task) => {
@@ -178,7 +376,7 @@ const showTaskDetail = (task) => {
 
 // 切换任务展开状态
 const toggleExpand = async (task) => {
-    const taskId = task.tranTaskNum || task.taskId
+    const taskId = taskIdOf(task)
     // 实现展开互斥功能 - 同时只能有一个子任务展开
     if (expandedTasks.value.has(taskId)) {
         expandedTasks.value.delete(taskId)
@@ -226,7 +424,7 @@ const loadSubTasks = async (taskId) => {
 
 // 检查任务是否已展开
 const isExpanded = (task) => {
-    const taskId = task.tranTaskNum || task.taskId
+    const taskId = taskIdOf(task)
     return expandedTasks.value.has(taskId)
 }
 
@@ -236,227 +434,206 @@ const showSubTaskDetail = (subTask) => {
     showModal.value = true
 }
 
-// 获取子任务状态对应的标签类型
-const getSubTaskStatusType = (status) => {
-    const typeMap = {
-        '1': 'info',     // 已创建
-        '2': 'success',  // 正在执行
-        '9': 'default',  // 已结束
-        '4': 'error',    // 执行失败
-        '5': 'warning'   // 已取消
+// ── 任务取消（RCS 4.x taskChain/cancel） ──
+const cancelDialogShow = ref(false)
+const cancelMode = ref('CANCEL')
+const cancelLoading = ref(false)
+const cancelOptionsLoading = ref(false)
+const cancelPrecheckLoading = ref(false)
+const cancelOptions = ref({ cancelTypes: {}, returnTaskTypes: {}, reasons: {} })
+const cancelPrecheck = ref({ relationTask: {}, isCMR: false })
+const cancelTask = ref(null)
+const cancelForm = reactive({
+    returnTaskType: '',
+    areaCode: '',
+    reasonType: 'amrAbnormal',
+    reason: '',
+    autoHandleMsg: false,
+    cancelRelationTask: false,
+})
+
+const isMainTask = computed(() => !!selectedTask.value && !subTaskIdOf(selectedTask.value))
+
+const cancelBlockReason = computed(() => {
+    const task = selectedTask.value
+    if (!task || subTaskIdOf(task)) return ''
+    if (!task.taskChainCode) return '当前不是 RCS 4.x 任务链（重启后端后生效）'
+    if (String(task.taskStatus) === '4') return '任务正在取消中'
+    if (String(task.taskStatus) === '5') return '任务已取消'
+    if (String(task.taskStatus) === '9') return '任务已结束，无法取消'
+    if (String(task.existCancelingSubTask || '0') === '1') return '存在取消中的子任务'
+    return ''
+})
+
+const relationTaskCount = computed(() => {
+    const relation = cancelPrecheck.value.relationTask
+    if (!relation) return 0
+    if (Array.isArray(relation)) return relation.length
+    if (typeof relation === 'object') return Object.keys(relation).length
+    return 0
+})
+const hasRelationTask = computed(() => relationTaskCount.value > 0)
+
+const returnTaskTypeOptions = computed(() =>
+    Object.entries(cancelOptions.value.returnTaskTypes || {}).map(([value, label]) => ({ value, label }))
+)
+
+const reasonOptions = computed(() => [
+    ...Object.entries(cancelOptions.value.reasons || {}).map(([value, label]) => ({ value, label })),
+    { value: 'custom', label: '自定义' },
+])
+
+async function loadCancelOptions() {
+    cancelOptionsLoading.value = true
+    try {
+        const response = await fetch('/api/rcs_web/task_cancel_options')
+        const data = await response.json()
+        const payload = data.data || {}
+        cancelOptions.value = {
+            cancelTypes: payload.cancelTypes || {},
+            returnTaskTypes: payload.returnTaskTypes || {},
+            reasons: payload.reasons || {},
+        }
+    } catch (e) {
+        console.error('获取任务取消选项失败：', e)
+    } finally {
+        cancelOptionsLoading.value = false
     }
-    return typeMap[status] || 'default'
+    // RCS 不可达时使用现场默认值，至少保证按钮可用
+    if (!Object.keys(cancelOptions.value.returnTaskTypes).length) {
+        cancelOptions.value.returnTaskTypes = { 'PF-TASK-CANCEL-RETURN': '任务取消-载具回库流程' }
+    }
+    if (!Object.keys(cancelOptions.value.reasons).length) {
+        cancelOptions.value.reasons = { amrAbnormal: 'AMR设备异常', machineAbnormal: '机台设备异常' }
+    }
 }
 
-// 检查任务是否可以软取消
-const checkSoftCancel = async (taskId) => {
+async function precheckTaskCancel(code) {
+    cancelPrecheckLoading.value = true
     try {
-        const response = await fetch('/api/rcs_web/check_soft_cancel', {
+        const response = await fetch('/api/rcs_web/task_cancel_precheck', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                trans_task_nums: taskId
-            })
-        });
-        const data = await response.json();
-        return data;
-    } catch (e) {
-        console.error('检查软取消状态失败：', e);
-        message.error('网络错误：' + e.message);
-        return null;
-    }
-};
-
-// 检查任务是否正在滚动
-const checkIsRolling = async (taskId) => {
-    try {
-        const response = await fetch('/api/rcs_web/check_is_rolling', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                trans_task_nums: taskId
-            })
-        });
-        const data = await response.json();
-        return data;
-    } catch (e) {
-        console.error('检查任务滚动状态失败：', e);
-        message.error('网络错误：' + e.message);
-        return null;
-    }
-};
-
-// 检查开始传输任务
-const checkStartingTransTasks = async (taskId) => {
-    try {
-        const response = await fetch('/api/rcs_web/check_starting_trans_tasks', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                trans_task_nums: taskId
-            })
-        });
-        const data = await response.json();
-        return data;
-    } catch (e) {
-        console.error('检查开始传输任务失败：', e);
-        message.error('网络错误：' + e.message);
-        return null;
-    }
-};
-
-// 取消传输任务
-const cancelTransTasks = async (taskId) => {
-    try {
-        const response = await fetch('/api/rcs_web/cancel_trans_tasks', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                trans_task_nums: taskId,
-                cancel_type: "0",
-                toStationTaskCodes: "" //回区域
-            })
-        });
-        const data = await response.json();
-        return data;
-    } catch (e) {
-        console.error('取消传输任务失败：', e);
-        message.error('错误：' + e.message);
-        return null;
-    }
-};
-
-const forceCancelTask = async () => {
-    fCancelLoading.value = true
-    const taskId = selectedTask.value.tranTaskNum || selectedTask.value.taskId
-    try {
-        const response = await fetch('/api/rcs_web/forceCancelTask', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                taskCode: taskId,
-            })
-        });
-        const data = await response.json();
-        fCancelLoading.value = false
-        message.info(JSON.stringify(data));
-
-        return data;
-    } catch (e) {
-        console.error('取消传输任务失败：', e);
-        message.error('错误：' + e.message);
-        fCancelLoading.value = false
-        return null;
-    } finally {
-        fCancelLoading.value = false
-    }
-};
-const resumeAction = async () => {
-    resumeActionLoading.value = true
-    const agvid = props.robotCode
-    try {
-        const response = await fetch('/api/rcs_web/resumeAction', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                agvid: agvid,
-            })
-        });
-        const data = await response.json();
-        resumeActionLoading.value = false
-        message.info(JSON.stringify(data));
-
-        return data;
-    } catch (e) {
-        console.error('失败：', e);
-        message.error('错误：' + e.message);
-        resumeActionLoading.value = false
-        return null;
-    } finally {
-        resumeActionLoading.value = false
-    }
-};
-// 执行软取消操作
-const performSoftCancel = async () => {
-    softCancelLoading.value = true
-    if (!selectedTask.value) {
-        message.warning('请选择一个任务');
-        softCancelLoading.value = false
-        return;
-    }
-
-    const taskId = selectedTask.value.tranTaskNum || selectedTask.value.taskId;
-    if (!taskId) {
-        message.warning('任务ID不存在');
-        softCancelLoading.value = false
-        return;
-    }
-    try {
-        // 检查任务是否正在滚动
-        const checkResult = await checkIsRolling(taskId);
-        // // 先检查是否可以软取消
-        const rollingResult = await checkSoftCancel(taskId);
-        // // 检查是否是开始传输任务
-        // const startingResult = await checkStartingTransTasks(taskId);
-        // let [checkResult, rollingResult] = await Promise.all([checkIsRolling(taskId), checkSoftCancel(taskId)])
-        let showres = `1. ${checkResult.success ? "没有滚动任务" : checkResult.msg || JSON.stringify(checkResult)}。\n
-        2.${rollingResult.success ? "可以软取消" : rollingResult.msg || JSON.stringify(rollingResult)}。`
-
-        dialog.info({
-            title: 'checkIsRolling & checkSoftCancel',
-            content: showres,
-            positiveText: '确定',
-            negativeText: '取消',
-            draggable: true,
-            onPositiveClick: async () => {
-                message.loading('正在取消...')
-                // 执行取消操作
-                const cancelResult = await cancelTransTasks(taskId);
-                if (cancelResult && cancelResult.success) {
-                    message.success('任务软取消成功');
-                    // 关闭模态框
-                    showModal.value = false;
-                    // 刷新任务列表
-                    if (props.robotCode) {
-                        queryTasksByRobotCode();
-                    }
-                } else {
-                    message.error(cancelResult.msg || JSON.stringify(cancelResult));
-                }
-            },
-            onNegativeClick: () => {
-                message.error('关闭取消')
-            }
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ task_chain_codes: [code] }),
         })
+        const data = await response.json()
+        if (data?.data) {
+            cancelPrecheck.value = {
+                relationTask: data.data.relationTask || {},
+                isCMR: Boolean(data.data.isCMR),
+            }
+        }
     } catch (e) {
-        console.error('执行软取消操作失败：', e);
-        message.error('错误：' + e.message);
-        softCancelLoading.value = false
+        console.error('取消前检查失败：', e)
     } finally {
-        softCancelLoading.value = false
+        cancelPrecheckLoading.value = false
     }
+}
 
+async function openCancelDialog(mode) {
+    const task = selectedTask.value
+    const code = taskIdOf(task)
+    if (!task || !code) {
+        message.warning('任务编号不存在')
+        return
+    }
+    cancelMode.value = mode
+    cancelTask.value = task
+    cancelForm.returnTaskType = ''
+    cancelForm.reasonType = 'amrAbnormal'
+    cancelForm.reason = ''
+    cancelForm.autoHandleMsg = false
+    cancelForm.cancelRelationTask = false
+    const gen = parseJsonObject(task.taskGenParam)
+    const extra = gen?.value?.extra || {}
+    cancelForm.areaCode = String(extra.startAreaCode || extra.endAreaCode || '')
+    cancelPrecheck.value = { relationTask: {}, isCMR: false }
+    cancelDialogShow.value = true
+    await loadCancelOptions()
+    if (!cancelForm.returnTaskType) {
+        cancelForm.returnTaskType = Object.keys(cancelOptions.value.returnTaskTypes)[0] || ''
+    }
+    const reasonKeys = Object.keys(cancelOptions.value.reasons || {})
+    cancelForm.reasonType = reasonKeys[0] || 'custom'
+    await precheckTaskCancel(code)
+}
 
-};
+function resolveCancelReason() {
+    if (cancelMode.value !== 'DROP') return ''
+    if (cancelForm.reasonType === 'custom') return cancelForm.reason.trim()
+    return cancelOptions.value.reasons[cancelForm.reasonType] || cancelForm.reasonType
+}
+
+function confirmCancel() {
+    const code = taskIdOf(cancelTask.value)
+    if (!code) return
+    const areaCode = cancelForm.areaCode.trim()
+    const reason = resolveCancelReason()
+    if (cancelMode.value === 'CANCEL' && !areaCode) {
+        message.warning('请填写回区域')
+        return
+    }
+    if (cancelMode.value === 'DROP' && !reason) {
+        message.warning('请填写取消原因')
+        return
+    }
+    if (cancelMode.value === 'DROP') {
+        dialog.warning({
+            title: '强制取消任务',
+            content: `确认强制取消任务 ${code}？该操作跳过正常回库流程，可能留下脏状态。`,
+            positiveText: '确认取消',
+            negativeText: '再想想',
+            onPositiveClick: () => submitCancel(code, areaCode, reason),
+        })
+        return
+    }
+    submitCancel(code, areaCode, reason)
+}
+
+async function submitCancel(code, areaCode, reason) {
+    cancelLoading.value = true
+    try {
+        const response = await fetch('/api/rcs_web/cancel_task_chain', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                task_chain_code: code,
+                cancel_type: cancelMode.value,
+                area_code: cancelMode.value === 'CANCEL' ? areaCode : '',
+                return_task_type: cancelMode.value === 'CANCEL' ? cancelForm.returnTaskType : '',
+                reason,
+                auto_handle_msg: cancelForm.autoHandleMsg ? 1 : 0,
+                cancel_relation_task: cancelForm.cancelRelationTask ? 1 : 0,
+            }),
+        })
+        const data = await response.json()
+        if (data.success) {
+            message.success(data.message || '已提交取消')
+            cancelDialogShow.value = false
+            showModal.value = false
+            emit('task-canceled')
+            if (props.robotCode) queryTasksByRobotCode()
+        } else {
+            message.error(data.message || '取消任务失败')
+        }
+    } catch (e) {
+        console.error('取消任务失败：', e)
+        message.error('取消任务失败：' + e.message)
+    } finally {
+        cancelLoading.value = false
+    }
+}
 //2026-01-21 01:20:22
 function timeAgo(timestamp) {
     if (!timestamp) {
         return '';
     }
     const now = new Date();
-    const taskTime = new Date(timestamp);
+    // RCS 返回 "2026-11-27 10:04:39.156"，部分浏览器需要把 - 换成 /
+    const taskTime = new Date(String(timestamp).replace(/-/g, '/'));
+    if (Number.isNaN(taskTime.getTime())) {
+        return '';
+    }
     const diff = now - taskTime;
     const diffMinutes = Math.floor(diff / (1000 * 60));
     if (diffMinutes < 1) {
@@ -486,70 +663,78 @@ function timeAgo(timestamp) {
         </div>
 
         <NSpin :show="loading">
-            <NTable v-if="displayTasks.length > 0" :bordered="true" :single-line="false" :striped="true">
+            <NTable v-if="displayTasks.length > 0" :bordered="true" :single-line="false" :striped="true" :scroll-x="520">
                 <thead>
                     <tr>
                         <!-- <th width="50"></th> -->
                         <th>任务类型</th>
-                        <th>机器人</th>
+                        <th>起点 / 终点 / 时间</th>
                         <th>任务状态</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <template v-for="task in displayTasks" :key="task.tranTaskNum || task.taskId || $index">
+                    <template v-for="task in displayTasks" :key="taskIdOf(task) || $index">
                         <tr>
-                            <td>
+                            <td class="task-type-cell">
                                 <span @click="toggleExpand(task)"
                                     :class="['expand-toggle', isExpanded(task) ? 'expanded' : 'collapsed']"
                                     style="cursor: pointer; display: inline-block; padding: 4px 8px;">
                                     {{ isExpanded(task) ? '▼' : '▶' }}
                                 </span>
-                                {{ task.taskTyp || '-' }}
+                                {{ taskTypeOf(task) }}
                             </td>
-                            <td>{{ task.robotCode || '-' }}</td>
+                            <td class="task-route-time">
+                                <div class="route-line" :title="`${taskStartPointOf(task)}  ${taskStartTimeRaw(task)}`">
+                                    <span class="route-flag">起</span>
+                                    <span class="task-point">{{ taskStartPointOf(task) }}</span>
+                                    <span class="task-time-text">{{ taskStartTimeText(task) }}</span>
+                                </div>
+                                <div class="route-line" :title="`${taskEndPointOf(task)}  ${taskEndTimeRaw(task)}`">
+                                    <span class="route-flag">终</span>
+                                    <span class="task-point">{{ taskEndPointOf(task) }}</span>
+                                    <span class="task-time-text">{{ taskEndTimeText(task) }}</span>
+                                </div>
+                            </td>
                             <td>
-                                <NTag :type="getStatusType(task.taskStatus?.toString())" @click="showTaskDetail(task)"
+                                <NTag :type="getStatusType(task.taskStatus)" @click="showTaskDetail(task)"
                                     style="cursor: pointer;" :bordered="false">
-                                    {{ task.taskStatusStr || getTaskStatusText(task.taskStatus?.toString()) }}
+                                    {{ taskStatusTextOf(task) }}
                                 </NTag>
                             </td>
                         </tr>
 
                         <!-- 子任务行 (嵌套在主任务行内) -->
                         <tr v-show="isExpanded(task)">
-                            <td colspan="4" class="sub-task-cell">
+                            <td colspan="3" class="sub-task-cell">
                                 <div class="sub-task-expanded">
                                     <NCard size="small" :bordered="false" class="sub-task-card">
                                         <template #header>
                                             <NH3 prefix="bar" style="margin: 0;">
                                                 <span style="font-size: 12px;">SubTask
-                                                    <n-tag size="small">{{ task.srcEqName?.replace('MF', '') }}</n-tag>
-                                                    to <n-tag size="small">{{ task.desEqName?.replace('MF', '')
-                                                    }}</n-tag>
+                                                    <n-tag size="small">{{ task.startRouteName || task.startRouteCode || '-' }}</n-tag>
+                                                    to <n-tag size="small">{{ task.endRouteName || task.endRouteCode || '-' }}</n-tag>
                                                 </span>
-
                                             </NH3>
                                         </template>
 
-                                        <NSpin :show="subTasksLoading[task.tranTaskNum || task.taskId || '']">
-                                            <div v-if="subTasksData[task.tranTaskNum || task.taskId || '']?.length"
+                                        <NSpin :show="subTasksLoading[taskIdOf(task)]">
+                                            <div v-if="subTasksData[taskIdOf(task)]?.length"
                                                 class="vertical-timeline">
-                                                <div v-for="(subTask, index) in subTasksData[task.tranTaskNum || task.taskId || '']"
-                                                    :key="index" class="timeline-item-vertical"
+                                                <div v-for="(subTask, index) in subTasksData[taskIdOf(task)]"
+                                                    :key="subTask.subTaskCode || index" class="timeline-item-vertical"
                                                     @click="showSubTaskDetail(subTask)">
                                                     <div class="timeline-content-vertical">
                                                         <div class="task-seq"></div>
-                                                        <div class="task-type">#{{ subTask.subTaskSeq || index + 1 }} {{
-                                                            subTask.subTaskTyp || '未知任务' }} <NTag
-                                                                :type="getSubTaskStatusType(subTask.taskStatus)"
+                                                        <div class="task-type">#{{ subTask.seqId || subTask.seqTask || index + 1 }} {{
+                                                            subTaskTypeOf(subTask) }} <NTag
+                                                                :type="getStatusType(subTask.taskStatus)"
                                                                 size="small">
-                                                                {{ subTask.taskStatusStr ||
-                                                                    getTaskStatusText(subTask.taskStatus) }}
+                                                                {{ subTask.taskStatusText || getTaskStatusText(subTask.taskStatus) }}
                                                             </NTag>
                                                         </div>
 
-                                                        <div class="task-num">{{ timeAgo(subTask.dateCr) || '' }}~{{
-                                                            timeAgo(subTask.dateChg) || '' }}
+                                                        <div class="task-num">{{ timeAgo(subTask.createTime || subTask.dateCr) || subTask.createTime || subTask.dateCr || '-' }}~{{
+                                                            timeAgo(subTask.updateTime || subTask.dateChg) || subTask.updateTime || subTask.dateChg || '-' }}
                                                         </div>
                                                     </div>
                                                 </div>
@@ -579,196 +764,116 @@ function timeAgo(timestamp) {
             {{ error }}
         </div>
 
-        <!-- 任务详情模态框 -->
+        <!-- 任务详情模态框：直接展示 RCS 4.x 返回的全部字段 -->
         <NModal v-model:show="showModal" :mask-closable="true" :close-on-esc="true" preset="card"
-            :title="selectedTask?.subTaskNum ? '子任务详情' : '任务详情'"
-            :style="{ width: '90%', maxWidth: '840px', maxHeight: '80vh' }">
-            <NScrollbar style="height: 60vh;">
+            :title="detailTitle"
+            :style="{ width: '90%', maxWidth: '960px', maxHeight: '84vh' }">
+            <NScrollbar style="height: 64vh;">
                 <div v-if="selectedTask" class="task-detail-content">
                     <div class="detail-grid">
-                        <!-- 主任务特有字段 -->
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">任务ID:</div>
-                            <div class="detail-value">{{ selectedTask.tranTaskNum || selectedTask.taskId || '-' }}</div>
-                        </div>
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">任务类型:</div>
-                            <div class="detail-value">{{ selectedTask.taskTyp || '-' }}</div>
-                        </div>
-                        <div class="detail-item">
-                            <div class="detail-label">任务状态:</div>
+                        <div v-for="entry in detailEntries" :key="entry.key"
+                            :class="['detail-item', entry.wide ? 'full-width' : '']">
+                            <div class="detail-label">
+                                {{ entry.label }}
+                                <span class="detail-key">{{ entry.key }}</span>
+                            </div>
                             <div class="detail-value">
-                                <NTag :type="getStatusType(selectedTask.taskStatus?.toString())" :bordered="false">{{
-                                    selectedTask.taskStatusStr || getTaskStatusText(selectedTask.taskStatus?.toString())
-                                }}
-                                </NTag>
+                                <view-json v-if="entry.json" class="json-view">{{ prettyJson(entry.value) }}</view-json>
+                                <span v-else>{{ formatFieldValue(entry.value) }}</span>
                             </div>
-                        </div>
-
-                        <!-- 主任务特有字段 -->
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">载体ID:</div>
-                            <div class="detail-value">{{ selectedTask.carrierId || '-' }}</div>
-                        </div>
-
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">源设备名称:</div>
-                            <div class="detail-value">{{ selectedTask.srcEqName || '-' }}</div>
-                        </div>
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">目标设备名称:</div>
-                            <div class="detail-value">{{ selectedTask.desEqName || '-' }}</div>
-                        </div>
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">用户呼叫码:</div>
-                            <div class="detail-value">{{ selectedTask.userCallCode || '-' }}</div>
-                        </div>
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">用户名:</div>
-                            <div class="detail-value">{{ selectedTask.uname || '-' }}</div>
-                        </div>
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">upDown:</div>
-                            <div class="detail-value">{{ selectedTask.upDown || '-' }}</div>
-                        </div>
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">工作站代码:</div>
-                            <div class="detail-value">{{ selectedTask.wbCode || '-' }}</div>
-                        </div>
-                        <div v-if="!selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">容器代码:</div>
-                            <div class="detail-value">{{ selectedTask.ctnrCode || '-' }}</div>
-                        </div>
-
-                        <div class="detail-item">
-                            <div class="detail-label">机器人代码:</div>
-                            <div class="detail-value">{{ selectedTask.robotCode || '-' }}</div>
-                        </div>
-                        <div class="detail-item">
-                            <div class="detail-label">创建时间:</div>
-                            <div class="detail-value">{{ selectedTask.dateCr || '-' }}</div>
-                        </div>
-                        <div class="detail-item">
-                            <div class="detail-label">修改时间:</div>
-                            <div class="detail-value">{{ selectedTask.dateChg || '-' }}</div>
-                        </div>
-
-                        <!-- 子任务特有字段 -->
-                        <div v-if="selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">子任务编号:</div>
-                            <div class="detail-value">{{ selectedTask.subTaskNum || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.subTaskNum" class="detail-item">
-                            <div class="detail-label">子任务序号:</div>
-                            <div class="detail-value">{{ selectedTask.subTaskSeq || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.mainTaskNum" class="detail-item">
-                            <div class="detail-label">主任务编号:</div>
-                            <div class="detail-value">{{ selectedTask.mainTaskNum || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.mapCode" class="detail-item">
-                            <div class="detail-label">chgRobDate:</div>
-                            <div class="detail-value">{{ selectedTask.chgRobDate || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.startX !== undefined" class="detail-item">
-                            <div class="detail-label">起点X坐标:</div>
-                            <div class="detail-value">{{ selectedTask.startX || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.startY !== undefined" class="detail-item">
-                            <div class="detail-label">起点Y坐标:</div>
-                            <div class="detail-value">{{ selectedTask.startY || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.endX !== undefined" class="detail-item">
-                            <div class="detail-label">终点X坐标:</div>
-                            <div class="detail-value">{{ selectedTask.endX || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.endY !== undefined" class="detail-item">
-                            <div class="detail-label">终点Y坐标:</div>
-                            <div class="detail-value">{{ selectedTask.endY || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.podTyp" class="detail-item">
-                            <div class="detail-label">Pod类型:</div>
-                            <div class="detail-value">{{ selectedTask.podTyp || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.priority" class="detail-item">
-                            <div class="detail-label">优先级:</div>
-                            <div class="detail-value">{{ selectedTask.priority || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.groupFlag !== undefined" class="detail-item">
-                            <div class="detail-label">组标志:</div>
-                            <div class="detail-value">{{ selectedTask.groupFlag || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.needConfirm" class="detail-item">
-                            <div class="detail-label">需要确认:</div>
-                            <div class="detail-value">{{ selectedTask.needConfirm || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.needTrigger" class="detail-item">
-                            <div class="detail-label">需要触发:</div>
-                            <div class="detail-value">{{ selectedTask.needTrigger || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.loopExec" class="detail-item">
-                            <div class="detail-label">循环执行:</div>
-                            <div class="detail-value">{{ selectedTask.loopExec || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.thirdTyp" class="detail-item">
-                            <div class="detail-label">第三方类型:</div>
-                            <div class="detail-value">{{ selectedTask.thirdTyp || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.thirdMethod" class="detail-item">
-                            <div class="detail-label">第三方方法:</div>
-                            <div class="detail-value">{{ selectedTask.thirdMethod || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.thirdUrl" class="detail-item">
-                            <div class="detail-label">第三方URL:</div>
-                            <div class="detail-value">{{ selectedTask.thirdUrl || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.wbCodeName" class="detail-item">
-                            <div class="detail-label">工作台名称:</div>
-                            <div class="detail-value">{{ selectedTask.wbCodeName || '-' }}</div>
-                        </div>
-
-                        <div v-if="selectedTask.dstMapCode" class="detail-item">
-                            <div class="detail-label">via:</div>
-                            <div class="detail-value">{{ selectedTask.via || '-' }}</div>
-                        </div>
-                        <div v-if="selectedTask.taskTypCode" class="detail-item">
-                            <div class="detail-label">任务类型代码:</div>
-                            <div class="detail-value">{{ selectedTask.taskTypCode || '-' }}</div>
-                        </div>
-                        <!-- 任务消息字段 -->
-                        <div v-if="selectedTask.taskMsg" class="detail-item full-width">
-                            <div class="detail-label">任务消息:</div>
-                            <div class="detail-value xml-content">
-                                <pre class="xml-pre"><code>{{ safeXmlFormat(selectedTask.taskMsg || '') }}</code></pre>
-                            </div>
-                        </div>
-                        <!-- 添加软取消按钮 -->
-                        <div v-if="!selectedTask?.subTaskNum && selectedTask" class="soft-cancel-button detail-item">
-                            <n-button type="warning" @click="performSoftCancel"
-                                :disabled="selectedTask?.taskStatus === '3' || selectedTask?.taskStatus === '5' || softCancelLoading"
-                                :loading="softCancelLoading" style="margin: 2px;">
-                                {{ softCancelLoading ? '取消中...' : '软取消任务' }}
-                            </n-button>
-                        </div>
-                        <div v-if="!selectedTask?.subTaskNum && selectedTask" class="soft-cancel-button detail-item">
-                            <n-button type="error" @click="forceCancelTask"
-                                :disabled="selectedTask?.taskStatus === '3' || selectedTask?.taskStatus === '5'"
-                                :loading="fCancelLoading" style="margin-top: 50px;">
-                                {{ fCancelLoading ? '取消中...' : '硬取消任务' }}
-                            </n-button>
-                        </div>
-
-                        <div v-if="!selectedTask?.subTaskNum && selectedTask" class="soft-cancel-button detail-item">
-                            <n-button type="error" @click="resumeAction"
-                                :disabled="selectedTask?.taskStatus === '3' || selectedTask?.taskStatus === '5'"
-                                :loading="fCancelLoading" style="margin-top: 50px;">
-                                {{ fCancelLoading ? '...' : '滚动暂停恢复' }}
-                            </n-button>
                         </div>
                     </div>
 
-                </div>
+                    <div v-if="detailMessageDescriptions.length" class="msg-desc-section">
+                        <div class="detail-section-title">消息字段解析</div>
+                        <NScrollbar x-scrollable style="max-height: 260px;">
+                            <NTable size="small" :bordered="true" :single-line="false">
+                                <thead>
+                                    <tr>
+                                        <th>字段</th>
+                                        <th>说明</th>
+                                        <th>值</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr v-for="(item, index) in detailMessageDescriptions"
+                                        :key="item.fieldPath || index">
+                                        <td class="msg-field">{{ item.fieldPath || '-' }}</td>
+                                        <td>{{ item.description || '-' }}</td>
+                                        <td class="msg-value">{{ maskSecretText(item.value ?? item.formattedLine ?? '-') }}</td>
+                                    </tr>
+                                </tbody>
+                            </NTable>
+                        </NScrollbar>
+                    </div>
+
+                    </div>
             </NScrollbar>
+
+            <template #footer>
+                <div class="task-detail-footer">
+                    <span v-if="isMainTask && cancelBlockReason" class="cancel-block-hint">{{ cancelBlockReason }}</span>
+                    <NButton v-if="isMainTask" type="warning" secondary
+                        :loading="cancelLoading && cancelMode === 'CANCEL'"
+                        :disabled="cancelLoading || !!cancelBlockReason" @click="openCancelDialog('CANCEL')">
+                        软取消任务
+                    </NButton>
+                    <NButton v-if="isMainTask" type="error" secondary
+                        :loading="cancelLoading && cancelMode === 'DROP'"
+                        :disabled="cancelLoading || !!cancelBlockReason" @click="openCancelDialog('DROP')">
+                        强制取消任务
+                    </NButton>
+                    <NButton :disabled="cancelLoading" @click="showModal = false">关闭</NButton>
+                </div>
+            </template>
+        </NModal>
+
+        <!-- 任务取消弹窗（RCS 4.x taskChain/cancel） -->
+        <NModal v-model:show="cancelDialogShow" preset="card"
+            :title="cancelMode === 'CANCEL' ? '软取消任务（回区域）' : '强制取消任务'"
+            :style="{ width: '92%', maxWidth: '520px' }">
+            <div class="cancel-task-code">任务号：{{ taskIdOf(cancelTask) || '-' }}</div>
+            <NForm label-placement="left" label-width="120" :show-feedback="false">
+                <template v-if="cancelMode === 'CANCEL'">
+                    <NFormItem label="返回任务类型">
+                        <NSelect v-model:value="cancelForm.returnTaskType" :options="returnTaskTypeOptions"
+                            :loading="cancelOptionsLoading" placeholder="选择返回流程" />
+                    </NFormItem>
+                    <NFormItem label="回区域" required>
+                        <NInput v-model:value="cancelForm.areaCode" placeholder="如 3" />
+                    </NFormItem>
+                </template>
+                <template v-else>
+                    <NFormItem label="取消原因" required>
+                        <NSelect v-model:value="cancelForm.reasonType" :options="reasonOptions"
+                            :loading="cancelOptionsLoading" />
+                    </NFormItem>
+                    <NFormItem v-if="cancelForm.reasonType === 'custom'" label="自定义原因">
+                        <NInput v-model:value="cancelForm.reason" placeholder="填写取消原因" />
+                    </NFormItem>
+                </template>
+                <NFormItem label="自动处理消息">
+                    <NSwitch v-model:value="cancelForm.autoHandleMsg" />
+                </NFormItem>
+                <NFormItem v-if="hasRelationTask" label="同时取消关联任务">
+                    <NSwitch v-model:value="cancelForm.cancelRelationTask" />
+                </NFormItem>
+            </NForm>
+
+            <div v-if="cancelPrecheckLoading" class="cancel-hint">正在检查关联任务…</div>
+            <div v-else-if="hasRelationTask" class="cancel-hint">
+                检测到 {{ relationTaskCount }} 个关联任务{{ cancelForm.cancelRelationTask ? '，将一并取消' : '（默认不取消，可打开上方开关）' }}。
+            </div>
+            <div v-if="cancelPrecheck.isCMR" class="cancel-hint warn">
+                该任务涉及 CMR 车辆，取消可能触发额外确认流程。
+            </div>
+
+            <template #footer>
+                <div class="cancel-footer">
+                    <NButton :disabled="cancelLoading" @click="cancelDialogShow = false">取消</NButton>
+                    <NButton type="primary" :loading="cancelLoading" @click="confirmCancel">确定</NButton>
+                </div>
+            </template>
         </NModal>
     </div>
 </template>
@@ -810,6 +915,50 @@ function timeAgo(timestamp) {
 .task-filter-hint {
     font-size: 12px;
     color: #909399;
+}
+
+.task-type-cell {
+    white-space: nowrap;
+}
+
+.task-route-time {
+    vertical-align: top;
+}
+
+.route-line {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    line-height: 1.6;
+}
+
+.task-route-time .route-line {
+    max-width: 460px;
+}
+
+.task-point {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.route-flag {
+    flex: none;
+    display: inline-block;
+    min-width: 14px;
+    font-size: 11px;
+    color: #909399;
+}
+
+.task-time-text {
+    flex: none;
+    margin-left: auto;
+    padding-left: 12px;
+    font-size: 12px;
+    color: #909399;
+    white-space: nowrap;
 }
 
 .empty-result {
@@ -967,33 +1116,71 @@ function timeAgo(timestamp) {
     /* 占据整行 */
 }
 
-.xml-content {
-    border-radius: 4px;
-    padding: 10px;
-    overflow: auto;
-    width: 90%;
+.detail-key {
+    margin-left: 6px;
+    font-size: 11px;
+    font-weight: 400;
+    color: #909399;
 }
 
-.xml-pre {
-    white-space: pre-wrap;
-    word-wrap: break-word;
-    margin: 0;
-    /* min-width: 410px; */
+.json-view {
+    display: block;
+    max-height: 360px;
+    overflow: auto;
+    border-radius: 4px;
+}
+
+.msg-desc-section {
+    margin-top: 18px;
+}
+
+.detail-section-title {
+    font-weight: 600;
+    font-size: 13px;
+    margin-bottom: 8px;
+}
+
+.msg-field,
+.msg-value {
     font-family: 'Monaco', 'Consolas', 'Courier New', monospace;
     font-size: 12px;
-    line-height: 1.4;
-    tab-size: 4;
-    /* 确保tab缩进正确显示 */
+    word-break: break-all;
 }
 
-.xml-pre code {
-    font-family: 'Monaco', 'Consolas', 'Courier New', monospace;
-    line-height: 1.4;
-}
-
-.soft-cancel-button {
+.task-detail-footer {
     display: flex;
-    flex-direction: row;
     align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.cancel-block-hint {
+    margin-right: auto;
+    font-size: 12px;
+    color: #909399;
+}
+
+.cancel-task-code {
+    font-family: 'Monaco', 'Consolas', 'Courier New', monospace;
+    font-size: 12px;
+    margin-bottom: 12px;
+    word-break: break-all;
+}
+
+.cancel-hint {
+    font-size: 12px;
+    color: #909399;
+    margin-top: 4px;
+}
+
+.cancel-hint.warn {
+    color: #f0a020;
+}
+
+.cancel-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
 }
 </style>

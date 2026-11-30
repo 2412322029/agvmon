@@ -6,7 +6,7 @@
 - 通过 Portal ``/unify/basic/api`` 登录（protocolToken + challengeCode + login）
 - 提供地图、AMR、任务、报警、设备类型等**查询**接口
 - 仅实现现场已确认的控制报文：MOVE_AMR 移动、暂停/继续 AMR、
-  举起/放下 AMR、取消客户端任务（其他强制释放等控制动作仍未接入）
+  举起/放下 AMR、取消客户端任务、任务链软取消/强制取消
 
 接口字段参考现场 HAR（``D:\\24123\\Desktop\\hik\\cfg``）以及 RCS 4.4 前端资源。
 """
@@ -255,7 +255,7 @@ class Rcs4Api:
         path: str,
         *,
         params: dict | None = None,
-        json_body: dict | None = None,
+        json_body: Any | None = None,
         timeout: float | None = None,
         _retry: bool = True,
     ) -> Any:
@@ -686,6 +686,90 @@ class Rcs4Api:
         if isinstance(data, dict):
             return [data]
         return [item for item in _as_list(data) if isinstance(item, dict)]
+
+    # ------------------------------------------------------------------
+    # 任务取消（RCS 4.x taskChain）
+    # ------------------------------------------------------------------
+    def get_cancel_type_map(self) -> dict[str, str]:
+        """取消类型：CANCEL=软取消(回区域)，DROP=强制取消。"""
+        data = self._request(
+            "POST", f"{RTAS_WEB}/taskChain/getCancelTypeMap", json_body={}
+        )
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def get_cancel_return_types(self) -> dict[str, str]:
+        """软取消可选的返回任务流程。"""
+        data = self._request(
+            "POST", f"{RTAS_WEB}/taskChain/getReturnTypeMap", json_body={}
+        )
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def get_cancel_reasons(self) -> dict[str, str]:
+        """强制取消预设原因。"""
+        data = self._request(
+            "POST", f"{RTAS_WEB}/taskChain/getCancelReasonMap", json_body={}
+        )
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def query_derive_relation_task(self, task_chain_codes: list[str]):
+        """查询取消任务时会一并影响的关联任务。"""
+        return self._request(
+            "POST",
+            f"{RTAS_WEB}/taskChain/queryDeriveRelationTask",
+            json_body=[str(code) for code in task_chain_codes],
+        )
+
+    def query_task_chain_device_type(self, task_chain_codes: list[str]) -> dict:
+        """任务是否涉及 CMR 车辆（isCMR）。"""
+        data = self._request(
+            "POST",
+            f"{RTAS_WEB}/taskChain/queryDeviceType",
+            json_body=[str(code) for code in task_chain_codes],
+        )
+        return data if isinstance(data, dict) else {}
+
+    def cancel_task_chain(
+        self,
+        task_chain_codes: list[str],
+        cancel_type: str = "CANCEL",
+        area_code: str = "",
+        return_task_type: str = "",
+        reason: str = "",
+        auto_handle_msg: int = 0,
+        cancel_relation_task: int = 0,
+    ):
+        """取消 RCS 4.x 任务链。
+
+        参考 RCS 4.4 Portal ``/portal/subSystem/rcs/job/taskChain`` 的
+        ``taskChain/cancel``：返回值为失败任务列表，空列表表示全部提交成功。
+        ``cancelType`` 取 ``CANCEL``（软取消，可带 areaCode/returnTaskType）
+        或 ``DROP``（强制取消，可带 reason）。属于控制接口，调用方必须先
+        经过界面确认。
+        """
+        codes = [str(code).strip() for code in task_chain_codes if str(code).strip()]
+        if not codes:
+            raise Rcs4ApiError("取消任务缺少 taskChainCode")
+        kind = str(cancel_type or "CANCEL").strip().upper()
+        if len(codes) > 1:
+            # Portal 对多任务只允许强制取消
+            kind = "DROP"
+        payload = {
+            "taskChainCodes": codes,
+            "cancelType": kind,
+            "autoHandleMsg": 1 if auto_handle_msg else 0,
+            "cancelRelationTask": 1 if cancel_relation_task else 0,
+        }
+        if kind == "CANCEL":
+            payload["areaCode"] = str(area_code or "")
+            payload["returnTaskType"] = str(return_task_type or "")
+        if reason:
+            payload["reason"] = str(reason)
+        return self._request(
+            "POST",
+            f"{RTAS_WEB}/taskChain/cancel",
+            json_body=payload,
+            timeout=max(self.timeout, 120.0),
+        )
 
     # ------------------------------------------------------------------
     # 报警

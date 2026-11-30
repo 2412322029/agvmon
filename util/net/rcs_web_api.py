@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 from datetime import datetime
 
 import httpx
@@ -19,42 +20,11 @@ if not cache_path.exists():
     cache_path.mkdir()
 
 
-# 旧版任务状态（0-5）→ RCS 4.x taskStatus
-_TASK_STATUS_TO_RCS4 = {
-    "0": "1",  # 待分配 → 已创建
-    "1": "3",  # 已分配 → 正在发送
-    "2": "2",  # 正在执行
-    "3": "9",  # 执行完成 → 已结束
-    "4": "0",  # 执行失败 → 发送异常
-    "5": "5",  # 已取消
-}
-# RCS 4.x taskStatus → 旧版状态（供前端颜色/文案兼容）
-_TASK_STATUS_TO_LEGACY = {
-    "0": "4",
-    "1": "0",
-    "2": "2",
-    "3": "1",
-    "4": "1",
-    "5": "5",
-    "7": "3",
-    "8": "3",
-    "9": "3",
-    "10": "2",
-    "12": "2",
-}
-
-
 def _map_task_status_filter(status) -> str:
+    """任务状态直接使用 RCS 4.x taskStatus 代码。"""
     if status is None:
         return ""
-    text = str(status).strip()
-    if not text:
-        return ""
-    return _TASK_STATUS_TO_RCS4.get(text, text)
-
-
-def _legacy_task_status(status) -> str:
-    return _TASK_STATUS_TO_LEGACY.get(str(status), str(status))
+    return str(status).strip()
 
 
 # RCS 在任务已结束/不存在时返回的提示；此时本地记录的移动任务已失效
@@ -98,73 +68,36 @@ def _in_date_range(value, start, end) -> bool:
     return True
 
 
-def _map_task_chain(item: dict) -> dict:
-    """RCS 4.x taskChain → 旧任务查询页面字段。"""
-    code = item.get("taskChainCode") or item.get("businessKey") or ""
-    return {
-        "tranTaskNum": code,
-        "taskId": code,
-        "tranTaskItem": code,
-        "robotCode": item.get("amrCode") or "",
-        "taskTyp": item.get("taskChainType") or item.get("processDefName") or "",
-        "taskStatus": _legacy_task_status(item.get("taskStatus")),
-        "taskStatusStr": item.get("taskStatusText") or "",
-        "rawTaskStatus": item.get("taskStatus"),
-        "carrierId": item.get("carrierCode") or "",
-        "srcEqName": item.get("startEqptName")
-        or item.get("startRouteName")
-        or item.get("startRouteCode")
-        or item.get("startSlotCode")
-        or "",
-        "desEqName": item.get("endEqptName")
-        or item.get("endRouteName")
-        or item.get("endRouteCode")
-        or item.get("endSlotCode")
-        or "",
-        "mapCode": item.get("mapCode") or "",
-        "dstMapCode": item.get("endMapCode") or item.get("mapCode") or "",
-        "priority": item.get("priority"),
-        "uname": item.get("createUser") or "",
-        "dateCr": item.get("createTime") or "",
-        "dateChg": item.get("updateTime") or "",
-        "chgRobDate": item.get("taskStartTime") or item.get("sendTaskTime") or "",
-        "userCallCode": item.get("businessKey") or code,
-        "upDown": "",
-        "wbCode": "",
-        "ctnrCode": "",
-        "via": "",
-        "groupFlag": 0,
-        "needConfirm": None,
-        "needTrigger": None,
-    }
+# RCS 任务参数里会携带内部 authorization / token，展示全部字段前必须打码
+_SECRET_KEY_RE = re.compile(
+    r"^(authorization|token|accessToken|refreshToken|password|longPwd|secret|apiKey|api_key)$",
+    re.IGNORECASE,
+)
+_SECRET_TEXT_RE = re.compile(
+    r'("?(?:authorization|token|accessToken|refreshToken|password|longPwd|secret|apiKey|api_key)"?\s*:\s*")[^"]*(")',
+    re.IGNORECASE,
+)
+_BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]+")
 
 
-def _map_sub_task(item: dict) -> dict:
-    """RCS 4.x subTask → 旧子任务表格字段。"""
-    return {
-        "subTaskNum": item.get("subTaskCode") or "",
-        "subTaskSeq": item.get("seqId") or item.get("seqTask") or "",
-        "mainTaskNum": item.get("taskChainCode") or "",
-        "robotCode": item.get("amrCode") or "",
-        "taskTyp": item.get("subTaskType") or item.get("taskNodeType") or "",
-        "taskStatus": _legacy_task_status(item.get("taskStatus")),
-        "taskStatusStr": item.get("taskStatusText") or "",
-        "rawTaskStatus": item.get("taskStatus"),
-        "carrierId": item.get("carrierCode") or "",
-        "mapCode": item.get("mapCode") or "",
-        "dateCr": item.get("createTime") or "",
-        "dateChg": item.get("updateTime") or "",
-        "priority": item.get("priority"),
-        "startSiteCode": item.get("startSiteCode") or "",
-        "endSiteCode": item.get("endSiteCode") or "",
-    }
+def _redact_secrets(value):
+    if isinstance(value, dict):
+        return {
+            key: "***" if _SECRET_KEY_RE.match(str(key)) else _redact_secrets(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_secrets(item) for item in value]
+    if isinstance(value, str):
+        return _BEARER_RE.sub("Bearer ***", _SECRET_TEXT_RE.sub(r"\1***\2", value))
+    return value
 
 
 class RcsWebApi:
     """RCS 4.x 客户端（任务/AGV 查询 + 已确认的控制动作）。
 
-    已接入的控制：MOVE_AMR 移动、暂停/继续、举起/放下、取消客户端任务。
-    其他 3.x 控制接口（强制释放等）仍未迁移，请使用 RCS Portal。
+    已接入的控制：MOVE_AMR 移动、暂停/继续、举起/放下、取消客户端任务、
+    任务链软取消/强制取消。查询结果直接返回 RCS 4.x 原始字段。
     """
 
     def __init__(self, base_url=None, username=None, password=None):
@@ -306,49 +239,51 @@ class RcsWebApi:
                 task_chain_code=tranTaskNum or "",
                 create_time=[sdateTo, edateTo] if (sdateTo and edateTo) else None,
             )
+            # 直接返回 RCS 4.x taskChain 原始字段，不再翻译成 3.x 结构
             items = [
-                _map_task_chain(item)
+                item
                 for item in result.get("data", [])
                 if isinstance(item, dict)
             ]
 
-            # 4.x taskChain/list 不支持这些过滤字段，本地做包含匹配
-            text_filters = {
-                "taskTyp": taskTyp,
-                "carrierId": carrierId,
-                "podCode": podCode,
-                "ctnrCode": ctnrCode,
-                "wbCode": wbCode,
-                "uname": uname,
-                "dstMapCode": dstMapCode,
-                "groupNum": groupNum,
-                "liftCode": liftCode,
-                "srcEqName": srcEqName,
-                "desEqName": desEqName,
-            }
-            for key, value in text_filters.items():
+            # 4.x taskChain/list 不支持这些过滤字段，本地按所有字段做包含匹配
+            text_filters = (
+                taskTyp,
+                carrierId,
+                podCode,
+                ctnrCode,
+                wbCode,
+                uname,
+                dstMapCode,
+                groupNum,
+                liftCode,
+                srcEqName,
+                desEqName,
+            )
+            for value in text_filters:
                 if not value:
                     continue
                 needle = str(value).lower()
                 items = [
                     item
                     for item in items
-                    if needle in str(item.get(key, "")).lower()
+                    if needle in json.dumps(item, ensure_ascii=False).lower()
                 ]
 
             if sdateTo or edateTo:
                 items = [
                     item
                     for item in items
-                    if _in_date_range(item.get("dateCr"), sdateTo, edateTo)
+                    if _in_date_range(item.get("createTime"), sdateTo, edateTo)
                 ]
 
             # 统一按创建时间倒序，保证返回的是最新 N 条
             items.sort(
-                key=lambda item: str(item.get("dateCr") or ""),
+                key=lambda item: str(item.get("createTime") or ""),
                 reverse=True,
             )
             items = items[:limit_value]
+            items = [_redact_secrets(item) for item in items]
             return {
                 "total": len(items),
                 "count": len(items),
@@ -367,7 +302,7 @@ class RcsWebApi:
         def _sync():
             items = self.api4.find_sub_tasks_by_chain(trans_task_num)
             data = [
-                _map_sub_task(item) for item in items if isinstance(item, dict)
+                _redact_secrets(item) for item in items if isinstance(item, dict)
             ]
             return {
                 "total": len(data),
@@ -637,31 +572,144 @@ class RcsWebApi:
 
         return await asyncio.to_thread(_sync)
 
-    async def check_is_rolling(self, trans_task_nums):
-        """检查任务是否正在滚动执行（RCS 4.x 控制接口未接入）"""
-        return self._unsupported("任务检查")
+    async def get_task_cancel_options(self):
+        """任务取消可选项（RCS 4.x taskChain 取消类型/返回流程/原因）。"""
 
-    async def check_starting_trans_tasks(self, trans_task_nums):
-        """检查开始传输任务（RCS 4.x 控制接口未接入）"""
-        return self._unsupported("任务检查")
+        def _sync():
+            data = {"cancelTypes": {}, "returnTaskTypes": {}, "reasons": {}}
+            errors = []
+            for key, func in (
+                ("cancelTypes", self.api4.get_cancel_type_map),
+                ("returnTaskTypes", self.api4.get_cancel_return_types),
+                ("reasons", self.api4.get_cancel_reasons),
+            ):
+                try:
+                    data[key] = func()
+                except Exception as exc:
+                    logger.warning("获取任务取消选项 %s 失败: %s", key, exc)
+                    errors.append(f"{key}: {exc}")
+            return {
+                "success": not errors,
+                "code": 0 if not errors else -1,
+                "data": data,
+                "errors": errors,
+            }
 
-    async def check_soft_cancel(self, trans_task_nums):
-        """检查软取消任务（RCS 4.x 控制接口未接入）"""
-        return self._unsupported("任务检查")
+        return await asyncio.to_thread(_sync)
 
-    async def cancel_trans_tasks(
-        self, trans_task_nums, cancel_type="0", toStationTaskCodes=""
+    async def precheck_task_cancel(self, task_chain_codes):
+        """取消前检查：关联任务 + 是否涉及 CMR。"""
+        codes = [
+            str(code).strip()
+            for code in (task_chain_codes or [])
+            if str(code).strip()
+        ]
+        if not codes:
+            return {
+                "success": False,
+                "code": -1,
+                "message": "未指定任务编号",
+                "data": {},
+            }
+
+        def _sync():
+            data = {"relationTask": {}, "isCMR": False}
+            errors = []
+            try:
+                data["relationTask"] = self.api4.query_derive_relation_task(codes)
+            except Exception as exc:
+                logger.warning("查询关联任务失败: %s", exc)
+                errors.append(f"关联任务: {exc}")
+            try:
+                device = self.api4.query_task_chain_device_type(codes)
+                data["isCMR"] = bool(device.get("isCMR"))
+            except Exception as exc:
+                logger.warning("查询任务车型失败: %s", exc)
+                errors.append(f"车型: {exc}")
+            return {
+                "success": not errors,
+                "code": 0 if not errors else -1,
+                "data": data,
+                "errors": errors,
+            }
+
+        return await asyncio.to_thread(_sync)
+
+    async def cancel_task_chain(
+        self,
+        task_chain_code="",
+        task_chain_codes=None,
+        cancel_type="CANCEL",
+        area_code="",
+        return_task_type="",
+        reason="",
+        auto_handle_msg=0,
+        cancel_relation_task=0,
     ):
-        """取消传输任务（RCS 4.x 控制接口未接入）"""
-        return self._unsupported("取消任务")
+        """取消 RCS 4.x 任务链（CANCEL=软取消回区域，DROP=强制取消）。
 
-    async def forceCancelTask(self, trans_task_nums: str):
-        """强制取消任务（RCS 4.x 控制接口未接入）"""
-        return self._unsupported("强制取消任务")
+        RCS 返回失败任务列表，空列表表示全部提交成功；失败时逐条返回
+        RCS 的 message，前端据此展示。
+        """
+        codes = list(task_chain_codes or [])
+        if task_chain_code:
+            codes.insert(0, task_chain_code)
+        codes = [str(code).strip() for code in codes if str(code).strip()]
+        if not codes:
+            return {
+                "success": False,
+                "code": -1,
+                "message": "未指定任务编号",
+                "data": [],
+            }
+        kind = str(cancel_type or "CANCEL").strip().upper()
+        label = "软取消" if kind == "CANCEL" else "强制取消"
 
-    async def resumeAction(self, agvcode: str):
-        """恢复AGV动作（RCS 4.x 控制接口未接入）"""
-        return self._unsupported("恢复 AGV 动作")
+        def _sync():
+            try:
+                raw = self.api4.cancel_task_chain(
+                    codes,
+                    cancel_type=kind,
+                    area_code=area_code,
+                    return_task_type=return_task_type,
+                    reason=reason,
+                    auto_handle_msg=auto_handle_msg,
+                    cancel_relation_task=cancel_relation_task,
+                )
+            except Exception as exc:
+                logger.warning("取消任务 %s 失败: %s", codes, exc)
+                return {
+                    "success": False,
+                    "code": -1,
+                    "message": f"{label}失败：{exc}",
+                    "data": [],
+                }
+
+            if isinstance(raw, dict):
+                failures = [raw]
+            elif isinstance(raw, list):
+                failures = [item for item in raw if isinstance(item, dict)]
+            else:
+                failures = []
+            if failures:
+                messages = [
+                    str(item.get("message") or item.get("code") or "取消失败")
+                    for item in failures
+                ]
+                return {
+                    "success": False,
+                    "code": 0,
+                    "message": "；".join(messages),
+                    "data": failures,
+                }
+            return {
+                "success": True,
+                "code": 0,
+                "message": f"已提交{label}：{', '.join(codes)}",
+                "data": [],
+            }
+
+        return await asyncio.to_thread(_sync)
 
     async def freeagv(self, agvcode: str):
         """释放AGV（RCS 4.x 控制接口未接入）"""

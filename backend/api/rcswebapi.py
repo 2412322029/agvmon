@@ -489,79 +489,55 @@ async def login_api2():
     return result
 
 
-@rcs_web_router.post("/check_is_rolling")
+@rcs_web_router.get("/task_cancel_options")
 @handle_rcs_exception()
-async def check_is_rolling_api(
-    trans_task_nums: str = Body(
-        "", embed=True, description="传输任务编号，多个任务号用逗号分隔"
-    ),
-):
+async def task_cancel_options_api():
+    """RCS 4.x 任务取消可选项：取消类型、返回流程、取消原因。"""
     async with rcs_api:
-        result = await rcs_api.check_is_rolling(trans_task_nums=trans_task_nums)
+        result = await rcs_api.get_task_cancel_options()
     return result
 
 
-@rcs_web_router.post("/check_starting_trans_tasks")
+@rcs_web_router.post("/task_cancel_precheck")
 @handle_rcs_exception()
-async def check_starting_trans_tasks_api(
-    trans_task_nums: str = Body(
-        "", embed=True, description="传输任务编号，多个任务号用逗号分隔"
+async def task_cancel_precheck_api(
+    task_chain_codes: list[str] = Body(
+        [], embed=True, description="任务链编号列表"
     ),
 ):
+    """取消前检查：关联任务、是否涉及 CMR。"""
     async with rcs_api:
-        result = await rcs_api.check_starting_trans_tasks(
-            trans_task_nums=trans_task_nums
-        )
+        result = await rcs_api.precheck_task_cancel(task_chain_codes)
     return result
 
 
-@rcs_web_router.post("/check_soft_cancel")
+@rcs_web_router.post("/cancel_task_chain")
 @handle_rcs_exception()
-async def check_soft_cancel_api(
-    trans_task_nums: str = Body(
-        "", embed=True, description="传输任务编号，多个任务号用逗号分隔"
+async def cancel_task_chain_api(
+    task_chain_code: str = Body("", description="任务链编号"),
+    cancel_type: str = Body(
+        "CANCEL", description="CANCEL=软取消(回区域)，DROP=强制取消"
     ),
+    area_code: str = Body("", description="软取消的回区域"),
+    return_task_type: str = Body("", description="软取消的返回任务流程"),
+    reason: str = Body("", description="强制取消原因"),
+    auto_handle_msg: int = Body(0, description="自动处理消息：1 是 / 0 否"),
+    cancel_relation_task: int = Body(0, description="同时取消关联任务：1 是 / 0 否"),
 ):
-    async with rcs_api:
-        result = await rcs_api.check_soft_cancel(trans_task_nums=trans_task_nums)
-    return result
+    """取消 RCS 4.x 任务链（软取消 / 强制取消）。
 
-
-@rcs_web_router.post("/cancel_trans_tasks")
-@handle_rcs_exception()
-async def cancel_trans_tasks_api(
-    trans_task_nums: str = Body(
-        "", embed=True, description="传输任务编号，多个任务号用逗号分隔"
-    ),
-    cancel_type: str = Body("0", embed=True, description="取消类型"),
-    toStationTaskCodes: str = Body("2", embed=True, description="回区域"),
-):
+    前端必须在用户二次确认后调用；RCS 返回的失败任务会逐条返回。
+    """
     async with rcs_api:
-        result = await rcs_api.cancel_trans_tasks(
-            trans_task_nums=trans_task_nums,
+        result = await rcs_api.cancel_task_chain(
+            task_chain_code=task_chain_code,
             cancel_type=cancel_type,
-            toStationTaskCodes=toStationTaskCodes,
+            area_code=area_code,
+            return_task_type=return_task_type,
+            reason=reason,
+            auto_handle_msg=auto_handle_msg,
+            cancel_relation_task=cancel_relation_task,
         )
-    return result
-
-
-@rcs_web_router.post("/forceCancelTask")
-@handle_rcs_exception()
-async def fCancelTask(
-    taskCode: str = Body("", embed=True, description="任务编号"),
-):
-    async with rcs_api:
-        result = await rcs_api.forceCancelTask(trans_task_nums=taskCode)
-    return result
-
-
-@rcs_web_router.post("/resumeAction")
-@handle_rcs_exception()
-async def resume_action(
-    agvid: str = Body("", embed=True, description="agv编号"),
-):
-    async with rcs_api:
-        result = await rcs_api.resumeAction(agvcode=agvid)
     return result
 
 

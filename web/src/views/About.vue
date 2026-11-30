@@ -573,7 +573,7 @@ const moduleGroups = [
     icon: DeploymentUnitOutlined,
     color: '#7c5cf0',
     items: [
-      { name: '任务查询', to: '/task-query', desc: '通过 RCS Web 查询任务，展开子任务详情，支持软取消、强制取消与滚动暂停恢复。', tag: 'RCS Web' },
+      { name: '任务查询', to: '/task-query', desc: '通过 RCS 4.x 查询任务，展示全部原始字段与子任务详情，支持软取消（回区域）与强制取消。', tag: 'RCS Web' },
       { name: 'WCS 设备状态', to: '/wcs-status', desc: '现场接入 WCS 后，按设备类型查看 Buffer / Machine / CMS 状态与仓储位置。', tag: '需 WCS' },
       { name: 'RCS Web 登录', to: '/rcs-web-login', desc: '内嵌 RCS2000 管理后台登录入口；凭据可手动输入或读取配置，是否可用取决于 RCS Web。' },
     ],

@@ -57,7 +57,7 @@ DEFAULT_WRITE = ("*",)
 DEFAULT_DANGEROUS = (
     # 动车 / 派单 / 取消任务
     "*/move_robot", "*/cancel_move_robot", "*/stopagv", "*/freeagv", "*/lift_amr",
-    "*/cancel_trans_tasks", "*/forceCancelTask", "*/resumeAction", "*/transport",
+    "*/cancel_task_chain", "*/transport",
     "*/saveport", "*/rm_tdcl", "*/find_remove_agv", "*/remove_agv_status",
     # 起停后台任务、写数据、改配置、装更新、开壳
     "*/start_*", "*/stop_*", "*/add_exception_logs", "*/update_config", "*/restart",

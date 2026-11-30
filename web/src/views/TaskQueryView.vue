@@ -37,12 +37,17 @@ const queryParams = reactive({
 })
 const options = [
     { label: "全部", value: "" },
-    { label: "待分配", value: "0" },
-    { label: "已分配", value: "1" },
+    { label: "发送异常", value: "0" },
+    { label: "已创建", value: "1" },
     { label: "正在执行", value: "2" },
-    { label: "执行完成", value: "3" },
-    { label: "执行失败", value: "4" },
+    { label: "正在发送", value: "3" },
+    { label: "正在取消", value: "4" },
     { label: "已取消", value: "5" },
+    { label: "已重发", value: "7" },
+    { label: "待重发", value: "8" },
+    { label: "已结束", value: "9" },
+    { label: "被打断", value: "10" },
+    { label: "延迟发送", value: "12" },
 ]
 
 // 设置默认时间范围：昨天00:00:00 到 今天23:59:59
@@ -247,7 +252,7 @@ onMounted(() => {
                 <span>共找到 {{ queryResult.total || queryResult.count || 0 }} 条记录</span>
             </div>
             <NSpin :show="loading">
-                <TaskDisplayComponent :tasks="queryResult.data" />
+                <TaskDisplayComponent :tasks="queryResult.data" @task-canceled="queryTasks" />
             </NSpin>
         </NCard>
     </div>
