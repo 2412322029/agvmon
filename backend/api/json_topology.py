@@ -8,6 +8,7 @@ RCS 4.x 导出的拓扑地图是 JSON（``mapInfo`` / ``pointList`` / ``edgeList
 本模块只负责「列出 + 取原文」：
 
 - ``GET /api/json_topology/list``             列出 RCS 4.x 地图（失败时回退本地缓存）
+- ``GET /api/json_topology/version?map_id=...`` 只取地图版本号（供前端对比浏览器缓存）
 - ``GET /api/json_topology/raw?map_id=...``   读取指定地图 JSON 原文
 - ``POST /api/json_topology/refresh``         重新导出当前地图并刷新车型缓存
 - ``GET /api/json_topology/map_elements``     地图元素代码 → 名称
@@ -333,6 +334,60 @@ def list_json_topology_maps():
         "source": "cache",
         "offline": True,
         "error": error,
+    }
+
+
+@json_topology_router.get("/version")
+def get_json_topology_version(
+    map_id: str = Query(
+        ...,
+        description="rcs4:<mapCode> 或缓存内相对路径，如 192_168_6_21/BB/map.json",
+    ),
+):
+    """返回地图版本号，前端据此判断浏览器缓存是否仍然可用。
+
+    RCS 4.x 的 ``elcMap/mapInfo`` 只返回元数据（约几百字节），
+    不必导出整份地图。
+    """
+    raw = (map_id or "").strip()
+    if raw.startswith("rcs4:"):
+        map_code = raw[5:].strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", map_code):
+            raise HTTPException(status_code=400, detail="非法地图代码")
+        if _rcs_reachable():
+            try:
+                info = _get_api4().get_map_info(map_code)
+                if isinstance(info, dict):
+                    version = str(info.get("version") or "").strip()
+                    if version:
+                        return {
+                            "success": True,
+                            "mapCode": str(info.get("mapCode") or map_code),
+                            "version": version,
+                            "source": "rcs4",
+                        }
+            except Exception as exc:
+                logger.warning("获取 RCS 地图 %s 版本失败，回退本地缓存: %s", map_code, exc)
+        cached = _cached_map_path(map_code)
+        if not cached.is_file():
+            cached = _any_cached_map(map_code)
+        if cached is not None:
+            head = _read_head(cached)
+            return {
+                "success": True,
+                "mapCode": _extract_text(head, "mapCode") or map_code,
+                "version": _extract_text(head, "version"),
+                "source": "cache",
+            }
+        raise HTTPException(status_code=503, detail=f"无法获取地图 {map_code} 的版本")
+
+    path = _resolve(raw)
+    head = _read_head(path)
+    return {
+        "success": True,
+        "mapCode": _extract_text(head, "mapCode"),
+        "version": _extract_text(head, "version"),
+        "source": "cache",
     }
 
 

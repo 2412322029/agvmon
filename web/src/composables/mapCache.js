@@ -50,18 +50,11 @@ function runWithStore(mode, run) {
   })
 }
 
-/** 轻量版本指纹：地图内容变化（点数/边数/版本号）即可判断是否需要重绘。 */
-export function mapSignature(data) {
+/** mapInfo.version，用于判断浏览器缓存是否仍然可用。 */
+export function mapVersion(data) {
   if (!data || typeof data !== 'object') return ''
   const info = data.mapInfo && typeof data.mapInfo === 'object' ? data.mapInfo : {}
-  const count = (list) => (Array.isArray(list) ? list.length : 0)
-  return [
-    info.mapCode ?? '',
-    info.version ?? '',
-    count(data.pointList),
-    count(data.edgeList),
-    count(data.areaList),
-  ].join('|')
+  return String(info.version ?? '').trim()
 }
 
 export function readCachedMap(id) {
@@ -72,11 +65,16 @@ export function saveCachedMap(id, data) {
   return runWithStore('readwrite', (store) => store.put({
     id,
     savedAt: Date.now(),
-    signature: mapSignature(data),
+    version: mapVersion(data),
     data,
   }))
 }
 
 export function removeCachedMap(id) {
   return runWithStore('readwrite', (store) => store.delete(id))
+}
+
+/** 清除所有地图缓存，下次打开时重新从服务器下载。 */
+export function clearCachedMaps() {
+  return runWithStore('readwrite', (store) => store.clear())
 }

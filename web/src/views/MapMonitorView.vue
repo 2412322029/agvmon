@@ -2,7 +2,7 @@
 /**
  * RCS 4.x 地图监控
  *
- * - 地图：优先使用浏览器缓存（IndexedDB）立即渲染，后台向 RCS 4.x（/api/json_topology/raw）拉取最新版本
+ * - 地图：优先使用浏览器缓存（IndexedDB）立即渲染，后台只用 /api/json_topology/version 对比版本，版本变化才重新下载
  * - 机器人：/ws/robot-status 实时位置 + 规划路径（paths）
  * - 操作：先在右侧选择机器人，再点击地图目标点 -> 确认后通过 /api/rcs_web/move_robot 下发 MOVE_AMR
  *
@@ -17,7 +17,7 @@ import {
   distanceToPolyline, formatMeters, makeGroundCode,
 } from '../composables/agvTopology.js'
 import { isLmrRobot } from '../composables/robotType.js'
-import { mapSignature, readCachedMap, removeCachedMap, saveCachedMap } from '../composables/mapCache.js'
+import { clearCachedMaps, mapVersion, readCachedMap, removeCachedMap, saveCachedMap } from '../composables/mapCache.js'
 import { parseTopologyJson } from '../composables/topologyJson.js'
 
 const message = useMessage()
@@ -66,6 +66,7 @@ const opt = reactive({
 })
 const settingsShow = ref(false)
 const refreshingMap = ref(false)
+const clearingCache = ref(false)
 
 const robots = ref([])
 const wsConnected = ref(false)
@@ -1835,11 +1836,23 @@ async function fetchMapData(id) {
   return resp.json()
 }
 
-/** 缓存键带上 RCS 主机，切换服务器后不会串用另一台的地图。 */
+/** 轻量版本查询：只拿 mapInfo.version，不下载整份地图。 */
+async function fetchMapVersion(id) {
+  const resp = await fetch(`/api/json_topology/version?map_id=${encodeURIComponent(id)}`)
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+  const data = await resp.json()
+  if (data?.success === false) throw new Error(data?.error || '版本查询失败')
+  return String(data?.version ?? '').trim()
+}
+
+/** 缓存键只用地图代码（如 AA / BB）。 */
 function mapCacheKey(id) {
   const file = mapFiles.value.find((item) => item.id === id)
-  const host = String(file?.host || '').trim().toLowerCase()
-  return host ? `${host}|${id}` : String(id)
+  const code = String(file?.mapCode || '').trim()
+  if (code) return code.toUpperCase()
+  const text = String(id || '')
+  if (text.startsWith('rcs4:')) return text.slice(5).trim().toUpperCase() || text
+  return text
 }
 
 async function loadServerMap(id, options) {
@@ -1863,7 +1876,7 @@ async function loadServerMap(id, options) {
       currentMapId.value = id
       loading.value = false
       if (!silent) message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}（浏览器缓存）`)
-      refreshMapInBackground(id, cacheKey, label, seq, cached.signature)
+      checkMapVersion(id, cacheKey, label, seq, cached.version || mapVersion(cached.data))
       return parsed
     } catch {
       removeCachedMap(cacheKey).catch(() => {})
@@ -1887,18 +1900,20 @@ async function loadServerMap(id, options) {
   }
 }
 
-/** 缓存命中后的后台刷新：只有 map 版本变化才替换缓存并重绘，失败则继续用缓存。 */
-async function refreshMapInBackground(id, cacheKey, label, seq, cachedSignature) {
+/** 缓存命中后的后台检查：只对比版本号，版本不同才下载地图并重绘。 */
+async function checkMapVersion(id, cacheKey, label, seq, cachedVersion) {
   try {
+    const version = await fetchMapVersion(id)
+    if (seq !== mapLoadSeq || currentMapId.value !== id) return
+    if (version && version === cachedVersion) return
     const data = await fetchMapData(id)
     if (seq !== mapLoadSeq || currentMapId.value !== id) return
-    if (mapSignature(data) === cachedSignature) return
     const parsed = applyMap(data, label)
     saveCachedMap(cacheKey, data).catch(() => {})
-    const version = parsed.meta.version ? `（版本 ${parsed.meta.version}）` : ''
-    message.success(`地图 ${parsed.meta.mapCode || parsed.meta.name} 已更新${version}`)
+    const versionText = parsed.meta.version ? `（版本 ${parsed.meta.version}）` : ''
+    message.success(`地图 ${parsed.meta.mapCode || parsed.meta.name} 已更新${versionText}`)
   } catch {
-    /* 后台刷新失败时继续使用浏览器缓存 */
+    /* 版本查询失败时继续使用浏览器缓存 */
   }
 }
 
@@ -1984,6 +1999,28 @@ async function refetchCurrentMap() {
   } finally {
     refreshingMap.value = false
   }
+}
+
+/** 清除浏览器 IndexedDB 中的拓扑地图缓存。 */
+function clearMapCache() {
+  if (clearingCache.value) return
+  dialog.warning({
+    title: '清除本地缓存',
+    content: '将删除本浏览器保存的所有拓扑地图，下次打开或切换地图时重新从服务器下载。当前已显示的地图不受影响。',
+    positiveText: '清除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      clearingCache.value = true
+      try {
+        await clearCachedMaps()
+        message.success('已清除浏览器地图缓存')
+      } catch {
+        message.error('清除缓存失败')
+      } finally {
+        clearingCache.value = false
+      }
+    },
+  })
 }
 
 async function loadConfiguredMapHint() {
@@ -2566,6 +2603,21 @@ onBeforeUnmount(() => {
           @click="refetchCurrentMap"
         >
           获取
+        </NButton>
+      </div>
+      <div class="settings-item">
+        <div class="settings-text">
+          <div class="settings-name">清除本地缓存</div>
+          <div class="settings-desc">删除浏览器保存的地图缓存，下次打开时重新下载</div>
+        </div>
+        <NButton
+          size="small"
+          type="error"
+          secondary
+          :loading="clearingCache"
+          @click="clearMapCache"
+        >
+          清除
         </NButton>
       </div>
     </NModal>
