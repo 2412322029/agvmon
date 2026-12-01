@@ -2,7 +2,7 @@
 /**
  * RCS 4.x 地图监控
  *
- * - 地图：优先从 RCS 4.x（/api/json_topology/list|raw）获取，接口不可用时回退本地缓存
+ * - 地图：优先使用浏览器缓存（IndexedDB）立即渲染，后台向 RCS 4.x（/api/json_topology/raw）拉取最新版本
  * - 机器人：/ws/robot-status 实时位置 + 规划路径（paths）
  * - 操作：先在右侧选择机器人，再点击地图目标点 -> 确认后通过 /api/rcs_web/move_robot 下发 MOVE_AMR
  *
@@ -17,6 +17,7 @@ import {
   distanceToPolyline, formatMeters, makeGroundCode,
 } from '../composables/agvTopology.js'
 import { isLmrRobot } from '../composables/robotType.js'
+import { mapSignature, readCachedMap, removeCachedMap, saveCachedMap } from '../composables/mapCache.js'
 import { parseTopologyJson } from '../composables/topologyJson.js'
 
 const message = useMessage()
@@ -1826,24 +1827,78 @@ function applyMap(input, label) {
   return parsed
 }
 
+let mapLoadSeq = 0
+
+async function fetchMapData(id) {
+  const resp = await fetch(`/api/json_topology/raw?map_id=${encodeURIComponent(id)}`)
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+  return resp.json()
+}
+
+/** 缓存键带上 RCS 主机，切换服务器后不会串用另一台的地图。 */
+function mapCacheKey(id) {
+  const file = mapFiles.value.find((item) => item.id === id)
+  const host = String(file?.host || '').trim().toLowerCase()
+  return host ? `${host}|${id}` : String(id)
+}
+
 async function loadServerMap(id, options) {
   if (!id) return null
   const silent = Boolean(options?.silent)
+  const fresh = Boolean(options?.fresh)
+  const seq = ++mapLoadSeq
+  const file = mapFiles.value.find((item) => item.id === id)
+  const label = file?.name || id
+  const cacheKey = mapCacheKey(id)
+
+  // 先尝试浏览器缓存：命中后立即渲染，版本有变化时再后台替换
+  let cached = null
+  if (!fresh) {
+    cached = await readCachedMap(cacheKey).catch(() => null)
+    if (seq !== mapLoadSeq) return null
+  }
+  if (cached?.data) {
+    try {
+      const parsed = applyMap(cached.data, label)
+      currentMapId.value = id
+      loading.value = false
+      if (!silent) message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}（浏览器缓存）`)
+      refreshMapInBackground(id, cacheKey, label, seq, cached.signature)
+      return parsed
+    } catch {
+      removeCachedMap(cacheKey).catch(() => {})
+    }
+  }
+
   loading.value = true
   try {
-    const resp = await fetch(`/api/json_topology/raw?map_id=${encodeURIComponent(id)}`)
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-    const data = await resp.json()
-    const file = mapFiles.value.find((item) => item.id === id)
-    const parsed = applyMap(data, file?.name || id)
+    const data = await fetchMapData(id)
+    if (seq !== mapLoadSeq) return null
+    const parsed = applyMap(data, label)
     currentMapId.value = id
+    saveCachedMap(cacheKey, data).catch(() => {})
     if (!silent) message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}`)
     return parsed
   } catch (error) {
     message.error(`加载地图失败：${error.message}`)
     return null
   } finally {
-    loading.value = false
+    if (seq === mapLoadSeq) loading.value = false
+  }
+}
+
+/** 缓存命中后的后台刷新：只有 map 版本变化才替换缓存并重绘，失败则继续用缓存。 */
+async function refreshMapInBackground(id, cacheKey, label, seq, cachedSignature) {
+  try {
+    const data = await fetchMapData(id)
+    if (seq !== mapLoadSeq || currentMapId.value !== id) return
+    if (mapSignature(data) === cachedSignature) return
+    const parsed = applyMap(data, label)
+    saveCachedMap(cacheKey, data).catch(() => {})
+    const version = parsed.meta.version ? `（版本 ${parsed.meta.version}）` : ''
+    message.success(`地图 ${parsed.meta.mapCode || parsed.meta.name} 已更新${version}`)
+  } catch {
+    /* 后台刷新失败时继续使用浏览器缓存 */
   }
 }
 
@@ -1917,7 +1972,7 @@ async function refetchCurrentMap() {
     const target = files.find(
       (item) => String(item.mapCode || '').toUpperCase() === code.toUpperCase(),
     )
-    const loaded = await loadServerMap(target?.id || `rcs4:${code}`, { silent: true })
+    const loaded = await loadServerMap(target?.id || `rcs4:${code}`, { silent: true, fresh: true })
     if (!loaded) throw new Error('地图已刷新，但重新加载失败，请重试')
     if (data.robotError) {
       message.warning(`地图 ${code} 已更新，车型缓存刷新失败：${data.robotError}`)
