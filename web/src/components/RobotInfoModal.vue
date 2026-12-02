@@ -13,7 +13,7 @@ import {
   NAlert, NButton, NModal, NScrollbar, NSpin, NTag, NText, useDialog, useMessage,
 } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
-import { isLmrCategory } from '../composables/robotType.js'
+import { isLmrCategory, robotCategoryLabel } from '../composables/robotType.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -28,6 +28,7 @@ const loading = ref(false)
 const acting = ref('')
 const detail = ref(null)
 const loadError = ref('')
+const amrTypes = ref({})
 
 const visible = computed({
   get: () => props.show,
@@ -89,13 +90,18 @@ const typeName = computed(
     props.robot?.amrType ||
     '-',
 )
-const category = computed(
-  () =>
-    props.robot?.amrCategory ||
-    props.robot?.amr_category ||
-    amr.value.amrCategory ||
-    '-',
-)
+const category = computed(() => {
+  const robot = props.robot || {}
+  const label = robotCategoryLabel(
+    {
+      amrCategory: robot.amrCategory ?? amr.value.amrCategory,
+      amr_category: robot.amr_category,
+      amrType: robot.amrType ?? robot.amr_type ?? amr.value.typeCode,
+    },
+    amrTypes.value,
+  )
+  return label || '-'
+})
 // 只有 LMR 潜伏机器人支持举升/下降
 const isLmr = computed(() => isLmrCategory(category.value))
 const mapLabel = computed(() => {
@@ -192,6 +198,19 @@ const loadRows = computed(() =>
         String(item.status) !== '0',
     ),
 )
+// CTU 的载格信息来自 robot/query 的 extra.binList
+const ctuBins = computed(() => {
+  const binList = live.value.extra?.binList || {}
+  const bins = Array.isArray(binList.bin) ? binList.bin : []
+  return {
+    total: binList.row || bins.length || '',
+    rows: bins.map((item, index) => ({
+      index: index + 1,
+      rowCount: item?.rowCount ?? '',
+    })),
+  }
+})
+const hasCtuBins = computed(() => ctuBins.value.rows.length > 0)
 const shelfRows = computed(() => {
   const rows = []
   if (pod.value?.id) rows.push({ label: '货架 ID', value: pod.value.id })
@@ -228,7 +247,11 @@ const shelfRows = computed(() => {
   return rows
 })
 const hasShelfInfo = computed(
-  () => Boolean(pod.value?.id) || shelfRows.value.length > 0 || loadRows.value.length > 0,
+  () =>
+    Boolean(pod.value?.id) ||
+    shelfRows.value.length > 0 ||
+    loadRows.value.length > 0 ||
+    hasCtuBins.value,
 )
 
 const STATUS_VALUE_LABELS = {
@@ -278,6 +301,19 @@ async function loadDetail() {
     loadError.value = error.message
   } finally {
     loading.value = false
+  }
+}
+
+async function loadAmrTypes() {
+  try {
+    const resp = await fetch('/api/json_topology/amr_types')
+    if (!resp.ok) return
+    const data = await resp.json()
+    if (data?.types && typeof data.types === 'object') {
+      amrTypes.value = data.types
+    }
+  } catch {
+    /* 类别只是展示信息，接口不可用时退化为 '-' */
   }
 }
 
@@ -342,6 +378,43 @@ async function sendLift(action) {
   }
 }
 
+async function sendFree() {
+  if (!robotId.value || acting.value) return
+  acting.value = 'free'
+  try {
+    const resp = await fetch('/api/rcs_web/freeagv', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agvcode: robotId.value,
+        map_code: fallbackMapCode.value || liveMapCode.value,
+      }),
+    })
+    const data = await resp.json()
+    if (data?.success || data?.code === 0) {
+      message.success(data.message || `已下发释放 AMR ${robotId.value}`)
+      emit('changed', { amrCode: robotId.value, action: 'free' })
+    } else {
+      message.error(data?.message || '释放失败')
+    }
+  } catch (error) {
+    message.error(`释放失败：${error.message}`)
+  } finally {
+    acting.value = ''
+  }
+}
+
+function confirmFree() {
+  if (!robotId.value || acting.value) return
+  dialog.warning({
+    title: '释放 AMR',
+    content: `确认释放机器人 ${robotId.value}？释放会清除 RCS 对该 AMR 的任务与资源占用，请确认现场安全。`,
+    positiveText: '确认释放',
+    negativeText: '取消',
+    onPositiveClick: () => sendFree(),
+  })
+}
+
 function confirmPause(stop) {
   if (!robotId.value || acting.value) return
   dialog.warning({
@@ -376,7 +449,10 @@ function confirmLift(action) {
 watch(
   [() => props.show, robotId],
   ([show]) => {
-    if (show) loadDetail()
+    if (show) {
+      loadDetail()
+      if (!Object.keys(amrTypes.value).length) loadAmrTypes()
+    }
   },
   { immediate: true },
 )
@@ -456,7 +532,7 @@ watch(
           </section>
 
           <section class="info-section">
-            <h4>货架 / 载具</h4>
+            <h4>货架 / 载具 / 载格</h4>
             <div class="info-grid">
               <div v-for="row in shelfRows" :key="row.label" class="info-item">
                 <span class="label">{{ row.label }}</span>
@@ -465,6 +541,14 @@ watch(
               <div v-for="(row, index) in loadRows" :key="`load-${index}`" class="info-item">
                 <span class="label">载货位 {{ index + 1 }}</span>
                 <span class="value mono">ID {{ row.storageId }} / 状态 {{ row.status }}</span>
+              </div>
+              <div v-if="hasCtuBins" class="info-item">
+                <span class="label">载格数</span>
+                <span class="value">{{ ctuBins.total }}</span>
+              </div>
+              <div v-if="hasCtuBins" class="info-item">
+                <span class="label">载格排号</span>
+                <span class="value mono">{{ ctuBins.rows.map((bin) => bin.rowCount || bin.index).join(' / ') }}</span>
               </div>
             </div>
             <NText v-if="!hasShelfInfo" depth="3" style="font-size: 12px;">
@@ -527,6 +611,16 @@ watch(
           @click="confirmLift('lower')"
         >
           放下
+        </NButton>
+        <NButton
+          size="small"
+          type="error"
+          secondary
+          :disabled="Boolean(acting)"
+          :loading="acting === 'free'"
+          @click="confirmFree"
+        >
+          释放
         </NButton>
         <NButton size="small" @click="visible = false">关闭</NButton>
       </div>

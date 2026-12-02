@@ -59,6 +59,15 @@ const router = createRouter({
       path: '/topology-json',
       redirect: '/topology',
     },
+    // 任务派发（绑定解绑 / 生成任务）
+    {
+      path: '/task-dispatch',
+      name: 'task-dispatch',
+      meta: {
+        disc: '任务派发',
+      },
+      component: () => import('../views/TaskDispatchView.vue'),
+    },
     // Task Query Page
     {
       path: '/task-query',

@@ -1,4 +1,5 @@
 import json
+import re
 import time
 import uuid
 from datetime import datetime
@@ -545,9 +546,20 @@ async def cancel_task_chain_api(
 @handle_rcs_exception()
 async def freeagv_action(
     agvcode: str = Body("", embed=True, description="agv编号"),
+    map_code: str = Body("", embed=True, description="地图代码，留空用 rcms.map_code"),
 ):
+    """释放 AMR（RCS 4.x amrMeddle/freeAmr）。
+
+    对应 Portal amrControl 页面的「释放AGV」，前端必须先经过二次确认。
+    """
+    code = str(agvcode or "").strip()
+    if not re.fullmatch(r"^(?:[1-9]\d{0,7}|-1)$", code):
+        return {"success": False, "message": "AMR 编号必须是 1-8 位数字（或 -1）"}
+    map_value = str(map_code or cfg.get("rcms.map_code") or "").strip()
+    if not re.fullmatch(r"[A-Za-z]{1,2}", map_value):
+        return {"success": False, "message": "地图代码必须是 1-2 位字母"}
     async with rcs_api:
-        result = await rcs_api.freeagv(agvcode=agvcode)
+        result = await rcs_api.freeagv(agvcode=code, map_code=map_value)
     return result
 
 
@@ -718,6 +730,176 @@ async def wcs_get_other_devices_api():
     async with rcs_api:
         result = await rcs_api.wcsgetOtherDevices()
     return result
+
+
+_TASK_SLOT_CATEGORIES = {"SITE", "BIN"}
+_TASK_CARRIER_CATEGORIES = {"POD", "PALLET", "BOX", "MAT"}
+_TASK_INVOKES = {"BIND", "UNBIND", "UNION_BIND", "UNION_UNBIND"}
+_TASK_ROUTE_TYPES = {
+    "SITE",
+    "STORAGE",
+    "BIN",
+    "ZONE",
+    "CARRIER",
+    "CARRIER_TYPE",
+    "BIN_TYPE",
+    "MULTI_BIN_GROUP",
+    "MAT_LABEL",
+    "STACK",
+    "STACK_LABEL",
+    "EQPT",
+    "PTL_WALL",
+    "PILE_COUNT",
+    "CHANNEL",
+    "MIX_CONDITION",
+}
+
+
+@rcs_web_router.get("/task_processes")
+@handle_rcs_exception()
+async def task_processes_api():
+    """项目关注流程：生成任务的任务类型下拉（key 英文，name 中文）。"""
+    async with rcs_api:
+        return await rcs_api.get_focus_processes()
+
+
+@rcs_web_router.post("/bind_storage_carrier")
+@handle_rcs_exception()
+async def bind_storage_carrier_api(
+    slot_category: str = Body("", embed=True, description="存储对象种类：SITE / BIN"),
+    slot_code: str = Body("", embed=True, description="存储对象编号：站点地码 / 仓位编号"),
+    carrier_category: str = Body(
+        "", embed=True, description="搬运对象种类：POD / PALLET / BOX / MAT"
+    ),
+    invoke: str = Body(
+        "",
+        embed=True,
+        description="绑定类型：BIND / UNBIND / UNION_BIND / UNION_UNBIND",
+    ),
+    carrier_code: str = Body("", embed=True, description="搬运对象编号"),
+    carrier_type: str = Body("", embed=True, description="搬运对象类型（可选）"),
+    carrier_dir: int | None = Body(None, embed=True, description="搬运对象角度（可选）"),
+    col_count: int | None = Body(None, embed=True, description="列数（可选）"),
+    stack_label: str = Body("", embed=True, description="巷道特征值（可选）"),
+    check_carrier_task: str = Body("", embed=True, description="校验载具任务：1/0"),
+    temporary: str = Body("", embed=True, description="临时绑定：1/0"),
+):
+    """存储对象与搬运对象绑定/解绑（RCS schedule/bind）。
+
+    前端必须在用户二次确认后调用；对应 Portal taskDispatch 页面的
+    「存储对象与搬运对象绑定解绑」。
+    """
+    slot_category = str(slot_category or "").strip().upper()
+    carrier_category = str(carrier_category or "").strip().upper()
+    invoke = str(invoke or "").strip().upper()
+    slot_code = str(slot_code or "").strip()
+    carrier_code = str(carrier_code or "").strip()
+
+    if slot_category not in _TASK_SLOT_CATEGORIES:
+        return {"success": False, "message": "存储对象种类只能是 SITE 或 BIN"}
+    if carrier_category not in _TASK_CARRIER_CATEGORIES:
+        return {
+            "success": False,
+            "message": "搬运对象种类只能是 POD / PALLET / BOX / MAT",
+        }
+    if invoke not in _TASK_INVOKES:
+        return {"success": False, "message": "绑定类型不合法"}
+    if not slot_code:
+        return {"success": False, "message": "请填写存储对象编号"}
+    if invoke in ("BIND", "UNION_BIND") and not carrier_code:
+        return {"success": False, "message": "绑定操作请填写搬运对象编号"}
+    # RCS 约定载具编号 -1 表示解绑；解绑时留空按 -1 提交
+    if not carrier_code and invoke in ("UNBIND", "UNION_UNBIND"):
+        carrier_code = "-1"
+
+    payload = {
+        "slotCategory": slot_category,
+        "slotCode": slot_code,
+        "carrierCategory": carrier_category,
+        "carrierCode": carrier_code or None,
+        "carrierType": str(carrier_type or "").strip(),
+        "carrierDir": carrier_dir,
+        "colCount": col_count,
+        "stackLabel": str(stack_label or "").strip(),
+        "checkCarrierTask": str(check_carrier_task or "").strip(),
+        "temporary": str(temporary or "").strip(),
+        "invoke": invoke,
+    }
+    async with rcs_api:
+        return await rcs_api.bind_storage_carrier(payload)
+
+
+@rcs_web_router.post("/generate_task")
+@handle_rcs_exception()
+async def generate_task_api(
+    task_type: str = Body("", embed=True, description="任务类型（流程 key，英文）"),
+    target_routes: list[dict] = Body([], embed=True, description="目标路线"),
+    robot_code: list[str] = Body([], embed=True, description="指定 AMR（可留空）"),
+    init_priority: int | None = Body(None, embed=True, description="初始优先级"),
+    interrupt: int = Body(0, embed=True, description="能否打断：1 是 / 0 否"),
+    lift_code: str = Body("", embed=True, description="电梯编号"),
+    group_code: str = Body("", embed=True, description="任务组编号"),
+    robot_type: str = Body("", embed=True, description="AMR 类型"),
+    deadline: str = Body("", embed=True, description="任务截止时间"),
+    extra: dict = Body({}, embed=True, description="任务扩展参数"),
+):
+    """生成任务（RCS schedule/submit）。
+
+    任务类型取「项目关注」流程的英文 key；目标路线中的站点编号使用地码。
+    前端必须在用户二次确认后调用。
+    """
+    task_type = str(task_type or "").strip()
+    if not task_type:
+        return {"success": False, "message": "请选择任务类型"}
+    if not target_routes:
+        return {"success": False, "message": "请至少填写一个目标路线"}
+
+    routes = []
+    for item in target_routes:
+        if not isinstance(item, dict):
+            continue
+        route_type = str(item.get("type") or "").strip().upper()
+        code = str(item.get("code") or "").strip()
+        if not route_type or not code:
+            return {"success": False, "message": "目标路线的类型和编号不能为空"}
+        if route_type not in _TASK_ROUTE_TYPES:
+            return {
+                "success": False,
+                "message": f"不支持的目标路线类型：{route_type}",
+            }
+        route_extra = item.get("extra")
+        routes.append(
+            {
+                "type": route_type,
+                "code": code,
+                "name": code,
+                "seq": 0,
+                "autoStart": 1,
+                "extra": route_extra if isinstance(route_extra, dict) else {},
+            }
+        )
+    if not routes:
+        return {"success": False, "message": "目标路线格式不正确"}
+
+    payload = {
+        "taskType": task_type,
+        "targetRoute": routes,
+        "extra": extra if isinstance(extra, dict) else {},
+        "interrupt": 1 if int(interrupt or 0) else 0,
+        "liftCode": str(lift_code or "").strip(),
+        "groupCode": str(group_code or "").strip(),
+        "robotType": str(robot_type or "").strip(),
+    }
+    codes = [str(code).strip() for code in robot_code if str(code).strip()]
+    if codes:
+        payload["robotCode"] = codes
+    if init_priority is not None:
+        payload["initPriority"] = int(init_priority)
+    if str(deadline or "").strip():
+        payload["deadline"] = str(deadline).strip()
+
+    async with rcs_api:
+        return await rcs_api.generate_task(payload)
 
 
 @handle_rcs_exception()

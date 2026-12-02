@@ -274,6 +274,12 @@ const menuOptions = computed(() => [
         onClick: () => router.push('/task-query')
       },
       {
+        label: '任务派发',
+        key: '/task-dispatch',
+        icon: renderIcon(Tasks),
+        onClick: () => router.push('/task-dispatch')
+      },
+      {
         label: 'TOP 地图属性',
         key: '/map',
         icon: renderIcon(MapMarkedAlt),

@@ -16,7 +16,8 @@ import RobotInfoModal from '../components/RobotInfoModal.vue'
 import {
   distanceToPolyline, formatMeters, makeGroundCode,
 } from '../composables/agvTopology.js'
-import { isLmrRobot } from '../composables/robotType.js'
+import { robotCargoInfo, robotCargoText } from '../composables/cargo.js'
+import { isLmrRobot, robotCategoryLabel } from '../composables/robotType.js'
 import { clearCachedMaps, mapVersion, readCachedMap, removeCachedMap, saveCachedMap } from '../composables/mapCache.js'
 import { parseTopologyJson } from '../composables/topologyJson.js'
 
@@ -184,6 +185,44 @@ async function liftSelected(action) {
   } finally {
     controlLoading.value = ''
   }
+}
+
+async function freeSelected() {
+  const robot = selectedRobot.value
+  if (!robot || controlLoading.value) return
+  controlLoading.value = 'free'
+  try {
+    const resp = await fetch('/api/rcs_web/freeagv', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agvcode: robot.id,
+        map_code: robot.mapCode || mapCode.value,
+      }),
+    })
+    const data = await resp.json()
+    if (data?.success || data?.code === 0) {
+      message.success(data.message || `已下发释放 AMR ${robot.id}`)
+    } else {
+      message.error(data?.message || '释放失败')
+    }
+  } catch (error) {
+    message.error(`释放失败：${error.message}`)
+  } finally {
+    controlLoading.value = ''
+  }
+}
+
+function confirmFree() {
+  const robot = selectedRobot.value
+  if (!robot || controlLoading.value) return
+  dialog.warning({
+    title: '释放 AMR',
+    content: `确认释放机器人 ${robot.id}？释放会清除 RCS 对该 AMR 的任务与资源占用，请确认现场安全。`,
+    positiveText: '确认释放',
+    negativeText: '取消',
+    onPositiveClick: () => freeSelected(),
+  })
 }
 
 function confirmPause(stop) {
@@ -372,6 +411,11 @@ function robotStatusText(robot) {
 function robotTypeName(robot) {
   const info = amrTypes.value[String(robot?.amrType ?? '')]
   return info?.name || robot?.amrTypeName || robot?.amrType || '-'
+}
+
+// 载货信息：离线车不展示旧数据
+function cargoTextOf(robot) {
+  return robotCargoText(robot, robot?.online === false)
 }
 
 /* ───────────────────── 机器人图标（MapBK/Robot） ───────────────────── */
@@ -994,6 +1038,9 @@ function normalizeRobot(key, payload) {
     amrCategory: String(payload.amr_category ?? payload.amrCategory ?? ''),
     amrType: String(payload.amr_type ?? payload.amrType ?? ''),
     amrTypeName: String(payload.amr_type_name ?? payload.amrTypeName ?? ''),
+    pod: payload.pod && typeof payload.pod === 'object' ? payload.pod : {},
+    loadStatus: Number(payload.load_status ?? payload.loadStatus) || 0,
+    rollerStatusCode: Number(payload.roller_status_code ?? payload.rollerStatusCode) || 0,
     status: payload.status ?? '',
     statusCode: payload.status_code,
     abnormal: Boolean(payload.abnormal),
@@ -1202,7 +1249,9 @@ function drawRobots(ctx) {
       }
     }
 
-    const text = robot.id
+    // 选中的车在地图上直接标出载货信息，避免每次都要看侧栏
+    const cargo = robotCargoInfo(robot)
+    const text = selected && cargo.loaded ? `${robot.id} · ${cargo.text}` : robot.id
     ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace'
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
@@ -2106,7 +2155,7 @@ const hoverText = computed(() => {
   }
   if (h.type === 'robot') {
     const robot = h.robot
-    return `机器人 ${robot.id} · ${robotStatusText(robot)} · X ${formatMeters(robot.x)} / Y ${formatMeters(robot.y)} m · 电池 ${robot.battery ?? '-'}%`
+    return `机器人 ${robot.id} · ${robotStatusText(robot)} · 载货 ${cargoTextOf(robot)} · X ${formatMeters(robot.x)} / Y ${formatMeters(robot.y)} m · 电池 ${robot.battery ?? '-'}%`
   }
   return ''
 })
@@ -2240,6 +2289,10 @@ onBeforeUnmount(() => {
             >
               {{ selectedRobot.online ? robotStatusText(selectedRobot) : '离线' }}
             </NTag>
+            <span
+              class="mmb-cargo"
+              :class="{ loaded: robotCargoInfo(selectedRobot).loaded && selectedRobot.online }"
+            >{{ cargoTextOf(selectedRobot) }}</span>
             <span class="mmb-battery">{{ selectedRobot.battery ?? '-' }}%</span>
           </span>
           <span v-if="target" class="mmb-target">
@@ -2431,6 +2484,10 @@ onBeforeUnmount(() => {
               <span class="robot-main">
                 <span class="robot-id">{{ robot.id }}</span>
                 <span class="robot-status">{{ robotStatusText(robot) }}</span>
+                <span
+                  class="robot-cargo"
+                  :class="{ loaded: robotCargoInfo(robot).loaded && robot.online !== false }"
+                >{{ cargoTextOf(robot) }}</span>
               </span>
               <span class="robot-meta">
                 <span>{{ robot.battery === undefined || robot.battery === null ? '-' : `${robot.battery}%` }}</span>
@@ -2448,7 +2505,8 @@ onBeforeUnmount(() => {
             <div class="kv">
               <span>状态</span><b>{{ robotStatusText(selectedRobot) }}</b>
               <span>机型</span><b>{{ robotTypeName(selectedRobot) }}</b>
-              <span>类别</span><b>{{ selectedRobot.amrCategory || '-' }}</b>
+              <span>类别</span><b>{{ robotCategoryLabel(selectedRobot, amrTypes) || '-' }}</b>
+              <span>载货</span><b>{{ cargoTextOf(selectedRobot) }}</b>
               <span>地图代码</span><b class="mono">{{ selectedRobot.mapCode || '-' }}</b>
               <span>位置</span><b class="mono">X {{ formatMeters(selectedRobot.x) }} / Y {{ formatMeters(selectedRobot.y) }}</b>
               <span>方向</span><b>{{ Math.round(selectedRobot.h) }}°</b>
@@ -2502,6 +2560,16 @@ onBeforeUnmount(() => {
                 @click="confirmLift('lower')"
               >
                 放下
+              </NButton>
+              <NButton
+                size="tiny"
+                type="error"
+                secondary
+                :disabled="Boolean(controlLoading) || moveLoading || cancelTaskLoading"
+                :loading="controlLoading === 'free'"
+                @click="confirmFree"
+              >
+                释放
               </NButton>
             </NSpace>
           </div>
@@ -2917,6 +2985,16 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 
+.robot-cargo {
+  color: var(--n-text-color-3, #666);
+  font-size: 11px;
+}
+
+.robot-cargo.loaded {
+  color: #d97706;
+  font-weight: 600;
+}
+
 .robot-meta {
   margin-left: auto;
   display: flex;
@@ -3201,6 +3279,18 @@ onBeforeUnmount(() => {
     font-size: 11px;
     font-weight: 500;
     color: var(--n-text-color-3, #666);
+  }
+
+  .mmb-cargo {
+    margin-left: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--n-text-color-3, #666);
+  }
+
+  .mmb-cargo.loaded {
+    color: #d97706;
+    font-weight: 600;
   }
 
   .mmb-target {

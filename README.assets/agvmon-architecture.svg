@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420" role="img" aria-labelledby="title desc">
+  <title id="title">AGVMON 数据流架构</title>
+  <desc id="desc">现场设备通过 ZeroMQ、MQTT、UDP 或 HTTP 接入 AGVMON 服务，服务用 Redis 缓存实时状态、SQLite 保存持久数据，再通过 WebSocket 推送到浏览器。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#93a1b5"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1000" height="420" fill="#fbfcfe"/>
+
+  <!-- 现场设备 -->
+  <rect x="24" y="70" width="200" height="270" rx="12" fill="#eef4ff" stroke="#c9dcff"/>
+  <text x="44" y="100" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="15" font-weight="700" fill="#2f5bb7">现场设备</text>
+  <text x="44" y="119" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="11" fill="#6b7f9e">RCS / RCMS / AGV / WCS</text>
+  <g font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="13" fill="#33425c">
+    <rect x="40" y="140" width="168" height="44" rx="8" fill="#ffffff" stroke="#d6e4ff"/>
+    <text x="124" y="167" text-anchor="middle">RCS 2000 / RCMS</text>
+    <rect x="40" y="195" width="168" height="44" rx="8" fill="#ffffff" stroke="#d6e4ff"/>
+    <text x="124" y="222" text-anchor="middle">AGV 机器人</text>
+    <rect x="40" y="250" width="168" height="44" rx="8" fill="#ffffff" stroke="#d6e4ff"/>
+    <text x="124" y="277" text-anchor="middle">WCS 仓储设备</text>
+    <rect x="40" y="305" width="168" height="44" rx="8" fill="#ffffff" stroke="#d6e4ff"/>
+    <text x="124" y="332" text-anchor="middle">电梯 / 外设</text>
+  </g>
+
+  <!-- 数据通道 -->
+  <rect x="264" y="70" width="180" height="270" rx="12" fill="#eefaf3" stroke="#c4ead6"/>
+  <text x="284" y="100" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="15" font-weight="700" fill="#1f7a4d">数据通道</text>
+  <text x="284" y="119" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="11" fill="#5e8a73">订阅推送 / 主动拉取</text>
+  <g font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="13" fill="#2f4a3d">
+    <rect x="280" y="140" width="148" height="44" rx="8" fill="#ffffff" stroke="#d3ecdf"/>
+    <text x="354" y="167" text-anchor="middle">ZeroMQ</text>
+    <rect x="280" y="195" width="148" height="44" rx="8" fill="#ffffff" stroke="#d3ecdf"/>
+    <text x="354" y="222" text-anchor="middle">MQTT（EXMQ）</text>
+    <rect x="280" y="250" width="148" height="44" rx="8" fill="#ffffff" stroke="#d3ecdf"/>
+    <text x="354" y="277" text-anchor="middle">UDP 监控流</text>
+    <rect x="280" y="305" width="148" height="44" rx="8" fill="#ffffff" stroke="#d3ecdf"/>
+    <text x="354" y="332" text-anchor="middle">RabbitMQ / HTTP</text>
+  </g>
+
+  <!-- AGVMON 服务 -->
+  <rect x="484" y="70" width="270" height="270" rx="12" fill="#fff6ea" stroke="#ffd9a8"/>
+  <text x="504" y="100" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="15" font-weight="700" fill="#a15c00">AGVMON 服务</text>
+  <text x="504" y="119" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="11" fill="#9b7a51">单进程部署 · 前后端同一端口</text>
+  <g font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="12.5" fill="#5c4428">
+    <rect x="500" y="140" width="118" height="44" rx="8" fill="#ffffff" stroke="#f3dfc2"/>
+    <text x="559" y="167" text-anchor="middle">FastAPI</text>
+    <rect x="634" y="140" width="104" height="44" rx="8" fill="#ffffff" stroke="#f3dfc2"/>
+    <text x="686" y="167" text-anchor="middle">WebSocket</text>
+    <rect x="500" y="195" width="118" height="44" rx="8" fill="#ffffff" stroke="#f3dfc2"/>
+    <text x="559" y="222" text-anchor="middle">Redis 缓存</text>
+    <rect x="634" y="195" width="104" height="44" rx="8" fill="#ffffff" stroke="#f3dfc2"/>
+    <text x="686" y="222" text-anchor="middle">SQLite</text>
+  </g>
+  <text x="504" y="278" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="12" fill="#7a6247">地图缓存 · 任务查询 · 日志分析</text>
+  <text x="504" y="298" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="12" fill="#7a6247">SSH 文件管理 · Web Shell · Lua 沙箱</text>
+
+  <!-- 浏览器 -->
+  <rect x="794" y="70" width="182" height="270" rx="12" fill="#f3efff" stroke="#d9ccff"/>
+  <text x="814" y="100" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="15" font-weight="700" fill="#5b3fb3">浏览器</text>
+  <text x="814" y="119" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="11" fill="#7c6aa8">Vue 3 · 不需要客户端</text>
+  <g font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="13" fill="#43365e">
+    <rect x="810" y="140" width="150" height="44" rx="8" fill="#ffffff" stroke="#e2d9ff"/>
+    <text x="885" y="167" text-anchor="middle">监控面板</text>
+    <rect x="810" y="195" width="150" height="44" rx="8" fill="#ffffff" stroke="#e2d9ff"/>
+    <text x="885" y="222" text-anchor="middle">地图 / 任务</text>
+    <rect x="810" y="250" width="150" height="44" rx="8" fill="#ffffff" stroke="#e2d9ff"/>
+    <text x="885" y="277" text-anchor="middle">日志 / 协议工具</text>
+    <rect x="810" y="305" width="150" height="44" rx="8" fill="#ffffff" stroke="#e2d9ff"/>
+    <text x="885" y="332" text-anchor="middle">SSH / 脚本 / 设置</text>
+  </g>
+
+  <!-- 箭头 -->
+  <line x1="224" y1="205" x2="264" y2="205" stroke="#93a1b5" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="444" y1="205" x2="484" y2="205" stroke="#93a1b5" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="754" y1="205" x2="794" y2="205" stroke="#93a1b5" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <text x="500" y="390" text-anchor="middle" font-family="Microsoft YaHei, PingFang SC, system-ui, sans-serif" font-size="12" fill="#8a97a8">一个服务进程 + 一个 Redis，部署在车间或现场服务器上，打开浏览器就能用</text>
+</svg>

@@ -367,6 +367,7 @@ def _load_robot_types(force: bool = False) -> None:
             if not code:
                 continue
             mapping[code] = {
+                "amr_name": str(item.get("name") or ""),
                 "amr_type": str(item.get("typeCode") or ""),
                 "amr_type_name": str(item.get("typeName") or ""),
                 "amr_category": str(item.get("amrCategory") or ""),
@@ -378,7 +379,7 @@ def _load_robot_types(force: bool = False) -> None:
 
 
 def _with_robot_type(record: dict) -> dict:
-    """给机器人状态补上 amr_type / amr_type_name / amr_category。"""
+    """给机器人状态补上 amr_name / amr_type / amr_type_name / amr_category。"""
     robot_id = str(record.get("RobotId") or "")
     if not robot_id:
         return record

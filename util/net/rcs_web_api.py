@@ -711,9 +711,38 @@ class RcsWebApi:
 
         return await asyncio.to_thread(_sync)
 
-    async def freeagv(self, agvcode: str):
-        """释放AGV（RCS 4.x 控制接口未接入）"""
-        return self._unsupported("释放 AGV")
+    async def freeagv(self, agvcode: str, map_code: str = ""):
+        """释放 AGV（RCS 4.x amrMeddle/freeAmr）。
+
+        对应 Portal ``/portal/subSystem/rcs/control/amrControl`` 的「释放AGV」，
+        前端必须在用户二次确认后调用。
+        """
+        code = str(agvcode or "").strip()
+        if not code:
+            return {
+                "success": False,
+                "code": -1,
+                "message": "未指定机器人",
+                "data": None,
+            }
+        map_value = str(map_code or cfg.get("rcms.map_code") or "").strip()
+
+        def _sync():
+            raw = self.api4.free_amr(code, map_value)
+            detail = ""
+            if isinstance(raw, dict):
+                detail = str(raw.get("message") or "")
+            message = f"已下发释放 AMR {code}"
+            if detail and detail != "成功":
+                message += f"：{detail}"
+            return {
+                "success": True,
+                "code": 0,
+                "message": message,
+                "data": raw,
+            }
+
+        return await asyncio.to_thread(_sync)
 
     async def findAllAgv(self):
         """查询所有 AGV（RCS 4.x amr/page）"""
@@ -954,6 +983,68 @@ class RcsWebApi:
         file_path = self.current_cache_path / "cmsindexmap.json"
         with open(file_path, "r", encoding="utf-8") as f:
             return json.load(f)
+
+    # ------------------------------------------------------------------
+    # 任务派发（taskDispatch）
+    # ------------------------------------------------------------------
+    async def get_focus_processes(self):
+        """项目关注流程列表：key=英文任务类型，name=中文名称。"""
+
+        def _sync():
+            items = self.api4.find_focus_processes()
+            data = []
+            for item in items:
+                key = str(item.get("key") or "").strip()
+                if not key:
+                    continue
+                data.append(
+                    {
+                        "key": key,
+                        "name": str(item.get("name") or key),
+                        "defType": str(item.get("defType") or ""),
+                        "version": item.get("version"),
+                        "focusFlag": item.get("focusFlag"),
+                        "remarks": str(item.get("remarks") or ""),
+                    }
+                )
+            data.sort(key=lambda row: row["name"])
+            return {"success": True, "code": 0, "count": len(data), "data": data}
+
+        return await asyncio.to_thread(_sync)
+
+    async def bind_storage_carrier(self, params: dict):
+        """存储对象与搬运对象绑定/解绑（schedule/bind）。"""
+
+        def _sync():
+            raw = self.api4.bind_storage_carrier(params)
+            message = "已提交绑定解绑操作"
+            if isinstance(raw, dict) and raw.get("message"):
+                message = str(raw.get("message"))
+            return {
+                "success": True,
+                "code": 0,
+                "message": message,
+                "data": raw,
+            }
+
+        return await asyncio.to_thread(_sync)
+
+    async def generate_task(self, params: dict):
+        """生成任务（schedule/submit）。"""
+
+        def _sync():
+            raw = self.api4.submit_task(params)
+            message = "任务已提交"
+            if isinstance(raw, dict) and raw.get("message"):
+                message = str(raw.get("message"))
+            return {
+                "success": True,
+                "code": 0,
+                "message": message,
+                "data": raw,
+            }
+
+        return await asyncio.to_thread(_sync)
 
     @functools.lru_cache(maxsize=1)
     def get_device_type_options(self):

@@ -13,7 +13,8 @@ import {
 } from 'naive-ui'
 import { UAParser } from 'ua-parser-js'
 import { computed, h, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { isLmrRobot } from '@/composables/robotType'
+import { robotCargoInfo, robotCargoText } from '@/composables/cargo'
+import { isLmrRobot, robotCategoryLabel } from '@/composables/robotType'
 import { useTimeOffset } from '@/composables/timeOffset'
 const robotImgUrl = computed(() => location.origin + '/api/robot_img/online.png')
 const robotoffImgUrl = computed(() => location.origin + '/api/robot_img/offline.png')
@@ -107,6 +108,12 @@ const selectedRobotTypeName = computed(() => {
   if (!code) return '未知'
   return amrTypes.value[code]?.name || code
 })
+const selectedRobotCategory = computed(
+  () => robotCategoryLabel(selectedRobot.value, amrTypes.value) || '未知',
+)
+const selectedRobotCargo = computed(() =>
+  robotCargoText(selectedRobot.value, isRobotOffline(selectedRobot.value)),
+)
 const selectedRobotOnline = computed(() => {
   const robot = selectedRobot.value
   if (!robot) return false
@@ -434,6 +441,24 @@ const columns = [
     }
   },
   {
+    title: '载货',
+    key: 'cargo_text',
+    sorter: (A, B) => String(A.cargo_text).localeCompare(String(B.cargo_text), 'zh-CN'),
+    render(row) {
+      if (!row.cargo_text || row.cargo_text === '-') {
+        return h('span', { style: { color: 'var(--n-text-color-3)' } }, '-')
+      }
+      return h(NTag, {
+        size: 'small',
+        round: true,
+        bordered: false,
+        type: row.cargo_loaded ? 'info' : 'default',
+        style: { cursor: 'pointer' },
+        onClick: () => showRobotDetail(row),
+      }, { default: () => row.cargo_text })
+    },
+  },
+  {
     title: '电量',
     key: 'battery_text',
     sorter: (A, B) => Number(A.battery) - Number(B.battery),
@@ -553,6 +578,8 @@ const connectWebSocket = () => {
 
           // 获取设备任务信息
           const device_task = item.status ? `${item.status}(${item.status_code || ''})` : '未知'
+          const offline = isRobotOffline(item)
+          const cargo = robotCargoInfo(item)
 
           return {
             ...item,
@@ -560,6 +587,9 @@ const connectWebSocket = () => {
             status_text: item.status || '未知',
             // 设备任务文本显示
             device_task: device_task,
+            // 载货信息（货架/载具号 / 载货 / 空载），离线车统一显示 -
+            cargo_text: offline ? '-' : cargo.text,
+            cargo_loaded: !offline && cargo.loaded,
             // 转换电量为百分比文本
             battery_text: (item.battery || 0) + '%',
             alarm_text: item.alarm ? `${item.alarm.main_name || ''};${item.alarm.sub_name || ''}` : '无',
@@ -862,7 +892,7 @@ const getmaplist = async () => {
     pickMapCode(configured) ||
     (mapinfo.value.length ? String(mapinfo.value[0]?.code || '').trim() : '')
 }
-const freeagv = async (agvcode = "", stop = false) => {
+const freeagv = async (agvcode = "", mapcode = "") => {
   // 调用后端API，使用POST方法和JSON body
   const response = await fetch('/api/rcs_web/freeagv', {
     method: 'POST',
@@ -871,15 +901,27 @@ const freeagv = async (agvcode = "", stop = false) => {
     },
     body: JSON.stringify({
       "agvcode": agvcode,
+      "map_code": mapcode || selectedRobot.value?.map_code || ''
     })
   })
   const data = await response.json()
 
-  if (data.code == 0) {
-    message.info(data.message)
+  if (data.code == 0 || data.success) {
+    message.success(data.message || `已下发释放 AMR ${agvcode}`)
   } else {
-    message.error(data.message)
+    message.error(data.message || '释放失败')
   }
+}
+const confirmFreeagv = () => {
+  const robot = selectedRobot.value
+  if (!robot) return
+  dialog.warning({
+    title: '释放 AMR',
+    content: `确认释放机器人 ${robot.RobotId}？释放会清除 RCS 对该 AMR 的任务与资源占用，请确认现场安全。`,
+    positiveText: '确认释放',
+    negativeText: '取消',
+    onPositiveClick: () => freeagv(robot.RobotId, robot.map_code),
+  })
 }
 </script>
 
@@ -1061,7 +1103,7 @@ const freeagv = async (agvcode = "", stop = false) => {
                 <h4>基本信息</h4>
                 <div class="detail-item">
                   <span class="label">机器人名称:</span>
-                  <span class="value">{{ selectedRobot.amr_name || '未知' }}</span>
+                  <span class="value">{{ selectedRobot.amr_name || selectedRobot.RobotId || '未知' }}</span>
                 </div>
                 <div class="detail-item">
                   <span class="label">机型:</span>
@@ -1069,7 +1111,7 @@ const freeagv = async (agvcode = "", stop = false) => {
                 </div>
                 <div class="detail-item">
                   <span class="label">类别:</span>
-                  <span class="value">{{ selectedRobot.amr_category || '未知' }}</span>
+                  <span class="value">{{ selectedRobotCategory }}</span>
                 </div>
                 <div class="detail-item">
                   <span class="label">在线状态:</span>
@@ -1086,6 +1128,10 @@ const freeagv = async (agvcode = "", stop = false) => {
                 <div class="detail-item">
                   <span class="label">状态码:</span>
                   <span class="value">{{ selectedRobot.status_code || 0 }}</span>
+                </div>
+                <div class="detail-item">
+                  <span class="label">载货:</span>
+                  <span class="value">{{ selectedRobotCargo }}</span>
                 </div>
                 <div class="detail-item">
                   <span class="label">电量:</span>
@@ -1227,7 +1273,7 @@ const freeagv = async (agvcode = "", stop = false) => {
                   <span class="value">{{ selectedRobot.change ? '是' : '否' }}</span>
                 </div>
                 <NSpace>
-                  <NButton @click="freeagv(selectedRobot.RobotId)" type="error">释放</NButton>
+                  <NButton @click="confirmFreeagv" type="error">释放</NButton>
                 </NSpace>
               </div>
 

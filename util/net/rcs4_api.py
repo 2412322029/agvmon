@@ -535,6 +535,24 @@ class Rcs4Api:
             timeout=max(self.timeout, 15.0),
         )
 
+    def free_amr(self, amr_code: str, map_code: str = ""):
+        """释放 AMR（``/rcs/rtas/web/amrMeddle/freeAmr``）。
+
+        参考 RCS 4.4 ``/portal/subSystem/rcs/control/amrControl`` 页面的
+        「释放AGV」：报文只需 ``amrCode`` + ``mapCode``，两者均必填。
+
+        属于控制接口，调用方必须先经过界面确认。
+        """
+        return self._request(
+            "POST",
+            f"{RTAS_WEB}/amrMeddle/freeAmr",
+            json_body={
+                "amrCode": str(amr_code),
+                "mapCode": map_code or str(cfg.get("rcms.map_code") or ""),
+            },
+            timeout=max(self.timeout, 15.0),
+        )
+
     def lift_amr(
         self,
         amr_code: str,
@@ -769,6 +787,63 @@ class Rcs4Api:
             f"{RTAS_WEB}/taskChain/cancel",
             json_body=payload,
             timeout=max(self.timeout, 120.0),
+        )
+
+    # ------------------------------------------------------------------
+    # 任务派发（Portal /portal/subSystem/rcs/control/taskDispatch）
+    # ------------------------------------------------------------------
+    def find_focus_processes(self, page_size: int = 500) -> list[dict]:
+        """项目关注的流程定义（process 页面「项目关注」）。
+
+        对应 ``processDefinition/page``，``focusFlag=1`` 即为项目关注；
+        返回项的 ``key`` 是生成任务时要提交的英文任务类型，``name`` 是中文名。
+        """
+        payload = {
+            "key": "",
+            "name": "",
+            "pageNum": 1,
+            "pageSize": int(page_size or 500),
+            "defTypes": [],
+            "codeOrName": "",
+            "sort": "updateTime desc",
+            "focusFlag": 1,
+            "deleteFlag": 0,
+        }
+        data = self._request(
+            "POST", f"{RTAS_WEB}/processDefinition/page", json_body=payload
+        )
+        items = data.get("data") if isinstance(data, dict) else data
+        return [item for item in _as_list(items) if isinstance(item, dict)]
+
+    def bind_storage_carrier(self, payload: dict):
+        """存储对象与搬运对象绑定/解绑（``schedule/bind``）。
+
+        报文来自 taskDispatch 页面 ``storeQueryParams``：绑定类型
+        ``invoke`` 取 BIND / UNBIND / UNION_BIND / UNION_UNBIND。
+        属于控制接口，调用方必须先经过界面确认。
+        """
+        if not isinstance(payload, dict) or not payload:
+            raise Rcs4ApiError("绑定参数为空")
+        return self._request(
+            "POST",
+            f"{RTAS_WEB}/schedule/bind",
+            json_body=payload,
+            timeout=max(self.timeout, 15.0),
+        )
+
+    def submit_task(self, payload: dict):
+        """生成任务（``schedule/submit``）。
+
+        ``payload`` 为 SubmitParam：taskType + targetRoute 等；任务类型取
+        项目关注流程的 ``key``。属于控制接口，调用方必须先经过界面确认。
+        """
+        if not isinstance(payload, dict) or not payload:
+            raise Rcs4ApiError("任务参数为空")
+        return self._request(
+            "POST",
+            f"{RTAS_WEB}/schedule/submit",
+            json_body=payload,
+            timeout=max(self.timeout, 30.0),
         )
 
     # ------------------------------------------------------------------
