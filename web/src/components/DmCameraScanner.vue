@@ -64,6 +64,11 @@ const engineFailed = ref(false)
 const engineMode = ref('frontend')
 const facingMode = ref('environment')
 const switching = ref(false)
+const insecure = ref(!window.isSecureContext)
+const httpsUrl = ref('')
+const caExists = ref(true)
+const webInfoLoaded = ref(false)
+const CA_URL = '/ca.crt'
 
 let stream = null
 let videoTrack = null
@@ -365,6 +370,25 @@ async function tick() {
   }
 }
 
+async function loadWebInfo() {
+  try {
+    const resp = await fetch('/api/util/web_info')
+    if (!resp.ok) return
+    const data = await resp.json()
+    webInfoLoaded.value = true
+    caExists.value = data?.ca_exists !== false
+    const port = data?.https_port
+    const rawHost = location.hostname
+    const host =
+      rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost
+    if (port && host) {
+      httpsUrl.value = `https://${host}:${port}${location.pathname}${location.search}${location.hash}`
+    }
+  } catch {
+    // 离线或旧后端没有这个接口时静默，仍显示通用引导
+  }
+}
+
 async function openCamera() {
   if (stream) {
     stream.getTracks().forEach((track) => track.stop())
@@ -419,8 +443,7 @@ async function start() {
   status.value = '正在打开相机…'
 
   if (!window.isSecureContext) {
-    error.value =
-      '当前页面不是 HTTPS，浏览器禁止调用摄像头。可以改用「从相册选择」，或配置局域网 HTTPS（见 script/gen_selfsigned_cert.py）。'
+    loadWebInfo()
     return
   }
   if (!navigator.mediaDevices?.getUserMedia) {
@@ -659,15 +682,47 @@ onBeforeUnmount(() => {
         <span v-else class="scan-ok">✓ 已识别</span>
       </div>
 
-      <div v-if="!streaming && error" class="scanner-error">{{ error }}</div>
-      <div v-if="!streaming && !error" class="scanner-wait">
+      <div v-if="!streaming && insecure" class="scanner-https">
+        <div class="https-card">
+          <h3>需要 HTTPS 才能使用相机</h3>
+          <p>
+            当前是 HTTP 访问，手机浏览器禁止网页调用摄像头。手机安装下面的 CA 证书并信任后，
+            改用 HTTPS 地址打开即可扫码。
+          </p>
+          <div class="https-actions">
+            <a v-if="caExists" class="float-btn https-primary" :href="CA_URL" download>
+              下载 CA 证书
+            </a>
+            <a v-if="httpsUrl" class="float-btn" :href="httpsUrl">打开 HTTPS 版</a>
+          </div>
+          <p v-if="webInfoLoaded && !caExists" class="https-warn">
+            服务器还没有生成 CA，请先在服务器执行：<code>agvmon cert</code>
+          </p>
+          <ol class="https-steps">
+            <li>下载并安装 CA 证书，按系统提示信任。</li>
+            <li>
+              返回本页，点「打开 HTTPS 版」。
+              <template v-if="httpsUrl">当前地址：{{ httpsUrl }}</template>
+            </li>
+            <li>在 HTTPS 页面里再次打开扫码，就能调用相机。</li>
+          </ol>
+          <p class="https-hint">
+            <strong>Android：</strong>设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书<br />
+            <strong>iOS：</strong>设置 → 通用 → VPN与设备管理 安装描述文件，再到「证书信任设置」打开完全信任
+          </p>
+          <p class="https-hint">也可以先用下方「从相册选择」识别已有照片。</p>
+        </div>
+      </div>
+
+      <div v-else-if="!streaming && error" class="scanner-error">{{ error }}</div>
+      <div v-else-if="!streaming" class="scanner-wait">
         <NSpin size="small" />
         <span>{{ status }}</span>
       </div>
 
       <div class="scanner-bottom">
         <div v-if="streaming" class="scanner-status">{{ status }}</div>
-        <div class="scanner-tools">
+        <div v-if="streaming" class="scanner-tools">
           <button
             v-if="torchSupported"
             class="float-btn icon-btn"
@@ -983,6 +1038,93 @@ onBeforeUnmount(() => {
   font-size: 13px;
   line-height: 1.7;
   text-align: center;
+}
+
+.scanner-https {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(76px + env(safe-area-inset-top)) 18px
+    calc(120px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
+
+.https-card {
+  width: 100%;
+  max-width: 460px;
+  padding: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 14px;
+  background: rgba(22, 22, 26, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.https-card h3 {
+  margin: 0 0 8px;
+  color: #fff;
+  font-size: 16px;
+}
+
+.https-card p {
+  margin: 6px 0;
+}
+
+.https-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.https-actions .float-btn {
+  text-decoration: none;
+}
+
+.https-primary {
+  border-color: #18a058;
+  background: #18a058;
+}
+
+.https-primary:hover {
+  background: #1ea968;
+}
+
+.https-warn {
+  color: #ffd66b;
+}
+
+.https-warn code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  font-family: Consolas, monospace;
+}
+
+.https-steps {
+  margin: 10px 0 8px;
+  padding-left: 18px;
+}
+
+.https-steps li {
+  margin: 4px 0;
+  word-break: break-word;
+}
+
+.https-hint {
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 11.5px;
+}
+
+.https-hint strong {
+  color: rgba(255, 255, 255, 0.78);
+  font-weight: 600;
 }
 
 @media (min-width: 768px) {

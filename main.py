@@ -215,6 +215,21 @@ def main():
     # autostart show
     autostart_subparsers.add_parser("show", help="查看自启状态与脚本内容")
 
+    # ===== cert 子命令 =====
+    cert_parser = subparsers.add_parser(
+        "cert", help="生成/更新局域网 HTTPS 自签名证书（手机扫码、PWA 用）"
+    )
+    cert_parser.add_argument(
+        "--ip", action="append", default=[], help="额外加入证书的 IP，可重复"
+    )
+    cert_parser.add_argument(
+        "--dns", action="append", default=[], help="额外加入证书的域名，可重复"
+    )
+    cert_parser.add_argument("--out-dir", default="certs", help="输出目录（默认 certs）")
+    cert_parser.add_argument(
+        "--force", action="store_true", help="重新生成 CA（已安装 CA 的设备需重装）"
+    )
+
     args = parser.parse_args()
 
     if args.test:
@@ -535,6 +550,17 @@ def main():
                 print(autostart_show())
             except RuntimeError as e:
                 print(f"错误: {e}")
+
+        # -- cert --
+        case ("cert", _):
+            from script.gen_selfsigned_cert import generate
+
+            generate(
+                ips=args.ip,
+                dns=args.dns,
+                out_dir=args.out_dir,
+                force=args.force,
+            )
 
         # -- unknown subcommand: print group help --
         case ("build", _):

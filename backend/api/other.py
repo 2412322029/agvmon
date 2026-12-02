@@ -32,6 +32,20 @@ upload_path = pathlib.Path(__file__).parent.parent.parent / "util" / "data" / "u
 if not upload_path.exists():
     upload_path.mkdir(parents=True)
 
+ROOT_DIR = pathlib.Path(__file__).parent.parent.parent
+
+
+def get_ca_path() -> pathlib.Path:
+    """本地 CA 证书位置：默认与服务端证书同目录。"""
+    web = cfg.get_with_reload("web") or {}
+    cert_file = web.get("ssl_certfile")
+    if cert_file:
+        cert_path = pathlib.Path(cert_file)
+        if not cert_path.is_absolute():
+            cert_path = ROOT_DIR / cert_path
+        return cert_path.parent / "agvmon-ca.pem"
+    return ROOT_DIR / "certs" / "agvmon-ca.pem"
+
 # Redis key prefix for uploaded files
 UPLOAD_FILE_PREFIX = "upload:file:"
 
@@ -489,6 +503,33 @@ def get_backend_version():
         }
     except Exception as e:
         return {"error": str(e)}
+
+
+@util_web_router.get("/web_info")
+def get_web_info(request: Request):
+    """HTTP/HTTPS 端口与 CA 状态，供前端相机 HTTPS 引导使用。"""
+    web = cfg.get_with_reload("web") or {}
+    https_port = web.get("https_port")
+    https_enabled = bool(
+        https_port and web.get("ssl_certfile") and web.get("ssl_keyfile")
+    )
+    ca_path = get_ca_path()
+
+    host = request.url.hostname or ""
+    if https_port and host:
+        host_display = f"[{host}]" if ":" in host else host
+        https_url = f"https://{host_display}:{https_port}"
+    else:
+        https_url = None
+
+    return {
+        "port": web.get("port", 8000),
+        "https_port": https_port,
+        "https_enabled": https_enabled,
+        "https_url": https_url,
+        "ca_exists": ca_path.exists(),
+        "ca_url": "/ca.crt",
+    }
 
 
 # ── 服务器运行信息 ────────────────────────────────────────────────────

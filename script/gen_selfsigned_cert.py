@@ -2,7 +2,8 @@
 """生成本地 CA + 服务端证书，用于局域网 HTTPS。
 
 手机浏览器只有在 HTTPS（或 localhost）下才允许调用摄像头，PWA 安装也需要
-HTTPS。这里生成一个本地 CA 和一张带局域网 IP 的服务器证书：
+HTTPS。这里生成一个本地 CA 和一张带局域网 IP 的服务器证书（也可以直接用
+`agvmon cert` 调用）：
 
     python script/gen_selfsigned_cert.py
     python script/gen_selfsigned_cert.py --ip 192.168.1.20 --ip 10.0.0.5
@@ -12,8 +13,9 @@ HTTPS。这里生成一个本地 CA 和一张带局域网 IP 的服务器证书�
     ssl_certfile = "certs/agvmon-cert.pem"
     ssl_keyfile = "certs/agvmon-key.pem"
 
-手机需要安装并信任 certs/agvmon-ca.pem（只需一次），之后用
-https://<局域网IP>:8000 打开即可调用相机。
+手机先打开 http://<局域网IP>:8000/ca.crt 下载并信任 CA（只需一次），
+再访问 https://<局域网IP>:8443 即可调用相机（端口以 config.toml 的
+[web] 段为准）。
 """
 
 import argparse
@@ -159,21 +161,34 @@ def build_server_cert(ca_key, ca_cert, ips: set[str], dns_names: set[str]):
     return key, cert
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="生成局域网 HTTPS 自签名证书")
-    parser.add_argument("--ip", action="append", default=[], help="额外加入证书的 IP，可重复")
-    parser.add_argument("--dns", action="append", default=[], help="额外加入证书的域名，可重复")
-    parser.add_argument("--out-dir", default="certs", help="输出目录（默认 certs）")
-    parser.add_argument("--force", action="store_true", help="重新生成 CA（已安装 CA 的设备需重装）")
-    args = parser.parse_args()
+def _web_ports() -> tuple[int, int]:
+    """读取 config.toml 的 HTTP/HTTPS 端口，仅用于打印提示。"""
+    try:
+        import tomllib
 
-    out_dir = (ROOT / args.out_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+        config_path = ROOT / "config.toml"
+        if not config_path.exists():
+            config_path = ROOT / "util" / "config.toml"
+        data = tomllib.loads(config_path.read_text("utf-8"))
+        web = data.get("web") or {}
+        return int(web.get("port", 8000)), int(web.get("https_port", 8443))
+    except Exception:
+        return 8000, 8443
 
-    ca_cert_path = out_dir / "agvmon-ca.pem"
-    ca_key_path = out_dir / "agvmon-ca-key.pem"
 
-    if ca_cert_path.exists() and ca_key_path.exists() and not args.force:
+def generate(
+    ips: list[str] | None = None,
+    dns: list[str] | None = None,
+    out_dir: str = "certs",
+    force: bool = False,
+) -> int:
+    out_dir_path = (ROOT / out_dir).resolve()
+    out_dir_path.mkdir(parents=True, exist_ok=True)
+
+    ca_cert_path = out_dir_path / "agvmon-ca.pem"
+    ca_key_path = out_dir_path / "agvmon-ca-key.pem"
+
+    if ca_cert_path.exists() and ca_key_path.exists() and not force:
         ca_key, ca_cert = load_ca(ca_cert_path, ca_key_path)
         print(f"复用已有 CA：{ca_cert_path}")
     else:
@@ -182,19 +197,28 @@ def main() -> int:
         write_cert(ca_cert_path, ca_cert)
         print(f"已生成 CA：{ca_cert_path}")
 
-    ips = {"127.0.0.1", "::1", *local_ips(), *args.ip}
-    dns_names = {"localhost", socket.gethostname(), *args.dns}
+    all_ips = {"127.0.0.1", "::1", *local_ips(), *(ips or [])}
+    dns_names = {"localhost", socket.gethostname(), *(dns or [])}
 
-    server_key, server_cert = build_server_cert(ca_key, ca_cert, ips, dns_names)
+    server_key, server_cert = build_server_cert(ca_key, ca_cert, all_ips, dns_names)
 
-    cert_path = out_dir / "agvmon-cert.pem"
-    key_path = out_dir / "agvmon-key.pem"
+    cert_path = out_dir_path / "agvmon-cert.pem"
+    key_path = out_dir_path / "agvmon-key.pem"
     write_key(key_path, server_key)
     write_cert(cert_path, server_cert)
 
-    rel_cert = cert_path.relative_to(ROOT)
-    rel_key = key_path.relative_to(ROOT)
-    rel_ca = ca_cert_path.relative_to(ROOT)
+    def _display(path: Path) -> Path:
+        try:
+            return path.relative_to(ROOT)
+        except ValueError:
+            return path
+
+    rel_cert = _display(cert_path)
+    rel_key = _display(key_path)
+    rel_ca = _display(ca_cert_path)
+    http_port, https_port = _web_ports()
+    lan_ips = sorted(ip for ip in all_ips if ip not in ("127.0.0.1", "::1"))
+    hosts = lan_ips or ["<本机IP>"]
 
     print()
     print("证书已生成：")
@@ -206,16 +230,31 @@ def main() -> int:
     print(f'  ssl_certfile = "{rel_cert.as_posix()}"')
     print(f'  ssl_keyfile = "{rel_key.as_posix()}"')
     print()
-    print("重启服务后，用下面的地址打开（证书包含这些 IP）：")
-    for ip in sorted(ips):
+    print("重启服务后，手机先下载 CA（HTTP 可访问）：")
+    for ip in hosts:
         host = f"[{ip}]" if ":" in ip else ip
-        print(f"  https://{host}:8000")
+        print(f"  http://{host}:{http_port}/ca.crt")
+    print()
+    print("安装并信任 CA 后，用 HTTPS 地址打开：")
+    for ip in hosts:
+        host = f"[{ip}]" if ":" in ip else ip
+        print(f"  https://{host}:{https_port}")
     print()
     print("手机信任 CA：")
     print("  Android：设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书")
-    print("  iOS：把 agvmon-ca.pem 发到手机安装描述文件，再到")
-    print("       设置 → 通用 → 关于本机 → 证书信任设置 里打开完全信任")
+    print("  iOS：Safari 下载后到 设置 → 通用 → VPN与设备管理 安装描述文件，")
+    print("       再到 设置 → 通用 → 关于本机 → 证书信任设置 打开完全信任")
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="生成局域网 HTTPS 自签名证书")
+    parser.add_argument("--ip", action="append", default=[], help="额外加入证书的 IP，可重复")
+    parser.add_argument("--dns", action="append", default=[], help="额外加入证书的域名，可重复")
+    parser.add_argument("--out-dir", default="certs", help="输出目录（默认 certs）")
+    parser.add_argument("--force", action="store_true", help="重新生成 CA（已安装 CA 的设备需重装）")
+    args = parser.parse_args()
+    return generate(ips=args.ip, dns=args.dns, out_dir=args.out_dir, force=args.force)
 
 
 if __name__ == "__main__":

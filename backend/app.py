@@ -20,7 +20,7 @@ from backend.api.gossip import gossip_router, websocket_gossip_endpoint
 from backend.api.json_topology import json_topology_router
 from backend.api.log_parser import log_parser_router
 from backend.api.map_topology import map_topology_router
-from backend.api.other import util_web_router, websocket_chat_endpoint
+from backend.api.other import get_ca_path, util_web_router, websocket_chat_endpoint
 from backend.api.updater import update_router
 from backend.api.rcmsapi import rcms_router
 from backend.api.rcswebapi import rcs_web_router
@@ -142,6 +142,22 @@ async def pwa_service_worker():
         return JSONResponse(status_code=404, content={"detail": "service worker not built"})
     # service worker 不能被缓存，否则更新后仍会拿旧脚本
     return FileResponse(path, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/ca.crt", include_in_schema=False)
+async def download_ca():
+    """下载本地 CA 证书：手机用 HTTP 打开本页安装后即可信任 HTTPS。"""
+    path = get_ca_path()
+    if not path.exists():
+        return JSONResponse(
+            status_code=404,
+            content={"detail": "CA 证书未生成，请在服务器上运行：agvmon cert"},
+        )
+    return FileResponse(
+        path,
+        media_type="application/x-x509-ca-cert",
+        filename="agvmon-ca.crt",
+    )
 
 
 # 配置静态文件服务
