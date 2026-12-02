@@ -1115,9 +1115,9 @@ loadCleanUsage();
 
 <template>
   <div class="log-parser-container">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+    <div class="page-head">
       <h2 style="margin:0">日志分析</h2>
-      <div v-if="Object.keys(cleanUsage).length" style="display:flex;align-items:center;gap:8px;font-size:12px">
+      <div v-if="Object.keys(cleanUsage).length" class="disk-usage">
         <span style="color:var(--n-text-color-3);white-space:nowrap">
           {{ Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) > 1073741824 ? '🔴' : Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) > 524288000 ? '🟡' : Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) > 209715200 ? '🔵' : '🟢' }}
           日志文件磁盘占用 {{ ['wcslog','logbak','agvlog'].map(k => cleanUsage[k]?.total_size_str).filter(Boolean).join(' + ') }}
@@ -1255,7 +1255,7 @@ loadCleanUsage();
                     { title: '合并行数', key: 'count', width: 80 },
                     { title: '操作', key: 'actions', width: 80, render: (r) => h(NButton, { size: 'tiny', onClick: () => showPioDetail(r) }, { default: () => '详情' }) },
                   ]"
-                  :data="pioResult" size="small" :bordered="false" max-height="500" />
+                  :data="pioResult" size="small" :bordered="false" max-height="500" :scroll-x="560" />
               </div>
             </n-card>
           </n-tab-pane>
@@ -1280,7 +1280,7 @@ loadCleanUsage();
                   { title: '操作', key: 'actions', width: 80, render: (row) => h(NPopconfirm, { onPositiveClick: () => deleteLocalFile(row.filename) }, { trigger: () => h(NButton, { size: 'tiny', type: 'error', secondary: true }, { default: () => '删除' }), default: () => '确定删除?' }) },
                 ]"
                 :data="agvLocalFiles" :loading="agvLocalLoading" size="small" :bordered="false"
-                :row-key="(r) => r.filename" max-height="400" />
+                :row-key="(r) => r.filename" max-height="400" :scroll-x="520" />
             </n-card>
           </n-tab-pane>
         </n-tabs>
@@ -1366,7 +1366,7 @@ loadCleanUsage();
                     <n-dataTable v-else-if="wcsResultView === 'table'"
                     :columns="wcsRowColumns"
                     :data="r.rows" size="small" :bordered="false" max-height="450" virtual-scroll
-                    :row-key="wcsRowKey" />
+                    :row-key="wcsRowKey" :scroll-x="720" />
 
                     <!-- 报文行视图：Request / Response 逐行列在一起（虚拟滚动） -->
                     <div v-else class="frame-lines" ref="lineScrollRef" @scroll.passive="onLineScroll">
@@ -1554,7 +1554,7 @@ loadCleanUsage();
                     }, { default: () => '解压' }) },
                 ]"
                 :data="logbakLocalFiles" :loading="logbakLocalLoading" size="small" :bordered="false"
-                :row-key="(r) => r.filename" max-height="400" />
+                :row-key="(r) => r.filename" max-height="400" :scroll-x="520" />
 
               <!-- 解压进度 -->
               <div v-if="extractingFile" class="wcs-progress-bar" style="margin-top:12px">
@@ -1670,7 +1670,7 @@ loadCleanUsage();
                       { title: '尺寸', key: 'size', width: 60, render: (r) => r.status.traySize.text },
                       { title: 'TrayID', key: 'trayId', width: 140 },
                     ]"
-                    :data="wcsDetailResp.ports" size="small" :bordered="false" style="margin-top:4px;" />
+                    :data="wcsDetailResp.ports" size="small" :bordered="false" style="margin-top:4px;" :scroll-x="640" />
                 </div>
                 <n-text v-else-if="wcsDetailResp" type="error" depth="3">{{ wcsDetailResp.error || '解析失败' }}</n-text>
               </n-collapse-item>
@@ -1712,7 +1712,7 @@ loadCleanUsage();
               { title: '修改时间', key: 'mtime', width: 180, render: (row) => row.mtime?.replace('T', ' ').slice(0, 19) },
             ]"
             :data="cleanFiles" :loading="cleanLoading" size="small" :bordered="false"
-            :row-key="(r) => r.index" max-height="400"
+            :row-key="(r) => r.index" max-height="400" :scroll-x="520"
             v-model:checked-row-keys="cleanSelected" />
 
           <n-space style="margin-top:12px">
@@ -1729,7 +1729,7 @@ loadCleanUsage();
     </n-tabs>
 
     <!-- PIO 详情弹窗 -->
-    <n-modal v-model:show="pioDetailModal" title="PIO 位对比详情" preset="card" style="width:520px">
+    <n-modal v-model:show="pioDetailModal" title="PIO 位对比详情" preset="card" style="width: min(520px, 94vw)">
       <div v-if="pioCurrentGroup">
         <n-text depth="2">
           {{ pioCurrentGroup.start_time }} ~ {{ pioCurrentGroup.end_time }}<br />
@@ -1747,7 +1747,7 @@ loadCleanUsage();
             { title: '状态', key: 'match', width: 80, render: (r) => h(NTag, { type: r.match ? 'success' : 'error', size: 'small' }, { default: () => r.match ? '√ 匹配' : 'X 不匹配' }) },
           ]"
           :data="compareBits(pioCurrentGroup.pio_result_bin, pioCurrentGroup.pio_value_bin)"
-          size="small" :bordered="false" />
+          size="small" :bordered="false" :scroll-x="400" />
       </div>
     </n-modal>
 
@@ -1759,6 +1759,26 @@ loadCleanUsage();
   padding: 8px 12px;
   max-width: 1200px;
   margin: 0 auto;
+}
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.page-head h2 {
+  white-space: nowrap;
+}
+.disk-usage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.disk-usage span {
+  white-space: nowrap;
 }
 .log-parser-container :deep(.n-data-table td) {
   white-space: nowrap;
@@ -2045,5 +2065,89 @@ loadCleanUsage();
 }
 .frame-act .act:hover {
   text-decoration: underline;
+}
+
+/* ── 移动端适配 ─────────────────────────────────────────────── */
+@media (max-width: 768px) {
+  .log-parser-container {
+    padding: 4px 6px;
+    overflow-x: hidden;
+  }
+
+  .page-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .page-head h2 {
+    font-size: 18px;
+  }
+
+  .disk-usage {
+    flex-wrap: wrap;
+  }
+
+  .disk-usage span {
+    white-space: normal !important;
+  }
+
+  /* 表单项改为上下布局，标签不再挤占输入框宽度 */
+  .log-parser-container :deep(.n-form-item) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    grid-template-areas: "label" "blank" "feedback";
+  }
+
+  .log-parser-container :deep(.n-form-item .n-form-item-label) {
+    width: auto !important;
+    min-height: 0;
+    padding: 0 0 4px !important;
+    text-align: left;
+  }
+
+  .log-parser-container :deep(.n-form-item-blank) {
+    min-width: 0;
+  }
+
+  /* 表单里写死的像素宽度（240 / 500 / 320 …）在手机上改为铺满 */
+  .log-parser-container :deep(.n-input),
+  .log-parser-container :deep(.n-input-number),
+  .log-parser-container :deep(.n-base-selection) {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .log-parser-container :deep(.n-space) {
+    width: 100%;
+  }
+
+  /* NSpace 的每一项在手机上独占一行，避免输入框被按钮挤窄 */
+  .log-parser-container :deep(.n-space > div) {
+    width: 100%;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  /* 按钮组：允许多行，避免把页面撑宽 */
+  .log-parser-container :deep(.n-space > .n-button),
+  .log-parser-container :deep(.n-space > .n-button-group) {
+    max-width: 100%;
+  }
+
+  .log-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .frame-lines {
+    height: 55vh;
+  }
+
+  .log-lines {
+    font-size: 12px;
+  }
+
+  .progress-area {
+    padding: 6px 8px;
+  }
 }
 </style>

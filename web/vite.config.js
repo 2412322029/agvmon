@@ -47,6 +47,11 @@ export default defineConfig({
             if (id.includes("monaco-editor")) {
               return undefined;
             }
+            // 扫码解码只在打开扫码弹窗时用，交给动态 import 单独分包，
+            // 不要塞进 vendor 让每个页面首屏都下载
+            if (id.includes("zxing-wasm")) {
+              return undefined;
+            }
             return "vendor";
           }
         },

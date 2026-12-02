@@ -28,6 +28,11 @@ db = 2
 host = "0.0.0.0"
 port = 8000
 workers = 1
+# 8000 端口保持普通 HTTP；再另开一个 HTTPS 端口给手机相机扫码 / PWA 用。
+# 证书由 script/gen_selfsigned_cert.py 生成。
+# https_port = 8443
+# ssl_certfile = "certs/agvmon-cert.pem"
+# ssl_keyfile = "certs/agvmon-key.pem"
 
 [agv]
 usernames = [ "root", "root",]

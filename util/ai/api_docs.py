@@ -84,6 +84,27 @@ DOCS: dict[str, dict[str, Any]] = {
         "pair": ["cancel_move_robot"],
         "core": True,
     },
+
+    # ── RCS 4.x 任务派发（对应 Portal taskDispatch / amrControl）──
+    "task_processes": {
+        "use": "RCS「项目关注」流程列表：value=英文任务类型 key，name=中文名；生成任务的任务类型来源",
+        "when": "要派发 RCS 业务任务、先确认有哪些任务类型时；结果缓存 1 天，可带 refresh=true 刷新",
+        "pair": ["generate_task"],
+    },
+    "generate_task": {
+        "use": "向 RCS 生成运输任务（schedule/submit）：任务类型 + 目标路线，站点编号用 6 位毫米地码",
+        "when": "用户明确要求派单/生成 RCS 任务，且已确认任务类型、目标站点和车辆",
+        "avoid": "只是让某台车去某个坐标用 move_robot；查已有任务用 find_tasks_detail",
+        "needs": "先 task_processes 选任务类型；target_routes 的 SITE 编号为地码（{x_mm}{地图代码}{y_mm}）",
+        "risk": "直接创建现场运输任务，会占用车辆和站点资源",
+        "pair": ["task_processes", "find_tasks_detail"],
+    },
+    "bind_storage_carrier": {
+        "use": "存储对象（站点/仓位）与搬运对象（货架/托盘/料箱/物料）绑定或解绑，直接改 RCS 绑定关系",
+        "when": "用户明确要求绑定/解绑，且已确认存储对象编号、搬运对象编号和绑定类型后",
+        "needs": "invoke 取 BIND/UNBIND/UNION_BIND/UNION_UNBIND；SITE 的 slot_code 是地码；解绑时 carrier_code 可留空",
+        "risk": "改动 RCS 现场绑定关系，可能与正在执行的任务冲突",
+    },
     "getPort": {
         "use": "查询端口资源（bufferPort / machinePort）占用与分配情况",
         "when": "排查工作站/端口排队、任务分配到不了端口",
@@ -315,8 +336,9 @@ DOCS: dict[str, dict[str, Any]] = {
         "avoid": "只在用户明确要求停车时调用",
     },
     "freeagv": {
-        "use": "释放车辆当前 action",
+        "use": "释放 AMR（RCS 4.x amrMeddle/freeAmr），结束车辆当前 action",
         "risk": "改变车辆调度状态",
+        "needs": "amrcode（车号）；可选 map_code，不传则用配置里的地图代码",
     },
     "lift_amr": {
         "use": "顶升/放下货柜",
@@ -397,6 +419,8 @@ PLAYBOOK = (
     "- 车为什么不动 → robot_detail + POST find_tasks_detail(robotCode) + GET get_agv_path(robot_id)"
     " + POST exception_logs/query(agv_id)，必要时再查 realtime_program_info 确认数据在刷新\n"
     "- 任务跑到哪一步了 → find_tasks_detail 拿任务号 → find_sub_tasks_detail(trans_task_num)\n"
+    "- 派发 RCS 业务任务 → 先 task_processes 选任务类型 → generate_task（站点编号用 6 位毫米地码）；"
+    "绑定/解绑存储对象用 bind_storage_carrier；这些都是危险写接口，先复述参数并让用户确认\n"
     "- 最近有什么异常 / 故障统计 → POST /api/rcms/exception_logs/query\n"
     "- 有没有封锁区、为什么绕路 → GET /api/rcms/get_block_cell_info\n"
     "- 充电桩情况 → GET /api/rcms/get_charge_info\n"

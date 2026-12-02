@@ -69,6 +69,35 @@
 
         <div class="setting-row">
           <div class="row-text">
+            <span class="row-title">扫码识别方式</span>
+            <span class="row-desc">默认「自动」：优先使用本机识别，只有前端引擎不可用时才改用后端</span>
+          </div>
+          <div class="row-control">
+            <n-radio-group :value="scanEngine" size="small" @update:value="setScanEngine">
+              <n-radio-button value="auto">自动</n-radio-button>
+              <n-radio-button value="frontend">前端</n-radio-button>
+              <n-radio-button value="backend">后端</n-radio-button>
+            </n-radio-group>
+          </div>
+        </div>
+
+        <div class="scan-engine-note">
+          <div class="scan-engine-line">
+            <span class="scan-engine-name">自动（推荐）</span>
+            <span>先在本机解码，速度快、画面不出本机；只有浏览器不支持前端引擎（如 WebAssembly 不可用）时，才自动切换到后端。</span>
+          </div>
+          <div class="scan-engine-line">
+            <span class="scan-engine-name">前端</span>
+            <span>始终在本机解码，完全不请求后端；如果浏览器不支持，会提示切换模式，不会自行上传。</span>
+          </div>
+          <div class="scan-engine-line">
+            <span class="scan-engine-name">后端</span>
+            <span>始终把相机画面发给服务器解码，适合低端设备或前端解不出的复杂地码；会持续占用局域网带宽。</span>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
             <span class="row-title">时间偏移</span>
             <span class="row-desc">服务器时间 − 本地时间（秒）；服务器比本地快填正数，用于修正掉线时间判断</span>
           </div>
@@ -400,6 +429,7 @@ import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from '
 import UpdateNotification from '../components/UpdateNotification.vue'
 import { applyBodyBg, resetBodyBg } from '../composables/bg'
 import { useScrollCat } from '../composables/scrollCat'
+import { scanEngine, setScanEngine } from '../composables/scanEngine'
 import { useAccentColor } from '../composables/theme'
 import { useTimeOffset } from '../composables/timeOffset'
 import { useUpdate } from '../composables/useUpdate'
@@ -1543,6 +1573,32 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 
+.scan-engine-note {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0 10px 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--n-border-color);
+  border-radius: 9px;
+  background: var(--n-color-embedded);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--n-text-color-3);
+}
+
+.scan-engine-line {
+  display: flex;
+  gap: 8px;
+}
+
+.scan-engine-name {
+  flex-shrink: 0;
+  min-width: 72px;
+  font-weight: 600;
+  color: var(--n-text-color-2);
+}
+
 .seg-option {
   display: inline-flex;
   align-items: center;
@@ -2378,6 +2434,19 @@ onMounted(async () => {
   .row-control {
     width: 100%;
     justify-content: flex-start;
+  }
+
+  .scan-engine-note {
+    margin: 0 6px 8px;
+  }
+
+  .scan-engine-line {
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .scan-engine-name {
+    min-width: 0;
   }
 
   .config-update {

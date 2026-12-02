@@ -13,6 +13,10 @@ def setup_static_files(app: FastAPI):
     # 挂载assets目录
     if os.path.exists(assets_dir):
         app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+    icons_dir = os.path.join(frontend_dist_dir, "icons")
+    # PWA 图标（manifest 与 sw.js 在 app.py 里单独提供）
+    if os.path.exists(icons_dir):
+        app.mount("/icons", StaticFiles(directory=icons_dir), name="icons")
     robot_img_dir = os.path.join(data_dir, "robot_img")
     if os.path.exists(robot_img_dir):
         app.mount("/api/robot_img", StaticFiles(directory=robot_img_dir), name="robot_img")

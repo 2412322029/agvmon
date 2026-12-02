@@ -244,7 +244,7 @@ const displayMode = ref('text')
 const showSys = ref(true)
 const autoScroll = ref(true)
 const sendMode = ref('text')
-const sendNewline = ref('crlf')
+const sendNewline = ref('')
 const sendText = ref('')
 
 // 定时发送：间隔 + 单位（毫秒 / 秒），运行中可随时改，改完立即按新间隔生效

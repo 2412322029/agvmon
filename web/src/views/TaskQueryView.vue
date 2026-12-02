@@ -35,19 +35,24 @@ const queryParams = reactive({
     edateTo: null,
     limit: 20,
 })
+const limitOptions = [
+    { label: "20", value: 20 },
+    { label: "50", value: 50 },
+    { label: "100", value: 100 },
+]
 const options = [
     { label: "全部", value: "" },
-    { label: "发送异常", value: "0" },
-    { label: "已创建", value: "1" },
-    { label: "正在执行", value: "2" },
-    { label: "正在发送", value: "3" },
-    { label: "正在取消", value: "4" },
-    { label: "已取消", value: "5" },
-    { label: "已重发", value: "7" },
-    { label: "待重发", value: "8" },
-    { label: "已结束", value: "9" },
-    { label: "被打断", value: "10" },
-    { label: "延迟发送", value: "12" },
+    { label: "发送异常", value: 0 },
+    { label: "已创建", value: 1 },
+    { label: "正在执行", value: 2 },
+    { label: "正在发送", value: 3 },
+    { label: "正在取消", value: 4 },
+    { label: "已取消", value: 5 },
+    { label: "已重发", value: 7 },
+    { label: "待重发", value: 8 },
+    { label: "已结束", value: 9 },
+    { label: "被打断", value: 10 },
+    { label: "延迟发送", value: 12 },
 ]
 
 // 设置默认时间范围：昨天00:00:00 到 今天23:59:59
@@ -217,11 +222,7 @@ onMounted(() => {
 
                         <div class="form-row">
                             <NFormItem label="每页数量" path="limit" style="flex: 1;">
-                                <NSelect v-model:value="queryParams.limit" placeholder="20">
-                                    <option value="20">20</option>
-                                    <option value="50">50</option>
-                                    <option value="100">100</option>
-                                </NSelect>
+                                <NSelect v-model:value="queryParams.limit" :options="limitOptions" placeholder="20" />
                             </NFormItem>
                         </div>
                     </NCollapseItem>
@@ -320,6 +321,7 @@ onMounted(() => {
     border-radius: 4px;
     margin-bottom: 20px;
     font-size: 14px;
+    word-break: break-word;
 }
 
 /* 结果卡片样式 */
@@ -342,7 +344,25 @@ onMounted(() => {
     }
 
     .task-query-container {
-        padding: 5px;
+        padding: 4px;
+    }
+
+    .task-query-title {
+        font-size: 18px;
+        margin-bottom: 12px;
+    }
+
+    .task-query-form :deep(.n-card__content),
+    .task-result-card :deep(.n-card__content) {
+        padding: 12px;
+    }
+
+    .form-row :deep(.n-form-item) {
+        margin-right: 0 !important;
+    }
+
+    .form-row :deep(.n-date-picker) {
+        width: 100%;
     }
 }
 </style>

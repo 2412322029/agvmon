@@ -322,7 +322,7 @@ async function streamTo(url, body, msg) {
   }
 }
 
-async function send(text) {
+async function send(text, options = {}) {
   const content = (text || '').trim()
   if (!content || busy.value) return
   busy.value = true
@@ -331,7 +331,12 @@ async function send(text) {
   msg.streaming = true
   messages.value.push(msg)
   persist()
-  await streamTo(`${API}/chat`, { message: content, session_id: sessionId.value || null, history: textHistory() }, msg)
+  // 悬浮窗会把当前页面作为上下文带给模型；只进请求体，不改对话里显示的内容。
+  const context = String(options.context || '').trim()
+  const history = textHistory()
+  if (context && history.length && history[history.length - 1].role === 'user') history.pop()
+  const payload = context ? `【当前页面】${context}\n${content}` : content
+  await streamTo(`${API}/chat`, { message: payload, session_id: sessionId.value || null, history }, msg)
 }
 
 /** 用户对危险接口点头/摇头后继续同一轮输出。 */

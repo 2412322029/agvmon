@@ -8,11 +8,14 @@
  * - 站点编号可从拓扑地图点选生成地码
  */
 import {
-  NAlert, NButton, NCard, NInput, NInputNumber, NSelect, NSpace, NTag, NText,
-  useDialog, useMessage,
+  NButton, NCard, NInput, NInputNumber, NSelect, NSpace, NTag, NText,
+  useDialog, useMessage
 } from 'naive-ui'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import SitePickerModal from '../components/SitePickerModal.vue'
+import { parseGroundCode } from '../composables/agvTopology'
+
+const DmCameraScanner = defineAsyncComponent(() => import('../components/DmCameraScanner.vue'))
 
 const message = useMessage()
 const dialog = useDialog()
@@ -94,10 +97,15 @@ const slotHint = computed(() =>
 const pickerShow = ref(false)
 const pickerTarget = ref('bind')
 const pickerMapCode = ref('')
+const pickerCode = ref('')
 
 function openPicker(target) {
   pickerTarget.value = target
   pickerMapCode.value = defaultMapCode.value
+  const index = Number(target)
+  pickerCode.value = target === 'bind'
+    ? bindForm.slotCode
+    : (taskForm.routes[index]?.code || '')
   pickerShow.value = true
 }
 
@@ -112,10 +120,49 @@ function onSiteSelected(payload) {
   }
 }
 
-async function loadProcesses() {
+// 扫码获取地码：与地图选点共用同一套回填目标
+const scanShow = ref(false)
+const scanTarget = ref(null)
+
+function openScan(target) {
+  scanTarget.value = target
+  scanShow.value = true
+}
+
+function onScanPicked(code) {
+  const value = String(code || '').trim()
+  if (!value) return
+  if (scanTarget.value === 'bind') {
+    bindForm.slotCode = value
+    return
+  }
+  if (scanTarget.value === 'carrier') {
+    bindForm.carrierCode = value
+    return
+  }
+  const index = Number(scanTarget.value)
+  if (Number.isInteger(index) && taskForm.routes[index]) {
+    taskForm.routes[index].code = value
+  }
+}
+
+function onScanDetected(payload) {
+  const results = (payload.results || []).filter((item) => item?.data)
+  const index = Number(scanTarget.value)
+  const route = Number.isInteger(index) ? taskForm.routes[index] : null
+  // 站点/绑定对象优先取能解析的地码；载具、搬运对象取扫码结果本身
+  const preferGround = scanTarget.value === 'bind' || route?.type === 'SITE'
+  const ground = preferGround ? results.find((item) => parseGroundCode(item.data).ok) : null
+  const code = ground?.data || payload.text || results[0]?.data || ''
+  onScanPicked(code)
+  scanShow.value = false
+}
+
+async function loadProcesses(refresh = false) {
   loadingProcesses.value = true
   try {
-    const resp = await fetch('/api/rcs_web/task_processes')
+    const suffix = refresh ? '?refresh=1' : ''
+    const resp = await fetch(`/api/rcs_web/task_processes${suffix}`)
     const data = await resp.json()
     if (data?.success) {
       processes.value = Array.isArray(data.data) ? data.data : []
@@ -321,10 +368,6 @@ async function submitTask(routes, extra) {
         <NTag size="small" :bordered="false" type="info">RCS 4.x</NTag>
       </template>
 
-      <NAlert type="warning" :bordered="false" class="dispatch-tip">
-        绑定解绑与生成任务会直接下发到 RCS，执行前请确认存储对象、搬运对象和路线。
-      </NAlert>
-
       <div class="dispatch-grid">
         <NCard size="small" class="dispatch-card">
           <template #header>
@@ -351,6 +394,13 @@ async function submitTask(routes, extra) {
                 >
                   地图选点
                 </NButton>
+                <NButton
+                  v-if="bindForm.slotCategory === 'SITE'"
+                  secondary
+                  @click="openScan('bind')"
+                >
+                  扫码
+                </NButton>
               </div>
               <NText depth="3" class="field-hint">{{ slotHint }}</NText>
             </div>
@@ -363,11 +413,14 @@ async function submitTask(routes, extra) {
             </div>
             <div class="field">
               <NText depth="3" class="field-label">搬运对象编号</NText>
-              <NInput
-                v-model:value="bindForm.carrierCode"
-                placeholder="货架 / 托盘 / 料箱 / 物料编号"
-                clearable
-              />
+              <div class="field-inline">
+                <NInput
+                  v-model:value="bindForm.carrierCode"
+                  placeholder="货架 / 托盘 / 料箱 / 物料编号"
+                  clearable
+                />
+                <NButton secondary @click="openScan('carrier')">扫码</NButton>
+              </div>
             </div>
             <div class="field">
               <NText depth="3" class="field-label">搬运对象类型</NText>
@@ -406,7 +459,17 @@ async function submitTask(routes, extra) {
 
           <div class="form-grid">
             <div class="field field-full">
-              <NText depth="3" class="field-label required">任务类型（项目关注）</NText>
+              <div class="field-label-row">
+                <NText depth="3" class="field-label required">任务类型（项目关注）</NText>
+                <NButton
+                  size="tiny"
+                  quaternary
+                  :loading="loadingProcesses"
+                  @click="loadProcesses(true)"
+                >
+                  刷新缓存
+                </NButton>
+              </div>
               <NSelect
                 v-model:value="taskForm.taskType"
                 :options="processOptions"
@@ -453,6 +516,14 @@ async function submitTask(routes, extra) {
                   @click="openPicker(index)"
                 >
                   地图选点
+                </NButton>
+                <NButton
+                  v-if="route.type === 'SITE' || route.type === 'CARRIER'"
+                  secondary
+                  class="route-map"
+                  @click="openScan(index)"
+                >
+                  扫码
                 </NButton>
                 <NButton
                   quaternary
@@ -507,7 +578,16 @@ async function submitTask(routes, extra) {
     <SitePickerModal
       v-model:show="pickerShow"
       :map-code="pickerMapCode"
+      :initial-code="pickerCode"
       @select="onSiteSelected"
+    />
+
+    <DmCameraScanner
+      v-if="scanShow"
+      v-model:show="scanShow"
+      title="扫码获取编号"
+      :formats="['DATA_MATRIX', 'QR_CODE']"
+      @detected="onScanDetected"
     />
   </div>
 </template>
@@ -515,10 +595,6 @@ async function submitTask(routes, extra) {
 <style scoped>
 .dispatch-page {
   padding: 8px 12px 20px;
-}
-
-.dispatch-tip {
-  margin-bottom: 12px;
 }
 
 .dispatch-grid {
@@ -554,6 +630,12 @@ async function submitTask(routes, extra) {
   grid-column: 1 / -1;
 }
 
+.field-label-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .field-label {
   font-size: 12px;
 }
@@ -576,6 +658,7 @@ async function submitTask(routes, extra) {
 .field-inline {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .field-inline :deep(.n-input) {
@@ -651,6 +734,10 @@ async function submitTask(routes, extra) {
     flex: 1 1 100%;
   }
 
+  .field-inline :deep(.n-input) {
+    flex: 1 1 100%;
+  }
+
   .route-map,
   .route-remove {
     flex: 1 1 auto;
@@ -665,7 +752,8 @@ async function submitTask(routes, extra) {
   }
 
   .field-inline :deep(.n-button) {
-    width: 100%;
+    flex: 1 1 0;
+    width: auto;
   }
 
   .card-actions :deep(.n-button) {

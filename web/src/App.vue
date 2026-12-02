@@ -30,7 +30,8 @@ import {
   NButton,
   NConfigProvider,
   NDialogProvider,
-  NDropdown,
+  NDrawer,
+  NDrawerContent,
   NGlobalStyle,
   NIcon,
   NMenu,
@@ -42,6 +43,7 @@ import { computed, h, onMounted, onUnmounted, provide, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import GossipNotifToast from './components/GossipNotifToast.vue';
 import ShellPanel from './components/ShellPanel.vue';
+import AiFab from './components/AiFab.vue';
 import { applyBodyBg } from './composables/bg';
 import { useAccentColor } from './composables/theme';
 import { sendPagePath } from './composables/gossipNotif';
@@ -72,6 +74,8 @@ const backendVersion = ref("");
 const backendGitHash = ref("");
 const router = useRouter();
 const route = useRoute();
+// 必须早于下方带 immediate 的路由 watcher 声明，否则回调里访问会触发 TDZ
+const mobileMenuOpen = ref(false);
 const clicktimes = ref(Number(localStorage.getItem('clicktimes')) || 3);
 const darkMode = ref(localStorage.getItem('dark_mode') === 'true');
 
@@ -94,6 +98,7 @@ function scrollToTop(e) {
 onMounted(() => {
   applyBodyBg();
   document.documentElement.dataset.theme = darkMode.value ? 'dark' : 'light';
+  applyThemeColor(darkMode.value);
   if (clicktimes.value > 0) {
     ribbon(clicktimes.value);
   }
@@ -116,13 +121,20 @@ onMounted(() => {
   });
 });
 
+function applyThemeColor(isDark) {
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', isDark ? '#18181c' : '#ffffff')
+}
+
 watch(darkMode, (newVal) => {
   document.documentElement.dataset.theme = newVal ? 'dark' : 'light';
+  applyThemeColor(newVal)
 });
 
 watch(route, (newRoute) => {
   const title = newRoute.meta.disc || 'AGV监控系统';
   document.title = title;
+  mobileMenuOpen.value = false;
   sendPagePath(newRoute.path);
 }, { immediate: true });
 
@@ -313,27 +325,31 @@ const menuOptions = computed(() => [
   }
 ]);
 
-// Mobile menu options without icons to simplify mobile view
+// Mobile menu: groups become non-clickable section titles so there is no
+// second-level submenu to expand inside a drawer.
 const mobileMenuOptions = computed(() =>
-  JSON.parse(JSON.stringify(menuOptions.value)).map(item => {
-  const newItem = { ...item };
-  // Remove icons from mobile menu for cleaner appearance
-  delete newItem.icon;
-  if (newItem.children) {
-    newItem.children = newItem.children.map(child => {
-      const newChild = { ...child };
-      delete newChild.icon;
-      return newChild;
-    });
-  }
-  return newItem;
-}));
+  menuOptions.value.map((item) => {
+    if (item.children) {
+      return {
+        type: 'group',
+        key: item.key,
+        label: item.label,
+        children: item.children.map((child) => ({
+          label: child.label,
+          key: child.key,
+          icon: child.icon,
+        })),
+      }
+    }
+    return { label: item.label, key: item.key, icon: item.icon };
+  })
+);
 
 // 处理移动端菜单选择
 const handleMobileMenuSelect = (key) => {
-  // 检查是否是路由路径（以/开头），否则不做任何操作
   if (key.startsWith('/')) {
-    router.push(key);
+    mobileMenuOpen.value = false;
+    if (key !== route.path) router.push(key);
   }
 };
 // 处理菜单选择事件
@@ -379,16 +395,43 @@ onUnmounted(() => {
             <NMenu mode="horizontal" :options="menuOptions" :value="currentRoute" @update:value="handleUpdateValue"
               style="height: 60px; line-height: 60px;align-items: center;" responsive :indent="18" />
           </div>
-          <!-- 移动端显示汉堡菜单 -->
+          <!-- 移动端显示当前页面 + 抽屉菜单 -->
           <div v-else class="mobile-menu">
-            <NDropdown trigger="click" :options="mobileMenuOptions" placement="bottom-start"
-              @select="handleMobileMenuSelect" :keyboard="true" :show-arrow="true">
-              <NButton quaternary circle>
-                <NIcon :component="MenuOutlined" />
-              </NButton>
-            </NDropdown>
+            <span class="mobile-title">{{ route.meta.disc || 'AGVmon' }}</span>
+            <NButton
+              quaternary
+              circle
+              class="mobile-menu-btn"
+              aria-label="打开菜单"
+              @click="mobileMenuOpen = true"
+            >
+              <NIcon :component="MenuOutlined" :size="22" />
+            </NButton>
           </div>
         </div>
+
+        <NDrawer
+          v-model:show="mobileMenuOpen"
+          placement="right"
+          width="min(320px, 86vw)"
+          :trap-focus="true"
+        >
+          <NDrawerContent closable>
+            <template #header>
+              <div class="mobile-drawer-head">
+                <span class="mobile-drawer-title">AGVmon</span>
+                <span class="mobile-drawer-sub">{{ route.meta.disc || '' }}</span>
+              </div>
+            </template>
+            <NMenu
+              mode="vertical"
+              :value="currentRoute"
+              :options="mobileMenuOptions"
+              :indent="16"
+              @update:value="handleMobileMenuSelect"
+            />
+          </NDrawerContent>
+        </NDrawer>
 
         <!-- 主要内容区域 -->
         <main id="main-content">
@@ -429,6 +472,8 @@ onUnmounted(() => {
 
         <!-- 全局终端面板 — 所有页面共享 -->
         <ShellPanel ref="shellPanelRef" v-if="shellStore.enabled.value" />
+        <!-- 全局悬浮 AI 对话（AI 助手页面自身不重复显示） -->
+        <AiFab />
       </n-dialog-provider>
     </n-message-provider>
     </n-notification-provider>
@@ -476,7 +521,7 @@ a {
   gap: 12px;
   max-width: 960px;
   margin: 0 auto;
-  padding: 20px 16px 6px;
+  padding: 20px 16px calc(6px + env(safe-area-inset-bottom));
   border-top: 1px solid #ebebf0;
 }
 
@@ -561,13 +606,13 @@ a {
     align-items: flex-start;
     flex-direction: column;
     gap: 9px;
-    padding: 18px 12px 6px;
+    padding: 18px 12px calc(6px + env(safe-area-inset-bottom));
   }
 }
 
 @media (max-width: 992px) {
   #main-content {
-    margin-top: 30px;
+    margin-top: calc(30px + env(safe-area-inset-top));
   }
 }
 
@@ -583,7 +628,15 @@ a {
   left: 0;
   right: 0;
   z-index: 1000;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
   backdrop-filter: blur(20px) saturate(1.3);
+}
+
+@media (max-width: 992px) {
+  .top-nav {
+    padding-top: env(safe-area-inset-top);
+  }
 }
 
 [data-theme="dark"] .top-nav {
@@ -625,36 +678,16 @@ a {
   font-weight: 600;
 } */
 
-/* 移动端适配 */
+/* 移动端菜单触控区域 */
 @media (max-width: 992px) {
-  :deep(.n-menu) {
-    font-size: 14px;
-  }
-
-  :deep(.n-menu-item) {
-    font-size: 13px;
-    /* Slightly larger font for better touch targets */
-    padding: 0 8px !important;
-    /* Better touch target size */
-  }
-
   :deep(.n-menu-item-content) {
     min-height: 44px;
     display: flex;
     align-items: center;
   }
 
-  /* 针对小屏幕设备 */
-  @media (max-width: 576px) {
-    :deep(.n-menu-item) {
-      font-size: 12px;
-      padding: 0 6px !important;
-    }
-
-    :deep(.n-menu) {
-      height: 54px !important;
-      line-height: 54px !important;
-    }
+  :deep(.n-menu-item) {
+    font-size: 15px;
   }
 }
 
@@ -662,42 +695,57 @@ a {
 .mobile-menu {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  /* 将按钮靠右对齐 */
+  justify-content: space-between;
   height: 40px;
-  padding-right: 30px;
-  /* Increased padding for better spacing */
+  padding: 0 6px 0 14px;
   transition: all 0.3s ease;
+}
+
+.mobile-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  color: rgb(51, 54, 57);
+}
+
+[data-theme="dark"] .mobile-title {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.mobile-menu-btn {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+}
+
+.mobile-drawer-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mobile-drawer-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mobile-drawer-sub {
+  font-size: 12px;
+  color: var(--n-text-color-3, #888);
+}
+
+:deep(.n-menu-item-group-title) {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.6;
+  padding-top: 8px;
 }
 
 .desktop-menu {
   width: 100%;
-}
-
-/* 优化移动端下拉菜单样式 */
-@media (max-width: 992px) {
-  :deep(.n-dropdown-option) {
-    padding: 10px 16px;
-    border-radius: 4px;
-    margin: 2px 8px;
-    transition: all 0.2s ease;
-  }
-
-  :deep(.n-dropdown-option:hover) {
-    background-color: rgba(0, 0, 0, 0.04);
-  }
-
-  :deep(.n-dropdown-option-body) {
-    font-size: 15px;
-    padding: 8px 16px;
-  }
-
-  :deep(.n-dropdown) {
-    max-height: 70vh;
-    overflow-y: auto;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-    border-radius: 8px;
-  }
 }
 
 /* Smooth transitions for menu interactions */

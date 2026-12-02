@@ -1,0 +1,993 @@
+<script setup>
+/**
+ * 连续扫码弹窗（微信式）：打开相机后持续取帧识别，识别到就自动结束，不需要按快门。
+ *
+ * 默认「自动」：先用 zxing-wasm（ZXing-C++ 的 WASM 版）在浏览器本地解码；
+ * 只有前端引擎不可用（WebAssembly 缺失、wasm 加载失败等）时才自动改用后端
+ * /api/agv/decode_dmdtx_file。设置页也可以强制只用前端或只用后端。
+ */
+import { CloseOutlined, PictureOutlined, ThunderboltOutlined } from '@vicons/antd'
+import { CameraReverseOutline } from '@vicons/ionicons5'
+import { NIcon, NSpin } from 'naive-ui'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { scanEngine } from '../composables/scanEngine'
+import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader'
+import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url'
+
+const props = defineProps({
+  show: { type: Boolean, default: false },
+  title: { type: String, default: '扫码识别' },
+  formats: { type: Array, default: () => ['DATA_MATRIX'] },
+  autoClose: { type: Boolean, default: true },
+})
+const emit = defineEmits(['update:show', 'detected'])
+
+const FORMAT_MAP = {
+  DATA_MATRIX: 'DataMatrix',
+  QR_CODE: 'QRCode',
+  CODE_128: 'Code128',
+  PDF_417: 'PDF417',
+}
+
+const MAX_FRAME = 1440
+const MAX_ROI = 1600
+const TICK_MS = 200
+const BACKEND_INTERVAL_MS = 600
+
+const READER_OPTIONS = {
+  formats: props.formats.map((name) => FORMAT_MAP[name]).filter(Boolean),
+  tryHarder: true,
+  tryRotate: true,
+  tryInvert: true,
+  tryDownscale: true,
+  maxNumberOfSymbols: 1,
+  binarizer: 'LocalAverage',
+}
+
+// wasm 文件随构建产物一起发布，避免依赖外网 CDN（现场通常是离线局域网）
+prepareZXingModule({
+  overrides: {
+    locateFile: (path, prefix) => (path.endsWith('.wasm') ? wasmUrl : prefix + path),
+  },
+})
+
+const videoRef = ref(null)
+const fileRef = ref(null)
+const streaming = ref(false)
+const error = ref('')
+const status = ref('正在打开相机…')
+const hitFlash = ref(false)
+const fileBusy = ref(false)
+const torchSupported = ref(false)
+const torchOn = ref(false)
+const engineFailed = ref(false)
+const engineMode = ref('frontend')
+const facingMode = ref('environment')
+const switching = ref(false)
+
+let stream = null
+let videoTrack = null
+let timer = null
+let hitTimer = null
+let running = false
+let frameBusy = false
+let serverBusy = false
+let controller = null
+let lastServerAt = 0
+let roiTick = 0
+let hit = false
+let decodeFailures = 0
+
+const workCanvas = document.createElement('canvas')
+const roiCanvas = document.createElement('canvas')
+const snapCanvas = document.createElement('canvas')
+
+function stopMedia() {
+  if (stream) {
+    stream.getTracks().forEach((track) => track.stop())
+    stream = null
+  }
+  if (videoRef.value) videoRef.value.srcObject = null
+  videoTrack = null
+  streaming.value = false
+  torchSupported.value = false
+  torchOn.value = false
+}
+
+function stop() {
+  running = false
+  clearTimeout(timer)
+  timer = null
+  try {
+    controller?.abort()
+  } catch {}
+  controller = null
+  serverBusy = false
+}
+
+function stopAll() {
+  stop()
+  clearTimeout(hitTimer)
+  hitTimer = null
+  hitFlash.value = false
+  hit = false
+  stopMedia()
+}
+
+function schedule(delay) {
+  clearTimeout(timer)
+  timer = setTimeout(tick, delay)
+}
+
+async function decodeCanvas(canvas) {
+  if (engineMode.value === 'backend' || engineFailed.value) return null
+  let image
+  try {
+    image = canvas.getContext('2d', { willReadFrequently: true }).getImageData(
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+    )
+  } catch {
+    return null
+  }
+  try {
+    const results = await readBarcodes(image, READER_OPTIONS)
+    decodeFailures = 0
+    return results.find((result) => result?.isValid && result.text) || null
+  } catch (e) {
+    decodeFailures += 1
+    if (decodeFailures >= 3) {
+      engineFailed.value = true
+      console.warn('[scan] 前端解码不可用，改用后端识别：', e)
+      status.value = '前端识别不可用，正在使用后端识别…'
+    }
+    return null
+  }
+}
+
+function rectFromResult(result, width, height) {
+  const position = result?.position || {}
+  const points = [position.topLeft, position.topRight, position.bottomRight, position.bottomLeft].filter(
+    Boolean,
+  )
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const point of points) {
+    const x = Number(point?.x)
+    const y = Number(point?.y)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    minX = Math.min(minX, x)
+    minY = Math.min(minY, y)
+    maxX = Math.max(maxX, x)
+    maxY = Math.max(maxY, y)
+  }
+  if (!Number.isFinite(minX)) return null
+  const pad = 8
+  const left = Math.max(0, Math.round(minX - pad))
+  const top = Math.max(0, Math.round(minY - pad))
+  return {
+    left,
+    top,
+    width: Math.min(width - left, Math.round(maxX - minX + pad * 2)),
+    height: Math.min(height - top, Math.round(maxY - minY + pad * 2)),
+  }
+}
+
+function drawFrame() {
+  const video = videoRef.value
+  const vw = video?.videoWidth
+  const vh = video?.videoHeight
+  if (!vw || !vh) return null
+  const scale = Math.min(1, MAX_FRAME / Math.max(vw, vh))
+  workCanvas.width = Math.round(vw * scale)
+  workCanvas.height = Math.round(vh * scale)
+  workCanvas
+    .getContext('2d', { willReadFrequently: true })
+    .drawImage(video, 0, 0, vw, vh, 0, 0, workCanvas.width, workCanvas.height)
+  return workCanvas
+}
+
+function drawRoi() {
+  const video = videoRef.value
+  const vw = video?.videoWidth
+  const vh = video?.videoHeight
+  if (!vw || !vh) return null
+  const cw = Math.round(vw * 0.72)
+  const ch = Math.round(vh * 0.72)
+  const ox = Math.round((vw - cw) / 2)
+  const oy = Math.round((vh - ch) / 2)
+  const scale = Math.min(1, MAX_ROI / Math.max(cw, ch))
+  roiCanvas.width = Math.round(cw * scale)
+  roiCanvas.height = Math.round(ch * scale)
+  roiCanvas
+    .getContext('2d', { willReadFrequently: true })
+    .drawImage(video, ox, oy, cw, ch, 0, 0, roiCanvas.width, roiCanvas.height)
+  return roiCanvas
+}
+
+function finish(text, results, image, width, height, source) {
+  if (!props.show) return
+  if (hit || !text) return
+  hit = true
+  running = false
+  clearTimeout(timer)
+  timer = null
+  try {
+    controller?.abort()
+  } catch {}
+  controller = null
+
+  const payload = { text, results, image, width, height, source }
+  if (navigator.vibrate) {
+    try {
+      navigator.vibrate(50)
+    } catch {}
+  }
+  status.value = '识别成功'
+  hitFlash.value = true
+  hitTimer = setTimeout(() => {
+    hitTimer = null
+    stopMedia()
+    emit('detected', payload)
+    if (props.autoClose) {
+      emit('update:show', false)
+    } else {
+      error.value = ''
+      status.value = '识别完成'
+    }
+  }, props.autoClose ? 260 : 160)
+}
+
+function finishFromCanvas(text, results, canvas, source) {
+  finish(text, results, canvas.toDataURL('image/jpeg', 0.85), canvas.width, canvas.height, source)
+}
+
+function maybeServer(canvas) {
+  const allowed =
+    engineMode.value === 'backend' || (engineMode.value === 'auto' && engineFailed.value)
+  if (!allowed || serverBusy || hit) return
+  const now = Date.now()
+  if (now - lastServerAt < BACKEND_INTERVAL_MS) return
+  lastServerAt = now
+  serverBusy = true
+  const local = new AbortController()
+  controller = local
+
+  // 固定一份当帧快照：后端返回的 rect 是按这张图算的，预览也要用同一张
+  snapCanvas.width = canvas.width
+  snapCanvas.height = canvas.height
+  snapCanvas.getContext('2d', { willReadFrequently: true }).drawImage(canvas, 0, 0)
+  const image = snapCanvas.toDataURL('image/jpeg', 0.85)
+  const width = snapCanvas.width
+  const height = snapCanvas.height
+
+  snapCanvas.toBlob(
+    async (blob) => {
+      if (!blob || hit || !running) {
+        serverBusy = false
+        return
+      }
+      try {
+        const form = new FormData()
+        form.append('file', blob, 'frame.jpg')
+        const resp = await fetch('/api/agv/decode_dmdtx_file', {
+          method: 'POST',
+          body: form,
+          signal: local.signal,
+        })
+        if (!resp.ok) return
+        const data = await resp.json()
+        if (hit || !running) return
+        if (Array.isArray(data) && data.length) {
+          const text = String(data[0]?.data || '').trim()
+          if (!text) return
+          const results = data
+            .map((item) => ({ data: String(item?.data || ''), rect: item?.rect || null }))
+            .filter((item) => item.data)
+          finish(text, results, image, width, height, 'server')
+        }
+      } catch {
+        // 网络抖动/取消很常见，继续下一轮即可
+      } finally {
+        if (controller === local) controller = null
+        serverBusy = false
+      }
+    },
+    'image/jpeg',
+    0.82,
+  )
+}
+
+async function tick() {
+  if (!running || hit) return
+  if (frameBusy) {
+    schedule(100)
+    return
+  }
+  const video = videoRef.value
+  if (!video || video.readyState < 2 || !video.videoWidth) {
+    schedule(150)
+    return
+  }
+
+  frameBusy = true
+  try {
+    const canvas = drawFrame()
+    if (!canvas) return
+
+    if (engineMode.value === 'backend') {
+      maybeServer(canvas)
+      const prefix = facingMode.value === 'user' ? '前置摄像头 · ' : ''
+      status.value = `${prefix}正在使用后端识别…请将地码放入取景框`
+      return
+    }
+
+    let result = await decodeCanvas(canvas)
+    let used = canvas
+    roiTick += 1
+    if (!result && !engineFailed.value && roiTick % 3 === 0) {
+      const roi = drawRoi()
+      if (roi) {
+        result = await decodeCanvas(roi)
+        if (result) used = roi
+      }
+    }
+
+    if (result) {
+      const text = result.text
+      finishFromCanvas(
+        text,
+        [{ data: text, rect: rectFromResult(result, used.width, used.height) }],
+        used,
+        'local',
+      )
+      return
+    }
+
+    if (engineMode.value === 'auto' && engineFailed.value) {
+      maybeServer(canvas)
+      const prefix = facingMode.value === 'user' ? '前置摄像头 · ' : ''
+      status.value = `${prefix}前端引擎不可用，已自动改用后端识别…`
+      return
+    }
+
+    const prefix = facingMode.value === 'user' ? '前置摄像头 · ' : ''
+    status.value = engineFailed.value
+      ? '前端识别不可用，请在设置中改为「自动」或「后端」'
+      : `${prefix}正在识别…请将地码放入取景框`
+  } finally {
+    frameBusy = false
+    if (running && !hit) schedule(TICK_MS)
+  }
+}
+
+async function openCamera() {
+  if (stream) {
+    stream.getTracks().forEach((track) => track.stop())
+    stream = null
+  }
+  if (videoRef.value) videoRef.value.srcObject = null
+  streaming.value = false
+  videoTrack = null
+  torchSupported.value = false
+  torchOn.value = false
+
+  const next = await navigator.mediaDevices.getUserMedia({
+    video: {
+      facingMode: { ideal: facingMode.value },
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+    },
+    audio: false,
+  })
+  stream = next
+  await nextTick()
+  const video = videoRef.value
+  if (!video) {
+    next.getTracks().forEach((track) => track.stop())
+    stream = null
+    return false
+  }
+  video.srcObject = next
+  video.muted = true
+  await video.play()
+  streaming.value = true
+
+  videoTrack = next.getVideoTracks()[0] || null
+  const capabilities = videoTrack?.getCapabilities?.() || {}
+  torchSupported.value = !!capabilities.torch
+  torchOn.value = false
+  return true
+}
+
+async function start() {
+  stopAll()
+  engineMode.value = ['auto', 'frontend', 'backend'].includes(scanEngine.value)
+    ? scanEngine.value
+    : 'auto'
+  facingMode.value = 'environment'
+  error.value = ''
+  engineFailed.value = false
+  decodeFailures = 0
+  if (engineMode.value !== 'backend' && typeof WebAssembly !== 'object') {
+    engineFailed.value = true
+  }
+  status.value = '正在打开相机…'
+
+  if (!window.isSecureContext) {
+    error.value =
+      '当前页面不是 HTTPS，浏览器禁止调用摄像头。可以改用「从相册选择」，或配置局域网 HTTPS（见 script/gen_selfsigned_cert.py）。'
+    return
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    error.value = '当前环境无法调用相机（需要 HTTPS 或 localhost），可以改用「从相册选择」。'
+    return
+  }
+
+  try {
+    const opened = await openCamera()
+    if (!opened) return
+
+    running = true
+    lastServerAt = 0
+    roiTick = 0
+    const backendNow =
+      engineMode.value === 'backend' || (engineMode.value === 'auto' && engineFailed.value)
+    status.value = backendNow
+      ? '正在使用后端识别…请将地码放入取景框'
+      : '正在识别…请将地码放入取景框'
+    schedule(200)
+  } catch (e) {
+    stopMedia()
+    const name = e?.name || ''
+    if (name === 'NotAllowedError') error.value = '相机权限被拒绝，请在浏览器设置里允许使用相机。'
+    else if (name === 'NotFoundError') error.value = '没有找到可用的摄像头。'
+    else if (name === 'NotReadableError') error.value = '相机被其他程序占用，请关闭后重试。'
+    else error.value = `无法打开相机：${e?.message || name || e}`
+  }
+}
+
+async function switchCamera() {
+  if (switching.value || !running) return
+  switching.value = true
+  const previous = facingMode.value
+  facingMode.value = previous === 'environment' ? 'user' : 'environment'
+  try {
+    await openCamera()
+    const front = facingMode.value === 'user'
+    const backendNow =
+      engineMode.value === 'backend' || (engineMode.value === 'auto' && engineFailed.value)
+    status.value = backendNow
+      ? `${front ? '前置摄像头 · ' : ''}正在使用后端识别…请将地码放入取景框`
+      : `${front ? '前置摄像头 · ' : ''}正在识别…请将地码放入取景框`
+  } catch (e) {
+    facingMode.value = previous
+    try {
+      await openCamera()
+      status.value = '切换摄像头失败，已恢复原摄像头'
+    } catch (restoreError) {
+      stop()
+      error.value = `切换摄像头失败：${restoreError?.message || restoreError}`
+    }
+  } finally {
+    switching.value = false
+  }
+}
+
+async function toggleTorch() {
+  if (!videoTrack) return
+  try {
+    await videoTrack.applyConstraints({ advanced: [{ torch: !torchOn.value }] })
+    torchOn.value = !torchOn.value
+  } catch {
+    torchSupported.value = false
+  }
+}
+
+function close() {
+  emit('update:show', false)
+}
+
+function pickFile() {
+  fileRef.value?.click()
+}
+
+function onFile(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  decodeFile(file)
+}
+
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error || new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => resolve(image)
+    image.onerror = () => reject(new Error('无法解析图片'))
+    image.src = url
+  })
+}
+
+async function decodeFile(file) {
+  fileBusy.value = true
+  error.value = ''
+  stopAll()
+  status.value = '正在识别图片…'
+  try {
+    if (engineMode.value !== 'backend' && !engineFailed.value) {
+      try {
+        const found = await readBarcodes(file, READER_OPTIONS)
+        const matches = found.filter((result) => result?.isValid && result.text)
+        if (!matches.length) {
+          error.value = '未识别到 DM 码，请靠近一些、对准后重试'
+          return
+        }
+        const dataUrl = await fileToDataUrl(file)
+        const image = await loadImage(dataUrl)
+        const width = image.naturalWidth || 0
+        const height = image.naturalHeight || 0
+        const results = matches.map((result) => ({
+          data: result.text,
+          rect: rectFromResult(result, width, height),
+        }))
+        finish(results[0].data, results, dataUrl, width, height, 'local')
+        return
+      } catch (e) {
+        engineFailed.value = true
+        console.warn('[scan] 前端解码不可用：', e)
+        if (engineMode.value !== 'auto') {
+          error.value = '前端识别不可用，请在设置中改为「自动」或「后端」后重试'
+          return
+        }
+        // 自动模式：继续走下面的后端识别
+      }
+    }
+
+    if (engineMode.value === 'frontend') {
+      error.value = '前端识别不可用，请在设置中改为「自动」或「后端」后重试'
+      return
+    }
+
+    const form = new FormData()
+    form.append('file', file, file.name || 'photo.png')
+    const resp = await fetch('/api/agv/decode_dmdtx_file', { method: 'POST', body: form })
+    const data = await resp.json()
+    if (!Array.isArray(data) || !data.length) {
+      error.value = data?.error || '未识别到 DM 码，请靠近一些、对准后重试'
+      return
+    }
+    const results = data
+      .map((item) => ({ data: String(item?.data || ''), rect: item?.rect || null }))
+      .filter((item) => item.data)
+    if (!results.length) {
+      error.value = '未识别到 DM 码，请靠近一些、对准后重试'
+      return
+    }
+    const dataUrl = await fileToDataUrl(file)
+    const image = await loadImage(dataUrl).catch(() => null)
+    finish(
+      results[0].data,
+      results,
+      dataUrl,
+      image?.naturalWidth || 0,
+      image?.naturalHeight || 0,
+      'server',
+    )
+  } catch (e) {
+    error.value = `识别失败：${e.message}`
+  } finally {
+    fileBusy.value = false
+  }
+}
+
+function onKeydown(event) {
+  if (event.key === 'Escape') close()
+}
+
+let prevBodyOverflow = ''
+
+function lockBody() {
+  prevBodyOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+}
+
+function unlockBody() {
+  document.body.style.overflow = prevBodyOverflow
+}
+
+watch(
+  () => props.show,
+  (shown) => {
+    if (shown) {
+      lockBody()
+      window.addEventListener('keydown', onKeydown)
+      start()
+    } else {
+      window.removeEventListener('keydown', onKeydown)
+      unlockBody()
+      stopAll()
+    }
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  unlockBody()
+  stopAll()
+})
+</script>
+
+<template>
+  <Teleport to="body">
+    <div v-if="show" class="scanner-body">
+      <video
+        v-show="streaming"
+        ref="videoRef"
+        class="scanner-video"
+        playsinline
+        muted
+        autoplay
+      />
+
+      <div class="scanner-top">
+        <button class="float-btn icon-btn" type="button" aria-label="关闭" @click="close">
+          <NIcon :component="CloseOutlined" :size="22" />
+        </button>
+        <span class="scanner-title">{{ title }}</span>
+        <div class="top-actions">
+          <button
+            v-if="torchSupported"
+            class="float-btn icon-btn"
+            type="button"
+            :class="{ on: torchOn }"
+            aria-label="手电筒"
+            @click="toggleTorch"
+          >
+            <NIcon :component="ThunderboltOutlined" :size="20" />
+          </button>
+          <button
+            class="float-btn icon-btn"
+            type="button"
+            aria-label="切换摄像头"
+            :disabled="switching"
+            @click="switchCamera"
+          >
+            <NIcon :component="CameraReverseOutline" :size="20" />
+          </button>
+        </div>
+      </div>
+
+      <div v-if="streaming" class="scan-frame" :class="{ 'is-hit': hitFlash }">
+        <span class="corner tl" />
+        <span class="corner tr" />
+        <span class="corner bl" />
+        <span class="corner br" />
+        <span v-if="!hitFlash" class="scan-line" />
+        <span v-else class="scan-ok">✓ 已识别</span>
+      </div>
+
+      <div v-if="!streaming && error" class="scanner-error">{{ error }}</div>
+      <div v-if="!streaming && !error" class="scanner-wait">
+        <NSpin size="small" />
+        <span>{{ status }}</span>
+      </div>
+
+      <div class="scanner-bottom">
+        <div v-if="streaming" class="scanner-status">{{ status }}</div>
+        <div class="scanner-actions">
+          <button
+            class="float-btn action-btn"
+            type="button"
+            :disabled="fileBusy"
+            @click="pickFile"
+          >
+            <NSpin v-if="fileBusy" size="small" />
+            <NIcon v-else :component="PictureOutlined" :size="18" />
+            <span>{{ fileBusy ? '识别中…' : '从相册选择' }}</span>
+          </button>
+          <button class="float-btn action-btn" type="button" @click="close">取消</button>
+        </div>
+      </div>
+
+      <input ref="fileRef" type="file" accept="image/*" hidden @change="onFile" />
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.scanner-body {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #000;
+  touch-action: none;
+}
+
+.scanner-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+}
+
+.scanner-body::before,
+.scanner-body::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 130px;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.scanner-body::before {
+  top: 0;
+  background: linear-gradient(rgba(0, 0, 0, 0.55), transparent);
+}
+
+.scanner-body::after {
+  bottom: 0;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.68));
+}
+
+.scanner-top {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: calc(10px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 10px
+    calc(12px + env(safe-area-inset-left));
+}
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.scanner-title {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 56%;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+
+.float-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  color: #fff;
+  background: rgba(20, 20, 20, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-size: 13px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.float-btn:hover {
+  background: rgba(40, 40, 40, 0.7);
+}
+
+.float-btn:active {
+  background: rgba(0, 0, 0, 0.78);
+}
+
+.float-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.float-btn.on {
+  color: #ffd66b;
+  border-color: rgba(255, 214, 107, 0.5);
+}
+
+.icon-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.scan-frame {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: min(70%, 360px);
+  height: auto;
+  aspect-ratio: 1;
+  margin: auto;
+  pointer-events: none;
+  transition: box-shadow 0.18s ease;
+}
+
+.scan-frame.is-hit {
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.18), 0 0 26px rgba(24, 160, 88, 0.85);
+}
+
+.corner {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border: 0 solid #fff;
+  opacity: 0.95;
+}
+
+.corner.tl {
+  top: 0;
+  left: 0;
+  border-top-width: 3px;
+  border-left-width: 3px;
+  border-top-left-radius: 8px;
+}
+
+.corner.tr {
+  top: 0;
+  right: 0;
+  border-top-width: 3px;
+  border-right-width: 3px;
+  border-top-right-radius: 8px;
+}
+
+.corner.bl {
+  bottom: 0;
+  left: 0;
+  border-bottom-width: 3px;
+  border-left-width: 3px;
+  border-bottom-left-radius: 8px;
+}
+
+.corner.br {
+  bottom: 0;
+  right: 0;
+  border-bottom-width: 3px;
+  border-right-width: 3px;
+  border-bottom-right-radius: 8px;
+}
+
+.is-hit .corner {
+  border-color: #18a058;
+}
+
+.scan-line {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, #18a058, transparent);
+  box-shadow: 0 0 10px 2px rgba(24, 160, 88, 0.65);
+  animation: scan-move 1.9s ease-in-out infinite;
+}
+
+@keyframes scan-move {
+  0% {
+    top: 6%;
+  }
+  50% {
+    top: 94%;
+  }
+  100% {
+    top: 6%;
+  }
+}
+
+.scan-ok {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #2fd07f;
+  font-size: 20px;
+  font-weight: 700;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+}
+
+.scanner-bottom {
+  position: relative;
+  z-index: 3;
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px calc(12px + env(safe-area-inset-right))
+    calc(14px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
+}
+
+.scanner-status {
+  padding: 0 8px;
+  text-align: center;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.9);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+.scanner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.action-btn {
+  flex: 1;
+  max-width: 220px;
+}
+
+.scanner-wait {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: rgba(255, 255, 255, 0.75);
+  font-size: 13px;
+}
+
+.scanner-error {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(76px + env(safe-area-inset-top)) 24px
+    calc(110px + env(safe-area-inset-bottom));
+  color: #ffb4b8;
+  font-size: 13px;
+  line-height: 1.7;
+  text-align: center;
+}
+
+@media (min-width: 768px) {
+  .scan-frame {
+    width: min(46%, 420px);
+  }
+}
+</style>

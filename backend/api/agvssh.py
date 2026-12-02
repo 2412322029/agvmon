@@ -8,9 +8,24 @@ from urllib.parse import quote
 # 导入弃用警告装饰器DeprecationWarning
 from fastapi import APIRouter, Body, File, Response, UploadFile
 from fastapi.responses import StreamingResponse
+from PIL import Image, ImageOps
 
 from util.core.config import r
-# from util.codec.dmdecoder import all_size, decode_dmdtx, encode_dmdtx, encode_dmdtx_svg
+
+
+class _LazyDM:
+    """按需导入 DM 编解码依赖（pylibdmtx + libdmtx DLL）。
+
+    依赖缺失时只让 DM 接口报错，不影响整个服务启动。
+    """
+
+    def __getattr__(self, name):
+        from util.codec import dmdecoder
+
+        return getattr(dmdecoder, name)
+
+
+_dm = _LazyDM()
 
 
 class _LazySSH:
@@ -312,11 +327,13 @@ async def decode_dmdtx_file(file: UploadFile = File(...)):
     :param file: 文件对象
     :return: 解码结果
     """
-    return json_response(error="该接口已弃用", code=200)
     try:
         content = await file.read()
         img = Image.open(io.BytesIO(content))
-        results = await decode_dmdtx(img)
+        # 手机照片带 EXIF 方向：浏览器显示时会自动旋转，解码前先转正，
+        # 否则返回的识别框坐标和页面上的图片对不上。
+        img = ImageOps.exif_transpose(img)
+        results = await _dm.decode_dmdtx(img)
         if results:
             return Response(
                 json.dumps(results, ensure_ascii=False), media_type="application/json"
@@ -329,7 +346,6 @@ async def decode_dmdtx_file(file: UploadFile = File(...)):
 
 @agv_web_router.post("/decode_remote_dmdtx_file")
 async def decode_remote_dmdtx_file(id: str = Body(...), filepath: str = Body(...)):
-    return json_response(error="该接口已弃用", code=200)
     ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
     if not ssh_manager:
         return json_response(error="连接失败, id不存在")
@@ -337,6 +353,8 @@ async def decode_remote_dmdtx_file(id: str = Body(...), filepath: str = Body(...
         return json_response(error=f"无效的路径: {filepath}")
 
     try:
+        from util.codec.yuv2png import y_only_to_rgb
+
         success, memory_buffer = await ssh_manager.download_file_to_memory(
             filepath, size_limit=10
         )
@@ -347,7 +365,8 @@ async def decode_remote_dmdtx_file(id: str = Body(...), filepath: str = Body(...
             img = await y_only_to_rgb(y_data=memory_buffer.read())
         else:
             img = Image.open(memory_buffer)
-        results = await decode_dmdtx(img)
+        img = ImageOps.exif_transpose(img)
+        results = await _dm.decode_dmdtx(img)
         if results:
             return Response(
                 json.dumps(results, ensure_ascii=False), media_type="application/json"
@@ -368,16 +387,15 @@ async def encode_dmdtx_file(data: str, size: str = "14x14",scale:int=1, types: s
     :param file: 上传的文件对象
     :return: 编码结果
     """
-    return json_response(error="该接口已弃用", code=200)
-    if size not in all_size():
-        return json_response(error=f"无效的尺寸: {size}", code=200)
     img_io = io.BytesIO()
     try:
+        if size not in _dm.all_size():
+            return json_response(error=f"无效的尺寸: {size}", code=200)
         if types == "png":
-            img = await encode_dmdtx(data, size, scale)
+            img = await _dm.encode_dmdtx(data, size, scale)
             img.save(img_io, format="PNG")
         elif types == "svg":
-            img = await encode_dmdtx_svg(data, size)
+            img = await _dm.encode_dmdtx_svg(data, size)
             img_io.write(img.encode("utf-8"))
             types = "svg+xml"
         else:
@@ -394,10 +412,12 @@ async def get_dmdtx_all_size():
     获取所有支持的尺寸
     :return: 尺寸列表
     """
-    return json_response(error="该接口已弃用", code=200)
-    return Response(
-        json.dumps(all_size(), ensure_ascii=False), media_type="application/json"
-    )
+    try:
+        return Response(
+            json.dumps(_dm.all_size(), ensure_ascii=False), media_type="application/json"
+        )
+    except Exception as e:
+        return json_response(error=f"DM 编码依赖不可用: {e}", code=500)
 
 
 @agv_web_router.post("/castor_cam_get_yuv")

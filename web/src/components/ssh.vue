@@ -4,26 +4,26 @@
         <div v-if="showInput" title="SSH 连接" :bordered="false" size="small" segmented>
             <n-form :model="connectionForm" :rules="connectionRules" ref="formRef">
                 <n-grid :cols="24" :x-gap="12" :y-gap="8">
-                    <n-form-item-gi :span="4" :span-s="24" label="主机地址" path="host">
+                    <n-form-item-gi :span="16" :span-s="4" label="主机地址" path="host">
                         <n-input v-model:value="connectionForm.host" placeholder="请输入主机地址" />
                     </n-form-item-gi>
-                    <n-form-item-gi :span="3" :span-s="24" label="端口" path="port">
+                    <n-form-item-gi :span="8" :span-s="3" label="端口" path="port">
                         <n-input-number v-model:value="connectionForm.port" :min="1" :max="65535" placeholder="22" />
                     </n-form-item-gi>
-                    <n-form-item-gi :span="4" :span-s="24" label="用户名" path="username">
+                    <n-form-item-gi :span="12" :span-s="4" label="用户名" path="username">
                         <n-input v-model:value="connectionForm.username" placeholder="请输入用户名" />
                     </n-form-item-gi>
-                    <n-form-item-gi :span="4" :span-s="24" label="密码" path="password">
+                    <n-form-item-gi :span="12" :span-s="4" label="密码" path="password">
                         <n-input v-model:value="connectionForm.password" type="password" show-password-on="click"
                             placeholder="请输入密码" />
                     </n-form-item-gi>
-                    <n-form-item-gi :span="2" :span-s="24">
-                        <n-button type="primary" @click="handleConnect" :disabled="connected" :loading="connecting">
+                    <n-form-item-gi :span="12" :span-s="2">
+                        <n-button type="primary" block @click="handleConnect" :disabled="connected" :loading="connecting">
                             {{ connected ? '已连接' : '连接' }}
                         </n-button>
                     </n-form-item-gi>
-                    <n-form-item-gi :span="2" :span-s="24">
-                        <n-button @click="handleDisconnect" :disabled="!connected" :loading="disconnecting">
+                    <n-form-item-gi :span="12" :span-s="2">
+                        <n-button block @click="handleDisconnect" :disabled="!connected" :loading="disconnecting">
                             断开连接
                         </n-button>
                     </n-form-item-gi>
@@ -32,51 +32,38 @@
             </n-form>
         </div>
         <!-- 当前路径和面包屑导航 -->
-        <div v-if="connected" :bordered="false" size="small" segmented style="">
-            <n-space vertical :wrap="true">
-                <n-space align="center">
-                    <n-input v-model:value="pathInput" @keyup.enter="handlePathEnter" style="width: 100%;" />
-                    <n-button @click="goToPath" :loading="loadingDirectory" style="min-width: 60px;">
-                        确认
-                    </n-button>
-                    <div style="overflow-x: auto; white-space: nowrap;">
-                        <n-breadcrumb>
-                            <n-breadcrumb-item v-for="(part, index) in pathParts" :key="index">
-                                <n-a @click="navigateToPath(index)">{{ part || '根目录' }}</n-a>
-                            </n-breadcrumb-item>
-                        </n-breadcrumb>
-                    </div>
-
-                    <n-input-group style="flex: 0 0 auto;">
-                        <n-button @click="goToParentDirectory" :disabled="currentPath === '/' || currentPath === '.'">
-                            <n-icon><arrow-back-icon /></n-icon>
-                            返回
-                        </n-button>
-                        <n-button @click="refreshDirectory" :loading="loadingDirectory">
-                            <n-icon><refresh-icon /></n-icon>
-                            刷新
-                        </n-button>
-                        <div >
-                            <!-- v-if="props.agversion.includes('V4')" -->
-                            <n-button @click="getyuv(0)">
-                                地码相机
-                            </n-button>
-                            <n-button @click="getyuv(3)">
-                                货码相机
-                            </n-button>
-                            <n-button @click="rmtdcl()">
-                                rm *.yuv
-                            </n-button>
-                        </div>
-
-                    </n-input-group>
-                </n-space>
-
-            </n-space>
+        <div v-if="connected" class="path-bar">
+            <div class="path-input-row">
+                <n-input v-model:value="pathInput" placeholder="输入路径后回车" class="path-input"
+                    @keyup.enter="handlePathEnter" />
+                <n-button type="primary" secondary @click="goToPath" :loading="loadingDirectory">
+                    确认
+                </n-button>
+            </div>
+            <div class="path-crumbs">
+                <n-breadcrumb>
+                    <n-breadcrumb-item v-for="(part, index) in pathParts" :key="index">
+                        <n-a @click="navigateToPath(index)">{{ part || '根目录' }}</n-a>
+                    </n-breadcrumb-item>
+                </n-breadcrumb>
+            </div>
+            <div class="path-actions">
+                <n-button @click="goToParentDirectory" :disabled="currentPath === '/' || currentPath === '.'">
+                    <n-icon><arrow-back-icon /></n-icon>
+                    返回上级
+                </n-button>
+                <n-button @click="refreshDirectory" :loading="loadingDirectory">
+                    <n-icon><refresh-icon /></n-icon>
+                    刷新
+                </n-button>
+                <n-button @click="getyuv(0)">地码相机</n-button>
+                <n-button @click="getyuv(3)">货码相机</n-button>
+                <n-button type="error" secondary @click="rmtdcl()">rm *.yuv</n-button>
+            </div>
         </div>
         <n-spin v-if="!connected && connecting" style="margin-top: 16px; margin-left: 16px;"></n-spin>
         <!-- 文件详情 -->
-        <n-modal v-model:show="showFileInfo" style="max-width: 500px; overflow: auto;" preset="card" title="文件详情"
+        <n-modal v-model:show="showFileInfo" style="max-width: 500px; width: min(500px, 94vw); overflow: auto;" preset="card" title="文件详情"
             :bordered="false" size="small" segmented @close="handleFileInfoClose">
             <n-descriptions label-placement="left" bordered :column="1" v-if="selectedFile">
                 <n-descriptions-item label="名称">
@@ -136,7 +123,7 @@
 
 
         <!-- 下载进度弹窗 -->
-        <n-modal v-model:show="showProgressModal" preset="card" title="下载进度" style="width: 600px;">
+        <n-modal v-model:show="showProgressModal" preset="card" title="下载进度" style="width: min(600px, 92vw);">
             <n-progress type="line" :percentage="downloadProgress.percentage" :status="downloadProgress.status">
                 <n-text>{{ downloadProgress.filename }}</n-text>
                 <n-text>{{ formatFileSize(downloadProgress.downloaded) }} / {{ formatFileSize(downloadProgress.total)
@@ -146,7 +133,7 @@
 
         <!-- 文件预览弹窗 -->
         <n-modal v-model:show="showPreviewModal" preset="card" title="文件预览" :draggable="true"
-            style="max-width: 800px; max-height: 90vh; overflow: auto;" @close="handlePreviewClose" :auto-focus="false">
+            style="max-width: 800px; width: min(800px, 94vw); max-height: 90vh; overflow: auto;" @close="handlePreviewClose" :auto-focus="false">
             {{ previewPath }}
             <div v-if="previewUrl" style="">
                 <img v-if="isImageFile(previewPath)" :src="previewUrl" style="max-width: 100%; max-height: 600px;" />
@@ -962,10 +949,57 @@ onUnmounted(async () => {
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
+/* 路径与操作栏：输入框优先，其余按钮自动换行 */
+.path-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.path-input-row {
+    display: flex;
+    gap: 8px;
+    flex: 1 1 320px;
+    min-width: 0;
+}
+
+.path-input-row :deep(.n-input) {
+    flex: 1;
+    min-width: 0;
+}
+
+.path-crumbs {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    padding-bottom: 2px;
+}
+
+.path-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 /* 移动端适配 */
 @media (max-width: 768px) {
     .ssh-container {
         padding: 2px;
+    }
+
+    .path-input-row {
+        flex: 1 1 100%;
+    }
+
+    .path-actions {
+        flex: 1 1 100%;
+    }
+
+    .path-actions .n-button {
+        flex: 1 1 auto;
     }
 
     /* 优化表格在移动端的显示 */
@@ -975,6 +1009,10 @@ onUnmounted(async () => {
 
     :deep(.n-data-table-th) {
         padding: 8px 4px !important;
+    }
+
+    :deep(.n-card__content) {
+        padding: 12px;
     }
 }
 

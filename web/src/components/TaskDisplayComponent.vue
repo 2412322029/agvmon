@@ -663,7 +663,7 @@ function timeAgo(timestamp) {
         </div>
 
         <NSpin :show="loading">
-            <NTable v-if="displayTasks.length > 0" :bordered="true" :single-line="false" :striped="true" :scroll-x="520">
+            <NTable v-if="displayTasks.length > 0" :bordered="true" :single-line="false" :striped="true" :scroll-x="420">
                 <thead>
                     <tr>
                         <!-- <th width="50"></th> -->
@@ -1182,5 +1182,48 @@ function timeAgo(timestamp) {
     display: flex;
     justify-content: flex-end;
     gap: 10px;
+}
+
+/* 移动端：表格不撑破页面，路线时间换行显示 */
+@media (max-width: 640px) {
+    .task-display-container :deep(.n-data-table-td),
+    .task-display-container :deep(.n-data-table-th) {
+        padding: 7px 6px;
+        font-size: 12.5px;
+    }
+
+    .task-route-time .route-line {
+        max-width: none;
+        flex-wrap: wrap;
+        row-gap: 2px;
+    }
+
+    .task-point {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .task-time-text {
+        width: 100%;
+        margin-left: 0;
+        padding-left: 18px;
+        font-size: 11px;
+    }
+
+    .route-flag {
+        font-size: 10px;
+    }
+
+    .expand-toggle {
+        padding: 4px 6px 4px 0 !important;
+    }
+
+    .task-detail-footer {
+        justify-content: stretch;
+    }
+
+    .task-detail-footer .n-button {
+        flex: 1 1 auto;
+    }
 }
 </style>

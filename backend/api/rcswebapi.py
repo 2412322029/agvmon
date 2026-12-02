@@ -755,12 +755,30 @@ _TASK_ROUTE_TYPES = {
 }
 
 
+_FOCUS_PROCESS_TTL = 86400
+_focus_process_cache: dict[str, Any] = {"time": 0.0, "data": None}
+
+
 @rcs_web_router.get("/task_processes")
 @handle_rcs_exception()
-async def task_processes_api():
-    """项目关注流程：生成任务的任务类型下拉（key 英文，name 中文）。"""
+async def task_processes_api(refresh: bool = False):
+    """项目关注流程：生成任务的任务类型下拉（key 英文，name 中文）。
+
+    流程定义很少变，默认缓存 1 天；refresh=true 强制回源。
+    """
+    cached = _focus_process_cache["data"]
+    if (
+        not refresh
+        and cached is not None
+        and time.time() - _focus_process_cache["time"] < _FOCUS_PROCESS_TTL
+    ):
+        return cached
     async with rcs_api:
-        return await rcs_api.get_focus_processes()
+        result = await rcs_api.get_focus_processes()
+    if isinstance(result, dict) and result.get("success") and result.get("data") is not None:
+        _focus_process_cache["time"] = time.time()
+        _focus_process_cache["data"] = result
+    return result
 
 
 @rcs_web_router.post("/bind_storage_carrier")

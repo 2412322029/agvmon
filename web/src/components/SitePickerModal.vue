@@ -5,13 +5,14 @@
  */
 import { NButton, NModal, NSelect, NSpin, NText } from 'naive-ui'
 import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
-import { makeGroundCode } from '../composables/agvTopology.js'
+import { makeGroundCode, parseGroundCode } from '../composables/agvTopology.js'
 import { mapVersion, readCachedMap, removeCachedMap, saveCachedMap } from '../composables/mapCache.js'
 import { parseTopologyJson } from '../composables/topologyJson.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
   mapCode: { type: String, default: '' },
+  initialCode: { type: String, default: '' },
   title: { type: String, default: '从拓扑地图选择站点' },
 })
 const emit = defineEmits(['update:show', 'select'])
@@ -134,6 +135,8 @@ const topo = shallowRef(null)
 const selected = ref(null)
 const size = reactive({ w: 0, h: 0, dpr: 1 })
 const view = reactive({ cx: 0, cy: 0, scale: 4 })
+// 打开弹窗时输入框里已有的地码；命中对应地图后居中放大
+const pendingFocus = ref(null)
 
 const mapOptions = computed(() =>
   mapFiles.value.map((file) => ({
@@ -197,6 +200,48 @@ function centerOn(x, y, scale) {
   view.cy = y
   if (scale) view.scale = clampScale(scale)
   scheduleDraw()
+}
+
+/** 只按已输入的地码定位：地图代码必须与已加载地图一致，否则退回适应视图。 */
+function focusMatchesMap(focus) {
+  if (!focus?.mapCode) return false
+  return focus.mapCode === String(mapCodeValue.value || '').toUpperCase()
+}
+
+function nearestNode(x, y, tol = 0.05) {
+  const t = topo.value
+  if (!t) return null
+  let best = null
+  let bestDist = tol
+  for (const node of t.nodes) {
+    const d = Math.hypot(node.x - x, node.y - y)
+    if (d <= bestDist) {
+      bestDist = d
+      best = node
+    }
+  }
+  return best
+}
+
+function focusMapId() {
+  const focus = pendingFocus.value
+  if (!focus?.mapCode) return null
+  const matched = mapFiles.value.find(
+    (file) => String(file.mapCode || '').trim().toUpperCase() === focus.mapCode,
+  )
+  return matched?.id || null
+}
+
+function applyInitialView() {
+  const focus = pendingFocus.value
+  if (focusMatchesMap(focus)) {
+    const node = nearestNode(focus.x, focus.y)
+    if (node) selected.value = node
+    const scale = Math.min(60, Math.max(8, Math.min(size.w, size.h) / 14))
+    centerOn(focus.x, focus.y, scale)
+    return
+  }
+  fitView()
 }
 
 function zoomBy(factor, anchor) {
@@ -496,7 +541,7 @@ function applyMap(data, label) {
   selected.value = null
   nextTick(() => {
     syncSize()
-    fitView()
+    applyInitialView()
     scheduleDraw()
   })
 }
@@ -627,6 +672,12 @@ function confirmSelect() {
   visible.value = false
 }
 
+function onMapChange(id) {
+  // 手动换地图时不再沿用打开时的地码定位
+  pendingFocus.value = null
+  loadMap(id)
+}
+
 let observer = null
 watch(
   () => props.show,
@@ -636,7 +687,11 @@ watch(
     preloadElementIcons()
     if (!Object.keys(elementNames.value).length) loadElementNames()
     if (!mapFiles.value.length) await loadMapFiles()
-    const id = currentMapId.value || pickDefaultMap()
+    const parsed = parseGroundCode(props.initialCode)
+    pendingFocus.value = parsed.ok && /^[A-Za-z]{1,2}$/.test(String(parsed.mapCode || ''))
+      ? { x: parsed.x, y: parsed.y, mapCode: String(parsed.mapCode).toUpperCase() }
+      : null
+    const id = focusMapId() || currentMapId.value || pickDefaultMap()
     await nextTick()
     if (!observer && wrapRef.value) {
       observer = new ResizeObserver(() => syncSize())
@@ -671,7 +726,7 @@ onBeforeUnmount(() => {
         placeholder="选择地图"
         :options="mapOptions"
         class="picker-map-select"
-        @update:value="loadMap"
+        @update:value="onMapChange"
       />
       <NButton size="small" @click="fitView">适应视图</NButton>
       <NButton size="small" @click="zoomBy(1.35)">放大</NButton>

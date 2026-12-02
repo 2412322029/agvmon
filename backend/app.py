@@ -1,3 +1,5 @@
+import asyncio
+import signal
 from pathlib import Path
 
 import uvicorn
@@ -9,7 +11,7 @@ from fastapi.openapi.docs import (
     get_swagger_ui_html,
     get_swagger_ui_oauth2_redirect_html,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.api.agvssh import agv_web_router
@@ -58,14 +60,22 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "geolocation=(), microphone=()"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=(self)"
     response.headers["Content-Security-Policy"] = (
-        "script-src 'self' https: 'unsafe-inline' blob:; "
+        "script-src 'self' https: 'unsafe-inline' blob: 'wasm-unsafe-eval'; "
         "style-src 'self' https: 'unsafe-inline'; "
-        "worker-src blob:; "
+        "worker-src 'self' blob:; "
     )
     content_type = response.headers.get("content-type", "")
-    if "javascript" in content_type or "css" in content_type or "image" in content_type:
+    # sw.js 必须每次取新脚本，不能被下面的静态资源长缓存命中
+    if request.url.path in ("/sw.js", "/manifest.webmanifest"):
+        response.headers["Cache-Control"] = "no-cache"
+    elif (
+        "javascript" in content_type
+        or "css" in content_type
+        or "image" in content_type
+        or "wasm" in content_type
+    ):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     else:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
@@ -111,6 +121,27 @@ async def redoc_html():
 @app.get("/favicon.ico")
 async def root():
     return FileResponse(Path(__file__).parent.parent / "web" / "dist" / "favicon.ico")
+
+
+# PWA：manifest 与 service worker（放在 dist 根目录，但只挂载了 /assets，需要单独暴露）
+_pwa_dist = Path(__file__).parent.parent / "web" / "dist"
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def pwa_manifest():
+    path = _pwa_dist / "manifest.webmanifest"
+    if not path.exists():
+        return JSONResponse(status_code=404, content={"detail": "manifest not built"})
+    return FileResponse(path, media_type="application/manifest+json")
+
+
+@app.get("/sw.js", include_in_schema=False)
+async def pwa_service_worker():
+    path = _pwa_dist / "sw.js"
+    if not path.exists():
+        return JSONResponse(status_code=404, content={"detail": "service worker not built"})
+    # service worker 不能被缓存，否则更新后仍会拿旧脚本
+    return FileResponse(path, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 # 配置静态文件服务
@@ -205,8 +236,9 @@ async def websocket_tcp_client(websocket: WebSocket, session_id: str):
     await websocket_tcp_client_endpoint(websocket, session_id)
 
 
-# uvicorn Server 实例（run_api_server 启动时保存），供网页重启触发优雅停机
-_server: uvicorn.Server | None = None
+# uvicorn Server 实例（run_api_server 启动时保存），供网页重启触发优雅停机。
+# 可能同时有 HTTP 与 HTTPS 两个监听，停机时要一起通知。
+_servers: list[uvicorn.Server] = []
 
 
 def graceful_shutdown() -> bool:
@@ -214,36 +246,144 @@ def graceful_shutdown() -> bool:
 
     返回 False 表示当前进程没有 uvicorn Server 实例（非 uvicorn 托管场景）。
     """
-    if _server is None:
+    if not _servers:
         return False
-    _server.should_exit = True
+    for server in _servers:
+        server.should_exit = True
     return True
+
+
+_UVICORN_EXTRA = dict(
+    timeout_keep_alive=10,  # 连接保持时间
+    timeout_graceful_shutdown=5.0,  # 优雅停机最长等 5 秒，之后强制断开
+    # 性能限制
+    limit_concurrency=1000,  # 最大并发连接数
+    # limit_max_requests=10000,  # 防内存泄漏
+    backlog=2048,  # TCP积压队列
+    # 安全相关
+    server_header=False,  # 隐藏服务器头
+    date_header=True,  # 保留日期头
+    # WebSocket配置
+    ws_ping_interval=15.0,  # WebSocket ping间隔
+    ws_ping_timeout=30.0,  # WebSocket ping超时
+)
+
+
+def _run_servers(servers: list[uvicorn.Server]) -> None:
+    """在同一个事件循环里跑多个 uvicorn 监听（HTTP + HTTPS）。
+
+    同一循环保证共享的 asyncio 队列/锁不会跨循环使用；lifespan 只由主
+    监听执行，附加监听用 lifespan="off"，避免启动任务跑两遍。
+    """
+
+    def _stop(*_args):
+        for server in servers:
+            server.should_exit = True
+
+    try:
+        signal.signal(signal.SIGINT, _stop)
+        signal.signal(signal.SIGTERM, _stop)
+    except (ValueError, OSError):
+        pass
+
+    async def _serve_extra(server: uvicorn.Server):
+        # 附加监听（例如 HTTPS 端口）失败不应该拖垮主服务
+        try:
+            await server._serve()
+        except Exception as e:
+            print(f"[web] 附加监听异常退出：{e}")
+
+    async def _serve_all():
+        if len(servers) == 1:
+            await servers[0]._serve()
+            return
+        await asyncio.gather(
+            servers[0]._serve(), *(_serve_extra(s) for s in servers[1:])
+        )
+
+    try:
+        asyncio.run(_serve_all())
+    except KeyboardInterrupt:
+        pass
 
 
 def run_api_server():
     """运行FastAPI WebSocket服务器"""
-    global _server
-    config = uvicorn.Config(
-        "backend.app:app",
-        **cfg.get("web"),
-        timeout_keep_alive=10,  # 连接保持时间
-        timeout_graceful_shutdown=5.0,  # 优雅停机最长等 5 秒，之后强制断开
-        # 性能限制
-        limit_concurrency=1000,  # 最大并发连接数
-        # limit_max_requests=10000,  # 防内存泄漏
-        backlog=2048,  # TCP积压队列
-        # 安全相关
-        server_header=False,  # 隐藏服务器头
-        date_header=True,  # 保留日期头
-        # WebSocket配置
-        ws_ping_interval=15.0,  # WebSocket ping间隔
-        ws_ping_timeout=30.0,  # WebSocket ping超时
-    )
-    _server = uvicorn.Server(config)
-    try:
-        _server.run()
-    except KeyboardInterrupt:
-        # uvicorn 收到 SIGINT 完成优雅停机后，capture_signals 会把信号重新
-        # 抛出；直接调用 Server.run() 时没有 uvicorn CLI 那层捕获，会打印
-        # 一大段 KeyboardInterrupt 堆栈。这里按 CLI 的行为安静退出。
-        pass
+    web_cfg = dict(cfg.get("web") or {})
+    # 这几个是给跳转监听/多监听用的，不能传给 uvicorn.Config
+    redirect_port = web_cfg.pop("http_redirect_port", None)
+    redirect_host = web_cfg.pop("http_redirect_host", None) or web_cfg.get("host", "0.0.0.0")
+    https_port = web_cfg.pop("https_port", None)
+    ssl_certfile = web_cfg.get("ssl_certfile")
+    ssl_keyfile = web_cfg.get("ssl_keyfile")
+    ssl_enabled = bool(ssl_certfile and ssl_keyfile)
+
+    configs: list[uvicorn.Config] = []
+    redirect_target = int(web_cfg.get("port", 8000))
+
+    if https_port and ssl_enabled:
+        # port 保持普通 HTTP；HTTPS 另开 https_port（同一进程、同一事件循环）
+        http_cfg = {
+            k: v
+            for k, v in web_cfg.items()
+            if k not in ("ssl_certfile", "ssl_keyfile")
+        }
+        configs.append(uvicorn.Config("backend.app:app", **http_cfg, **_UVICORN_EXTRA))
+
+        https_cfg = dict(web_cfg)
+        https_cfg["port"] = int(https_port)
+        https_cfg["lifespan"] = "off"
+        configs.append(uvicorn.Config("backend.app:app", **https_cfg, **_UVICORN_EXTRA))
+        redirect_target = int(https_port)
+    else:
+        if https_port and not ssl_enabled:
+            print("[web] 配置了 https_port 但缺少 ssl_certfile/ssl_keyfile，已跳过 HTTPS")
+            web_cfg.pop("ssl_certfile", None)
+            web_cfg.pop("ssl_keyfile", None)
+        configs.append(uvicorn.Config("backend.app:app", **web_cfg, **_UVICORN_EXTRA))
+
+    if ssl_enabled and redirect_port:
+        try:
+            _start_http_redirect(redirect_host, int(redirect_port), redirect_target)
+        except OSError as e:
+            print(f"[web] HTTP 跳转监听启动失败：{e}")
+
+    servers = [uvicorn.Server(config) for config in configs]
+    _servers.clear()
+    _servers.extend(servers)
+    _run_servers(servers)
+
+
+def _start_http_redirect(listen_host: str, listen_port: int, https_port: int) -> None:
+    """可选的 HTTP→HTTPS 跳转监听。
+
+    uvicorn 一个端口只能跑一种协议；启用证书后 8000 只接受 HTTPS。
+    这里在另一个端口起一个极轻量的 HTTP 服务，把请求 301 到 HTTPS。
+    """
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def _redirect(self):
+            host_header = self.headers.get("Host", "")
+            if host_header.startswith("["):
+                host = host_header[1:].split("]")[0]
+            else:
+                host = host_header.split(":")[0]
+            host = host or "localhost"
+            location = f"https://{host}:{https_port}{self.path}"
+            self.send_response(301)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = _redirect
+        do_HEAD = _redirect
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer((listen_host, listen_port), RedirectHandler)
+    threading.Thread(
+        target=server.serve_forever, name="http-redirect", daemon=True
+    ).start()
