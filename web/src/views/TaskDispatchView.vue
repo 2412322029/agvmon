@@ -8,9 +8,10 @@
  * - 站点编号可从拓扑地图点选生成地码
  */
 import {
-  NButton, NCard, NInput, NInputNumber, NSelect, NSpace, NTag, NText,
+  NButton, NCard, NIcon, NInput, NInputNumber, NSelect, NSpace, NTag, NText,
   useDialog, useMessage
 } from 'naive-ui'
+import { DownOutlined, UpOutlined } from '@vicons/antd'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import SitePickerModal from '../components/SitePickerModal.vue'
 import { parseGroundCode } from '../composables/agvTopology'
@@ -123,6 +124,8 @@ function onSiteSelected(payload) {
 // 扫码获取地码：与地图选点共用同一套回填目标
 const scanShow = ref(false)
 const scanTarget = ref(null)
+const bindAdvancedOpen = ref(false)
+const taskAdvancedOpen = ref(false)
 
 function openScan(target) {
   scanTarget.value = target
@@ -423,22 +426,37 @@ async function submitTask(routes, extra) {
               </div>
             </div>
             <div class="field">
-              <NText depth="3" class="field-label">搬运对象类型</NText>
-              <NInput v-model:value="bindForm.carrierType" placeholder="可选" clearable />
-            </div>
-            <div class="field">
-              <NText depth="3" class="field-label">角度</NText>
-              <NSelect
-                v-model:value="bindForm.carrierDir"
-                :options="DIR_OPTIONS"
-                placeholder="可选"
-                clearable
-              />
-            </div>
-            <div class="field">
               <NText depth="3" class="field-label">绑定类型</NText>
               <NSelect v-model:value="bindForm.invoke" :options="INVOKE_OPTIONS" />
             </div>
+            <div class="field field-full">
+              <NButton
+                quaternary
+                size="small"
+                class="advanced-toggle"
+                @click="bindAdvancedOpen = !bindAdvancedOpen"
+              >
+                <template #icon>
+                  <NIcon :component="bindAdvancedOpen ? UpOutlined : DownOutlined" />
+                </template>
+                {{ bindAdvancedOpen ? '收起高级选项' : '更多选项（搬运对象类型 / 角度）' }}
+              </NButton>
+            </div>
+            <template v-if="bindAdvancedOpen">
+              <div class="field">
+                <NText depth="3" class="field-label">搬运对象类型</NText>
+                <NInput v-model:value="bindForm.carrierType" placeholder="可选" clearable />
+              </div>
+              <div class="field">
+                <NText depth="3" class="field-label">角度</NText>
+                <NSelect
+                  v-model:value="bindForm.carrierDir"
+                  :options="DIR_OPTIONS"
+                  placeholder="可选"
+                  clearable
+                />
+              </div>
+            </template>
           </div>
 
           <NText depth="3" class="form-hint">
@@ -538,32 +556,48 @@ async function submitTask(routes, extra) {
               <NButton dashed class="add-route" @click="addRoute">添加目标路线</NButton>
             </div>
 
-            <div class="field">
-              <NText depth="3" class="field-label">指定 AMR（可选）</NText>
-              <NInput
-                v-model:value="taskForm.robotCode"
-                placeholder="多个用逗号分隔，留空由系统分配"
-                clearable
-              />
-            </div>
-            <div class="field">
-              <NText depth="3" class="field-label">初始优先级</NText>
-              <NInputNumber
-                v-model:value="taskForm.initPriority"
-                placeholder="可选"
-                :min="0"
-                style="width: 100%"
-              />
-            </div>
             <div class="field field-full">
-              <NText depth="3" class="field-label">自定义</NText>
-              <NInput
-                v-model:value="taskForm.extra"
-                type="textarea"
-                :autosize="{ minRows: 2, maxRows: 6 }"
-                placeholder='可选，JSON 对象，如 {"angleInfo":{"type":"ABSOLUTE","code":"90"}}'
-              />
+              <NButton
+                quaternary
+                size="small"
+                class="advanced-toggle"
+                @click="taskAdvancedOpen = !taskAdvancedOpen"
+              >
+                <template #icon>
+                  <NIcon :component="taskAdvancedOpen ? UpOutlined : DownOutlined" />
+                </template>
+                {{ taskAdvancedOpen ? '收起高级选项' : '更多选项（指定 AMR / 优先级 / 自定义）' }}
+              </NButton>
             </div>
+
+            <template v-if="taskAdvancedOpen">
+              <div class="field">
+                <NText depth="3" class="field-label">指定 AMR（可选）</NText>
+                <NInput
+                  v-model:value="taskForm.robotCode"
+                  placeholder="多个用逗号分隔，留空由系统分配"
+                  clearable
+                />
+              </div>
+              <div class="field">
+                <NText depth="3" class="field-label">初始优先级</NText>
+                <NInputNumber
+                  v-model:value="taskForm.initPriority"
+                  placeholder="可选"
+                  :min="0"
+                  style="width: 100%"
+                />
+              </div>
+              <div class="field field-full">
+                <NText depth="3" class="field-label">自定义</NText>
+                <NInput
+                  v-model:value="taskForm.extra"
+                  type="textarea"
+                  :autosize="{ minRows: 2, maxRows: 6 }"
+                  placeholder='可选，JSON 对象，如 {"angleInfo":{"type":"ABSOLUTE","code":"90"}}'
+                />
+              </div>
+            </template>
           </div>
 
           <NSpace justify="end" class="card-actions">
@@ -595,6 +629,11 @@ async function submitTask(routes, extra) {
 <style scoped>
 .dispatch-page {
   padding: 8px 12px 20px;
+}
+
+.advanced-toggle {
+  justify-content: flex-start;
+  padding-left: 0;
 }
 
 .dispatch-grid {
