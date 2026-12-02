@@ -510,13 +510,24 @@ def get_web_info(request: Request):
     """HTTP/HTTPS 端口与 CA 状态，供前端相机 HTTPS 引导使用。"""
     web = cfg.get_with_reload("web") or {}
     https_port = web.get("https_port")
+
+    def _configured_file(value) -> bool:
+        if not value:
+            return False
+        path = pathlib.Path(value)
+        if not path.is_absolute():
+            path = ROOT_DIR / path
+        return path.exists()
+
     https_enabled = bool(
-        https_port and web.get("ssl_certfile") and web.get("ssl_keyfile")
+        https_port
+        and _configured_file(web.get("ssl_certfile"))
+        and _configured_file(web.get("ssl_keyfile"))
     )
     ca_path = get_ca_path()
 
     host = request.url.hostname or ""
-    if https_port and host:
+    if https_enabled and host:
         host_display = f"[{host}]" if ":" in host else host
         https_url = f"https://{host_display}:{https_port}"
     else:

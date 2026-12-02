@@ -66,6 +66,8 @@ const facingMode = ref('environment')
 const switching = ref(false)
 const insecure = ref(!window.isSecureContext)
 const httpsUrl = ref('')
+const httpsEnabled = ref(false)
+const httpsPort = ref(null)
 const caExists = ref(true)
 const webInfoLoaded = ref(false)
 const CA_URL = '/ca.crt'
@@ -377,12 +379,16 @@ async function loadWebInfo() {
     const data = await resp.json()
     webInfoLoaded.value = true
     caExists.value = data?.ca_exists !== false
+    httpsEnabled.value = !!data?.https_enabled
+    httpsPort.value = data?.https_port || null
     const port = data?.https_port
     const rawHost = location.hostname
     const host =
       rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost
-    if (port && host) {
+    if (httpsEnabled.value && port && host) {
       httpsUrl.value = `https://${host}:${port}${location.pathname}${location.search}${location.hash}`
+    } else {
+      httpsUrl.value = ''
     }
   } catch {
     // 离线或旧后端没有这个接口时静默，仍显示通用引导
@@ -685,31 +691,64 @@ onBeforeUnmount(() => {
       <div v-if="!streaming && insecure" class="scanner-https">
         <div class="https-card">
           <h3>需要 HTTPS 才能使用相机</h3>
-          <p>
-            当前是 HTTP 访问，手机浏览器禁止网页调用摄像头。手机安装下面的 CA 证书并信任后，
-            改用 HTTPS 地址打开即可扫码。
-          </p>
-          <div class="https-actions">
-            <a v-if="caExists" class="float-btn https-primary" :href="CA_URL" download>
-              下载 CA 证书
-            </a>
-            <a v-if="httpsUrl" class="float-btn" :href="httpsUrl">打开 HTTPS 版</a>
-          </div>
-          <p v-if="webInfoLoaded && !caExists" class="https-warn">
-            服务器还没有生成 CA，请先在服务器执行：<code>agvmon cert</code>
-          </p>
-          <ol class="https-steps">
-            <li>下载并安装 CA 证书，按系统提示信任。</li>
-            <li>
-              返回本页，点「打开 HTTPS 版」。
-              <template v-if="httpsUrl">当前地址：{{ httpsUrl }}</template>
-            </li>
-            <li>在 HTTPS 页面里再次打开扫码，就能调用相机。</li>
-          </ol>
-          <p class="https-hint">
-            <strong>Android：</strong>设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书<br />
-            <strong>iOS：</strong>设置 → 通用 → VPN与设备管理 安装描述文件，再到「证书信任设置」打开完全信任
-          </p>
+
+          <template v-if="webInfoLoaded && !httpsEnabled">
+            <p>
+              当前服务器没有开启 HTTPS，所以还不能使用相机。请在服务器上完成下面的配置后，
+              刷新本页重试。
+            </p>
+            <ol class="https-steps">
+              <li>
+                生成证书（局域网 IP 会自动写入证书）：
+                <pre class="https-code">agvmon cert</pre>
+              </li>
+              <li>
+                在 <code>config.toml</code> 的 <code>[web]</code> 段开启 HTTPS：
+                <pre class="https-code">https_port = 8443
+ssl_certfile = "certs/agvmon-cert.pem"
+ssl_keyfile = "certs/agvmon-key.pem"</pre>
+              </li>
+              <li>重启服务后刷新本页，再打开扫码。</li>
+            </ol>
+            <p class="https-hint">
+              开启后手机先访问 <code>http://服务器IP:8000/ca.crt</code> 安装 CA，再用
+              <code>https://服务器IP:{{ httpsPort || 8443 }}</code> 访问。
+            </p>
+          </template>
+
+          <template v-else>
+            <p>
+              当前是 HTTP 访问，手机浏览器禁止网页调用摄像头。手机安装下面的 CA 证书并信任后，
+              改用 HTTPS 地址打开即可扫码。
+            </p>
+            <div class="https-actions">
+              <a v-if="caExists" class="float-btn https-primary" :href="CA_URL" download>
+                下载 CA 证书
+              </a>
+              <a v-if="httpsUrl" class="float-btn" :href="httpsUrl">打开 HTTPS 版</a>
+            </div>
+            <p v-if="webInfoLoaded && !caExists" class="https-warn">
+              服务器还没有生成 CA，请先在服务器执行：<code>agvmon cert</code>
+            </p>
+            <p v-if="!webInfoLoaded" class="https-warn">
+              无法读取服务器 HTTPS 状态；如果尚未开启，请在服务器执行
+              <code>agvmon cert</code>，并在 config.toml 的 [web] 段配置
+              https_port / ssl_certfile / ssl_keyfile。
+            </p>
+            <ol class="https-steps">
+              <li>下载并安装 CA 证书，按系统提示信任。</li>
+              <li>
+                返回本页，点「打开 HTTPS 版」。
+                <template v-if="httpsUrl">当前地址：{{ httpsUrl }}</template>
+              </li>
+              <li>在 HTTPS 页面里再次打开扫码，就能调用相机。</li>
+            </ol>
+            <p class="https-hint">
+              <strong>Android：</strong>设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书<br />
+              <strong>iOS：</strong>设置 → 通用 → VPN与设备管理 安装描述文件，再到「证书信任设置」打开完全信任
+            </p>
+          </template>
+
           <p class="https-hint">也可以先用下方「从相册选择」识别已有照片。</p>
         </div>
       </div>
@@ -1105,6 +1144,27 @@ onBeforeUnmount(() => {
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.12);
   font-family: Consolas, monospace;
+}
+
+.https-card code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.https-code {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d7e3ff;
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 .https-steps {
