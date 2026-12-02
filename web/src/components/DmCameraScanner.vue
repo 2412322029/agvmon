@@ -648,7 +648,26 @@ onBeforeUnmount(() => {
           <NIcon :component="CloseOutlined" :size="22" />
         </button>
         <span class="scanner-title">{{ title }}</span>
-        <div class="top-actions">
+      </div>
+
+      <div v-if="streaming" class="scan-frame" :class="{ 'is-hit': hitFlash }">
+        <span class="corner tl" />
+        <span class="corner tr" />
+        <span class="corner bl" />
+        <span class="corner br" />
+        <span v-if="!hitFlash" class="scan-line" />
+        <span v-else class="scan-ok">✓ 已识别</span>
+      </div>
+
+      <div v-if="!streaming && error" class="scanner-error">{{ error }}</div>
+      <div v-if="!streaming && !error" class="scanner-wait">
+        <NSpin size="small" />
+        <span>{{ status }}</span>
+      </div>
+
+      <div class="scanner-bottom">
+        <div v-if="streaming" class="scanner-status">{{ status }}</div>
+        <div class="scanner-tools">
           <button
             v-if="torchSupported"
             class="float-btn icon-btn"
@@ -669,25 +688,6 @@ onBeforeUnmount(() => {
             <NIcon :component="CameraReverseOutline" :size="20" />
           </button>
         </div>
-      </div>
-
-      <div v-if="streaming" class="scan-frame" :class="{ 'is-hit': hitFlash }">
-        <span class="corner tl" />
-        <span class="corner tr" />
-        <span class="corner bl" />
-        <span class="corner br" />
-        <span v-if="!hitFlash" class="scan-line" />
-        <span v-else class="scan-ok">✓ 已识别</span>
-      </div>
-
-      <div v-if="!streaming && error" class="scanner-error">{{ error }}</div>
-      <div v-if="!streaming && !error" class="scanner-wait">
-        <NSpin size="small" />
-        <span>{{ status }}</span>
-      </div>
-
-      <div class="scanner-bottom">
-        <div v-if="streaming" class="scanner-status">{{ status }}</div>
         <div class="scanner-actions">
           <button
             class="float-btn action-btn"
@@ -761,11 +761,11 @@ onBeforeUnmount(() => {
     calc(12px + env(safe-area-inset-left));
 }
 
-.top-actions {
+.scanner-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  justify-content: center;
+  gap: 24px;
 }
 
 .scanner-title {
