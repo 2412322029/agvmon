@@ -14,15 +14,19 @@
         </div>
       </div>
       <!-- 断开时重连 -->
-      <div v-if="!connected && !denied && !busy" class="reconnect-badge" @click="connect(); focusTerminal()" title="重新连接">
+      <div v-if="!connected && !denied && !busy && !exited" class="reconnect-badge" @click="connect(); focusTerminal()" title="重新连接">
         ↻
+      </div>
+      <!-- 进程已退出：不能再重连，只能关闭会话 -->
+      <div v-if="exited" class="exited-overlay">
+        <span>终端进程已退出</span>
+        <span class="exited-hint">关闭此标签即可移除会话</span>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { CanvasAddon } from '@xterm/addon-canvas';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
@@ -45,6 +49,7 @@ const terminalContainer = ref(null);
 const connected = ref(false);
 const denied = ref(false);
 const busy = ref(false);
+const exited = ref(false);
 const busyClient = ref('');
 
 let term = null;
@@ -59,7 +64,7 @@ const MAX_RECONNECT_DELAY = 30000;
 const MAX_INPUT_BUFFER = 8192;  // 输入缓冲上限（字符数）
 
 // ---------------------------------------------------------------------------
-// 初始化终端 — Canvas 渲染器，DOM 回退
+// 初始化终端 — 默认 DOM 渲染器（DPR/移动端下字号与网格更可靠）
 // ---------------------------------------------------------------------------
 function initTerminal() {
   term = new Terminal({
@@ -95,20 +100,22 @@ function initTerminal() {
     tabStopWidth: 4,
   });
 
-  // Canvas 渲染器（性能最优），失败回退 DOM
-  try {
-    term.loadAddon(new CanvasAddon());
-  } catch (e) {
-    console.warn('[WebShell] Canvas unavailable, using DOM renderer:', e.message);
-  }
-
   fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.loadAddon(new WebLinksAddon());
 
   term.open(terminalContainer.value);
-  fitAddon.fit();
+  fitIfVisible();
   setTimeout(() => term.focus(), 100);
+}
+
+// 容器还没完成布局（比如刚打开浮窗）时 FitAddon 会把终端压到 2 列，
+// 这里只在容器有合理尺寸时才适配，等 ResizeObserver 后续再补。
+function fitIfVisible() {
+  const el = terminalContainer.value;
+  if (!el || el.clientWidth < 160 || el.clientHeight < 80) return false;
+  fitAddon?.fit();
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -118,6 +125,7 @@ function initTerminal() {
 // 输入缓冲：WebSocket 未就绪时暂存，连上后批量发送
 let inputBuffer = '';
 let busyDialogShown = false;
+let hasConnectedOnce = false;  // 重连时服务端会回放整段缓冲，需先清空终端
 
 function connect() {
   if (busyDialogShown) return;
@@ -131,12 +139,20 @@ function connect() {
   ws.onopen = () => {
     console.log('[WebShell] connected');
     connected.value = true;
+    denied.value = false;
+    exited.value = false;
     busy.value = false;
     busyDialogShown = false;
     reconnectDelay = 1000;  // 重置退避
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-    // 发送终端尺寸
-    ws.send(JSON.stringify({ type: 'resize', rows: term.rows, cols: term.cols }));
+    // 重连时服务端会重放整个环形缓冲，清空旧内容避免重复
+    if (hasConnectedOnce) term.reset();
+    hasConnectedOnce = true;
+    // 先按当前容器尺寸适配，再上报（避免布局未就绪时把 PTY 压成极小列宽）
+    fitIfVisible();
+    if (term && term.cols >= 20 && term.rows >= 5) {
+      ws.send(JSON.stringify({ type: 'resize', rows: term.rows, cols: term.cols }));
+    }
     // 刷新缓冲的输入
     if (inputBuffer.length > 0) {
       ws.send(JSON.stringify({ type: 'input', data: inputBuffer }));
@@ -173,8 +189,11 @@ function connect() {
             closeOnEsc: false,
             maskClosable: false,
             onPositiveClick: () => {
+              busyDialogShown = false;
               if (wsRef && wsRef.readyState === WebSocket.OPEN) {
                 wsRef.send(JSON.stringify({ type: 'supplant' }));
+              } else {
+                connect();
               }
             },
             onNegativeClick: () => {
@@ -183,6 +202,7 @@ function connect() {
               closeWs();
               connected.value = false;
             },
+            onClose: () => { busyDialogShown = false; },
           });
           return;
         }
@@ -194,8 +214,12 @@ function connect() {
         }
         if (msg.type === 'disconnected') {
           busyDialogShown = false;
+          busy.value = false;
+          exited.value = true;
           connected.value = false;
           term.write('\r\n\x1b[33m[进程已退出]\x1b[0m\r\n');
+          closeWs();
+          return;
         }
       } catch {
         term.write(evt.data);
@@ -332,9 +356,7 @@ function supplant() {
 let _fitTimer = null;
 
 function doFit() {
-  const el = terminalContainer.value;
-  if (!el || el.clientWidth === 0 || el.clientHeight === 0) return;
-  fitAddon?.fit();
+  if (!fitIfVisible()) return;
   term?.scrollToBottom();
   if (term && term.rows > 0) term.refresh(0, term.rows - 1);
   _notifyResize();
@@ -344,7 +366,8 @@ function doFit() {
 function _notifyResize() {
   if (_fitTimer) clearTimeout(_fitTimer);
   _fitTimer = setTimeout(() => {
-    if (wsRef && wsRef.readyState === WebSocket.OPEN && term) {
+    if (!term || term.cols < 20 || term.rows < 5) return;
+    if (wsRef && wsRef.readyState === WebSocket.OPEN) {
       wsRef.send(JSON.stringify({ type: 'resize', rows: term.rows, cols: term.cols }));
     }
   }, 150);
@@ -352,9 +375,7 @@ function _notifyResize() {
 
 function setupResize() {
   resizeObserver = new ResizeObserver(() => {
-    const el = terminalContainer.value;
-    if (!el || el.clientWidth === 0 || el.clientHeight === 0) return;
-    fitAddon?.fit();
+    if (!fitIfVisible()) return;
     term?.scrollToBottom();
     if (term && term.rows > 0) term.refresh(0, term.rows - 1);
     _notifyResize();
@@ -492,6 +513,16 @@ onBeforeUnmount(() => {
   background: #238636; color: #fff;
   border-color: #238636;
 }
+
+.exited-overlay {
+  position: absolute; inset: 0; z-index: 5;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px;
+  background: rgba(13, 17, 23, 0.82);
+  color: #d29922; font-size: 14px;
+  pointer-events: none;
+}
+.exited-hint { font-size: 12px; color: #8b949e; }
 
 .webshell-status.connected {
   background: #1a3a1a;

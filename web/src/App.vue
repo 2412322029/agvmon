@@ -52,7 +52,9 @@ import { useScrollCat } from './composables/scrollCat';
 import { useShellStore } from './composables/useShellStore';
 
 const shellStore = useShellStore();
-shellStore.checkEnabled();
+shellStore.checkEnabled().then(() => {
+  if (shellStore.enabled.value) shellStore.restore();
+});
 
 const { showScrollCat } = useScrollCat();
 

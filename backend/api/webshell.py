@@ -86,6 +86,8 @@ def is_localhost(request: Request | WebSocket) -> bool:
 # ---------------------------------------------------------------------------
 
 _sessions: dict[str, PtyProcess] = {}
+# 会话附加信息（创建时间、PID），用于前端展示
+_sessions_meta: dict[str, dict] = {}
 _sessions_lock = asyncio.Lock()
 
 # 输出缓冲区 — deque 分块存储，按字节总量限制
@@ -255,6 +257,7 @@ async def create_session() -> str:
             _sessions.pop(s, None)
             _sessions_buf.pop(s, None)
             _buf_cleaned_len.pop(s, None)
+            _sessions_meta.pop(s, None)
         if len(_sessions) >= _cfg_max_sessions():
             raise HTTPException(status_code=429, detail=f"终端会话数已达上限 ({_cfg_max_sessions()})")
     sid = _new_sid()
@@ -263,6 +266,10 @@ async def create_session() -> str:
         _sessions[sid] = proc
         _sessions_buf[sid] = deque()
         _buf_cleaned_len[sid] = 0
+        _sessions_meta[sid] = {
+            "created": time.time(),
+            "pid": getattr(proc, "pid", None),
+        }
     asyncio.create_task(_broadcast_sessions())
     return sid
 
@@ -280,11 +287,14 @@ async def list_sessions() -> list[dict]:
         for sid, proc in _sessions.items():
             alive = proc.isalive()
             connected = sid in _active_ws
+            meta = _sessions_meta.get(sid, {})
             result.append({
                 "session_id": sid,
                 "alive": alive,
                 "connected": connected,
                 "client": _active_client.get(sid, ""),
+                "created": meta.get("created"),
+                "pid": meta.get("pid"),
             })
             if not alive:
                 dead.append(sid)
@@ -295,6 +305,7 @@ async def list_sessions() -> list[dict]:
                 pass
             _sessions_buf.pop(sid, None)
             _buf_cleaned_len.pop(sid, None)
+            _sessions_meta.pop(sid, None)
     return result
 
 
@@ -305,6 +316,7 @@ async def delete_session(sid: str) -> bool:
         proc = _sessions.pop(sid, None)
         _sessions_buf.pop(sid, None)
         _buf_cleaned_len.pop(sid, None)
+        _sessions_meta.pop(sid, None)
     if proc is None:
         return False
     await _cleanup_proc(proc)
@@ -353,9 +365,13 @@ def _require_enabled() -> None:
 
 
 @shell_router.get("/status")
-async def api_status():
-    """前端查询是否启用"""
-    return {"enabled": is_webshell_enabled(), "available": _load_pty()}
+async def api_status(request: Request):
+    """前端查询是否启用，以及当前设备是否在允许访问的名单内"""
+    return {
+        "enabled": is_webshell_enabled(),
+        "available": _load_pty(),
+        "allowed": is_localhost(request),
+    }
 
 
 @shell_router.post("/sessions")

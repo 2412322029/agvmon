@@ -1,9 +1,13 @@
 <template>
-  <!-- 浮动终端窗口 -->
-  <div class="shell-float" v-show="open && !minimized"
-    :style="{ left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' }">
+  <!-- 浮动终端窗口 / 移动端全屏终端 -->
+  <div
+    v-show="store.panelOpen.value"
+    class="shell-float"
+    :class="{ mobile: isMobile }"
+    :style="floatStyle"
+  >
     <!-- 标题栏 -->
-    <div class="float-bar" @mousedown="startDrag">
+    <div class="float-bar" @pointerdown="startDrag">
       <span class="float-title">终端</span>
       <n-button size="tiny" quaternary @click.stop="store.create()" title="新建">
         <template #icon><AddOutline /></template>
@@ -11,18 +15,17 @@
       <div class="float-tabs">
         <div v-for="s in mySessions" :key="s.id"
           class="float-tab" :class="{ active: s.id === store.activeId.value }"
+          :title="s.client ? `${s.name} · ${s.client}` : s.name"
+          @pointerdown.stop
           @click.stop="store.activate(s.id)">
           <span class="tab-dot" :class="s.connected ? 'on' : 'off'"></span>
-          <span class="tab-name">{{ s.id.slice(0, 8) }}</span>
-          <span class="tab-x" @click.stop="store.remove(s.id)">&times;</span>
+          <span class="tab-name">{{ s.name }}</span>
+          <span class="tab-x" @click.stop="confirmRemove(s)">&times;</span>
         </div>
       </div>
       <span style="flex:1"></span>
-      <n-button size="tiny" quaternary @click.stop="minimized = true" title="最小化">
-        <template #icon><RemoveOutline /></template>
-      </n-button>
-      <n-button size="tiny" quaternary @click.stop="open = false" title="关闭">
-        <template #icon><CloseOutline /></template>
+      <n-button size="tiny" quaternary @click.stop="store.close()" title="收起面板（会话保留）">
+        <template #icon><ChevronDownOutline /></template>
       </n-button>
     </div>
 
@@ -34,103 +37,217 @@
             @status-change="(e) => store.updateStatus(s.id, e)" />
         </div>
       </template>
-      <div v-if="mySessions.length === 0" class="float-empty">点击 + 创建终端</div>
+      <div v-if="mySessions.length === 0" class="float-empty">
+        <span>还没有终端会话</span>
+        <n-button size="small" type="primary" secondary @click.stop="store.create()">新建终端</n-button>
+      </div>
     </div>
 
-    <!-- 右下角缩放 -->
-    <div class="float-resize" @mousedown="startResize"></div>
+    <!-- 右下角缩放（桌面端） -->
+    <div v-if="!isMobile" class="float-resize" @pointerdown="startResize"></div>
   </div>
 
-  <!-- 最小化胶囊 — 屏幕右侧 -->
-  <div v-show="open && minimized" class="shell-pill" @click="minimized = false" title="点击恢复终端">
-    <span class="pill-dot" :class="hasConnected ? 'on' : 'off'"></span>
-    <span class="pill-text">终端 ({{ store.sessions.value.length }})</span>
-  </div>
+  <!-- 全局入口：面板收起时在右下角显示 -->
+  <button v-if="showFab" type="button" class="shell-fab" title="打开终端 (Ctrl+`)" aria-label="打开终端"
+    @click="store.toggle()">
+    <NIcon :component="TerminalOutline" :size="22" />
+    <span v-if="mySessions.length" class="shell-fab-badge">{{ mySessions.length }}</span>
+  </button>
 </template>
 
 <script setup>
 import WebShell from '@/components/WebShell.vue';
 import { useShellStore } from '@/composables/useShellStore';
-import { AddOutline, CloseOutline, RemoveOutline } from '@vicons/ionicons5';
-import { NButton } from 'naive-ui';
-import { computed, ref, watch } from 'vue';
+import { AddOutline, ChevronDownOutline, TerminalOutline } from '@vicons/ionicons5';
+import { NButton, NIcon, useDialog, useMessage } from 'naive-ui';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 const store = useShellStore();
+const message = useMessage();
+const dialog = useDialog();
 
-// 记忆窗口位置（localStorage）
+// ---- 窗口位置与尺寸（localStorage） ----
 const _posKey = 'webshell_win_pos';
 function _loadPos() {
   try { return JSON.parse(localStorage.getItem(_posKey)) || {}; } catch { return {}; }
 }
-function _savePos() {
-  try { localStorage.setItem(_posKey, JSON.stringify({ x: x.value, y: y.value, w: w.value, h: h.value })); } catch { /* */ }
-}
 const saved = _loadPos();
-const open = ref(false);
-const minimized = ref(false);
+const isMobile = ref(window.innerWidth < 768);
 const fitCounter = ref(0);
-const x = ref(saved.x || window.innerWidth - 900);
-const y = ref(saved.y || window.innerHeight - 520);
-const w = ref(saved.w || 880);
-const h = ref(saved.h || 480);
-// 位置变化时自动保存
-watch([x, y, w, h], _savePos, { deep: false });
-// 切换 tab 时触发终端自适应
-watch(() => store.activeId.value, () => { fitCounter.value++; });
 
-const hasConnected = computed(() => store.sessions.value.some(s => s.connected));
-// 浮窗只显示本窗口创建的会话
-const mySessions = computed(() => store.sessions.value.filter(s => s._win === store.winId));
+const w = ref(clampNum(saved.w || 880, 320, Math.max(320, window.innerWidth - 24)));
+const h = ref(clampNum(saved.h || 480, 180, Math.max(180, window.innerHeight - 24)));
+const x = ref(clampNum(saved.x ?? window.innerWidth - 900, 0, Math.max(0, window.innerWidth - 160)));
+const y = ref(clampNum(saved.y ?? window.innerHeight - 520, 0, Math.max(0, window.innerHeight - 40)));
 
-function toggle() {
-  if (!open.value) { open.value = true; minimized.value = false; }
-  else if (minimized.value) { minimized.value = false; }
-  else { minimized.value = true; }
+// 记住桌面端的尺寸，横竖屏切换回桌面布局时恢复
+let deskW = Number(saved.w) || 880;
+let deskH = Number(saved.h) || 480;
+watch([w, h], () => {
+  if (!isMobile.value) { deskW = w.value; deskH = h.value; }
+});
+
+function clampNum(v, min, max) {
+  return Math.min(Math.max(Number(v) || 0, min), max);
 }
 
+const floatStyle = computed(() => isMobile.value ? {} : {
+  left: `${x.value}px`,
+  top: `${y.value}px`,
+  width: `${w.value}px`,
+  height: `${h.value}px`,
+});
+
+function _savePos() {
+  if (isMobile.value) return;
+  try {
+    localStorage.setItem(_posKey, JSON.stringify({ x: x.value, y: y.value, w: w.value, h: h.value }));
+  } catch { /* */ }
+}
+watch([x, y, w, h], _savePos);
+
+function _clampToViewport() {
+  const maxW = Math.max(320, window.innerWidth - 24);
+  const maxH = Math.max(180, window.innerHeight - 24);
+  w.value = clampNum(w.value, 320, maxW);
+  h.value = clampNum(h.value, 180, maxH);
+  x.value = clampNum(x.value, 0, Math.max(0, window.innerWidth - 160));
+  y.value = clampNum(y.value, 0, Math.max(0, window.innerHeight - 40));
+}
+
+// ---- 窗口自适应 ----
+const mobileMq = window.matchMedia('(max-width: 767px)');
+
+function onMqChange(e) {
+  isMobile.value = e.matches;
+  if (!e.matches) {
+    w.value = deskW;
+    h.value = deskH;
+    _clampToViewport();
+  }
+  fitCounter.value++;
+}
+
+function onWinResize() {
+  // 用媒体查询而不是可能滞后一拍的 isMobile，避免切到手机布局时把桌面窗口尺寸压小
+  if (!mobileMq.matches) _clampToViewport();
+  fitCounter.value++;
+}
+
+onMounted(() => {
+  mobileMq.addEventListener('change', onMqChange);
+  window.addEventListener('resize', onWinResize);
+  store.restore();
+});
+onBeforeUnmount(() => {
+  mobileMq.removeEventListener('change', onMqChange);
+  window.removeEventListener('resize', onWinResize);
+});
+
+// ---- 面板显隐/切换 tab 时重新适配终端 ----
+function _refit() {
+  if (!store.panelOpen.value) return;
+  fitCounter.value++;
+  nextTick(() => { fitCounter.value++; });
+}
+watch(() => store.activeId.value, _refit);
+watch(() => store.panelOpen.value, _refit);
+watch(isMobile, _refit);
+
+// ---- 创建失败等错误统一提示（浮窗/快捷键入口） ----
+watch(() => store.lastError.value, (err) => {
+  if (!err) return;
+  message.error(err);
+  store.clearError();
+});
+
+// 浮窗只显示本窗口关联的会话；名称与管理页一致（按全局顺序编号）
+const mySessions = computed(() => store.sessions.value
+  .map((s, i) => ({ ...s, name: `终端 ${i + 1}` }))
+  .filter(s => s._win === store.winId));
+const showFab = computed(() => store.enabled.value && !store.panelOpen.value);
+
+function confirmRemove(s) {
+  dialog.warning({
+    title: '关闭终端',
+    content: `将终止 ${s.name} 的进程，其他窗口中打开该终端的页面也会断开。`,
+    positiveText: '关闭并删除',
+    negativeText: '取消',
+    onPositiveClick: () => store.remove(s.id),
+  });
+}
+
+function toggle() { store.toggle(); }
 defineExpose({ toggle });
 
-// ---- 拖拽移动 ----
-let dX = 0, dY = 0, sX = 0, sY = 0;
+// ---- 拖拽移动（指针事件，兼容触摸） ----
+let drag = null;
 function startDrag(e) {
+  if (isMobile.value) return;
+  if (e.button !== 0) return;
   if (e.target.closest('.float-tab') || e.target.closest('button')) return;
-  e.preventDefault(); sX = e.clientX; sY = e.clientY; dX = x.value; dY = y.value;
-  document.addEventListener('mousemove', onDrag); document.addEventListener('mouseup', stopDrag);
+  e.preventDefault();
+  drag = { px: e.clientX, py: e.clientY, x: x.value, y: y.value };
+  window.addEventListener('pointermove', onDrag);
+  window.addEventListener('pointerup', stopDrag, { once: true });
+  window.addEventListener('pointercancel', stopDrag, { once: true });
 }
 function onDrag(e) {
-  x.value = Math.max(0, Math.min(window.innerWidth - 300, dX + (e.clientX - sX)));
-  y.value = Math.max(0, Math.min(window.innerHeight - 60, dY + (e.clientY - sY)));
+  if (!drag) return;
+  x.value = clampNum(drag.x + e.clientX - drag.px, 0, Math.max(0, window.innerWidth - 160));
+  y.value = clampNum(drag.y + e.clientY - drag.py, 0, Math.max(0, window.innerHeight - 40));
 }
-function stopDrag() { document.removeEventListener('mousemove', onDrag); document.removeEventListener('mouseup', stopDrag); }
+function stopDrag() {
+  drag = null;
+  window.removeEventListener('pointermove', onDrag);
+  window.removeEventListener('pointerup', stopDrag);
+  window.removeEventListener('pointercancel', stopDrag);
+}
 
-// ---- 缩放 ----
-let rzX = 0, rzY = 0, rzW = 0, rzH = 0;
+// ---- 缩放（指针事件，兼容触摸） ----
+let sizing = null;
 function startResize(e) {
-  e.preventDefault(); e.stopPropagation();
-  rzX = e.clientX; rzY = e.clientY; rzW = w.value; rzH = h.value;
-  document.addEventListener('mousemove', onResize); document.addEventListener('mouseup', stopResize);
+  if (isMobile.value) return;
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  sizing = { px: e.clientX, py: e.clientY, w: w.value, h: h.value };
+  window.addEventListener('pointermove', onSizing);
+  window.addEventListener('pointerup', stopSizing, { once: true });
+  window.addEventListener('pointercancel', stopSizing, { once: true });
 }
-function onResize(e) { w.value = Math.max(360, rzW + (e.clientX - rzX)); h.value = Math.max(180, rzH + (e.clientY - rzY)); fitCounter.value++; }
-function stopResize() { document.removeEventListener('mousemove', onResize); document.removeEventListener('mouseup', stopResize); }
+function onSizing(e) {
+  if (!sizing) return;
+  w.value = clampNum(sizing.w + e.clientX - sizing.px, 320, Math.max(320, window.innerWidth - 8));
+  h.value = clampNum(sizing.h + e.clientY - sizing.py, 180, Math.max(180, window.innerHeight - 8));
+  fitCounter.value++;
+}
+function stopSizing() {
+  sizing = null;
+  window.removeEventListener('pointermove', onSizing);
+  window.removeEventListener('pointerup', stopSizing);
+  window.removeEventListener('pointercancel', stopSizing);
+}
 </script>
 
 <style scoped>
 /* 浮动窗口 */
 .shell-float {
-  position: fixed; z-index: 1001;
+  position: fixed; z-index: 1500;
   background: #0d1117; border: 1px solid #30363d;
   border-radius: 8px; display: flex; flex-direction: column;
   box-shadow: 0 8px 32px rgba(0,0,0,.5);
-  overflow: hidden; min-width: 360px; min-height: 180px;
+  overflow: hidden; min-width: 320px; min-height: 180px;
 }
 .float-bar {
   display: flex; align-items: center; gap: 4px;
-  height: 32px; padding: 0 4px;
+  height: 34px; padding: 0 4px; flex-shrink: 0;
   background: #161b22; border-bottom: 1px solid #21262d;
-  cursor: move; user-select: none; flex-shrink: 0;
+  cursor: move; user-select: none;
+  touch-action: none;
 }
 .float-title { font-size: 12px; color: #8b949e; margin-right: 4px; flex-shrink: 0; }
-.float-tabs { display: flex; gap: 2px; overflow-x: auto; flex: 1; }
+.float-tabs { display: flex; gap: 2px; overflow-x: auto; flex: 1; min-width: 0; }
 .float-tabs::-webkit-scrollbar { height: 2px; }
 .float-tab {
   display: flex; align-items: center; gap: 4px;
@@ -145,17 +262,21 @@ function stopResize() { document.removeEventListener('mousemove', onResize); doc
 .tab-dot.on  { background: #3fb950; }
 .tab-dot.off { background: #6e7681; }
 .tab-name { max-width: 80px; overflow: hidden; text-overflow: ellipsis; }
-.tab-x { width: 12px; height: 12px; line-height: 12px; text-align: center; border-radius: 2px; font-size: 12px; opacity: 0; }
+.tab-x { width: 14px; height: 14px; line-height: 12px; text-align: center; border-radius: 2px; font-size: 13px; opacity: 0; }
 .float-tab:hover .tab-x, .float-tab.active .tab-x { opacity: .6; }
 .tab-x:hover { opacity: 1; background: #f8514940; color: #f85149; }
 
 .float-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .float-term { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
-.float-empty { flex: 1; display: flex; align-items: center; justify-content: center; color: #484f58; font-size: 13px; }
+.float-empty {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; color: #484f58; font-size: 13px;
+}
 
 .float-resize {
   position: absolute; bottom: 0; right: 0;
-  width: 16px; height: 16px; cursor: nwse-resize;
+  width: 18px; height: 18px; cursor: nwse-resize;
+  touch-action: none;
 }
 .float-resize::after {
   content: ''; position: absolute; bottom: 2px; right: 2px;
@@ -163,21 +284,53 @@ function stopResize() { document.removeEventListener('mousemove', onResize); doc
   border-right: 2px solid #484f58; border-bottom: 2px solid #484f58;
 }
 
-/* 最小化胶囊 */
-.shell-pill {
-  position: fixed; z-index: 1001;
-  right: 12px; top: 50%; transform: translateY(-50%);
-  display: flex; align-items: center; gap: 6px;
-  padding: 8px 14px;
-  background: #161b22; border: 1px solid #30363d;
-  border-radius: 20px;
-  cursor: pointer; user-select: none;
-  box-shadow: 0 4px 16px rgba(0,0,0,.4);
-  transition: background .15s;
+/* ── 移动端：全屏终端 ── */
+.shell-float.mobile {
+  inset: 0;
+  left: 0 !important; top: 0 !important;
+  width: 100vw !important; height: 100dvh !important;
+  min-width: 0; min-height: 0;
+  border: none; border-radius: 0; z-index: 1700;
 }
-.shell-pill:hover { background: #21262d; }
-.pill-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-.pill-dot.on  { background: #3fb950; box-shadow: 0 0 4px #3fb95088; }
-.pill-dot.off { background: #6e7681; }
-.pill-text { font-size: 12px; color: #c9d1d9; white-space: nowrap; }
+.shell-float.mobile .float-bar {
+  height: calc(44px + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
+  cursor: default;
+}
+.shell-float.mobile .float-title { font-size: 13px; }
+.shell-float.mobile .float-tab { height: 30px; padding: 2px 10px; }
+.shell-float.mobile .tab-x { width: 22px; height: 22px; line-height: 20px; font-size: 17px; opacity: .8; }
+.shell-float.mobile .float-bar :deep(.n-button) { width: 36px; height: 36px; }
+.shell-float.mobile .float-body {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* 全局入口按钮 — 位于 AI 悬浮球上方 */
+.shell-fab {
+  position: fixed; z-index: 1550;
+  right: calc(22px + env(safe-area-inset-right, 0px));
+  bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  display: grid; place-items: center;
+  width: 46px; height: 46px;
+  border: none; border-radius: 50%;
+  color: #fff; cursor: pointer;
+  background: linear-gradient(135deg, #1f6feb, #39c2d3);
+  box-shadow: 0 8px 22px rgba(31, 111, 235, 0.35);
+  transition: transform .16s ease, box-shadow .16s ease;
+}
+.shell-fab:hover { transform: translateY(-2px) scale(1.03); box-shadow: 0 12px 28px rgba(31, 111, 235, 0.45); }
+.shell-fab-badge {
+  position: absolute; top: -4px; right: -4px;
+  min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 9px; background: #3fb950; color: #08130a;
+  font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+}
+
+@media (max-width: 768px) {
+  .shell-fab {
+    right: calc(14px + env(safe-area-inset-right, 0px));
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+    width: 44px; height: 44px;
+  }
+}
 </style>
