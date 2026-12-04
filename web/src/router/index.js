@@ -41,7 +41,7 @@ const router = createRouter({
       path: '/map',
       name: 'map',
       meta: {
-        disc: 'TOP 地图属性',
+        disc: '拓扑地图',
       },
       component: () => import('../views/MapView.vue'),
     },
@@ -58,6 +58,15 @@ const router = createRouter({
     {
       path: '/topology-json',
       redirect: '/topology',
+    },
+    // 3D 地图（拓扑 + 库位/货架 + 实时机器人）
+    {
+      path: '/topology-3d',
+      name: 'topology-3d',
+      meta: {
+        disc: '3D 地图',
+      },
+      component: () => import('../views/Map3DView.vue'),
     },
     // 任务派发（绑定解绑 / 生成任务）
     {

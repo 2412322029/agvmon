@@ -5,7 +5,7 @@
  */
 import { NButton, NModal, NSelect, NSpin, NText } from 'naive-ui'
 import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
-import { makeGroundCode, parseGroundCode } from '../composables/agvTopology.js'
+import { makeGroundCode, parseGroundCode, RCS4_GROUND_PAD } from '../composables/agvTopology.js'
 import { mapVersion, readCachedMap, removeCachedMap, saveCachedMap } from '../composables/mapCache.js'
 import { parseTopologyJson } from '../composables/topologyJson.js'
 
@@ -148,7 +148,7 @@ const mapCodeValue = computed(() => String(topo.value?.meta?.mapCode || '').trim
 const selectedCode = computed(() => {
   const node = selected.value
   if (!node || !mapCodeValue.value) return ''
-  return makeGroundCode(node.x, node.y, mapCodeValue.value, { pad: 6 })
+  return makeGroundCode(node.x, node.y, mapCodeValue.value, { pad: RCS4_GROUND_PAD })
 })
 const selectedType = computed(() =>
   selected.value ? elementMeta(selected.value).label : '',

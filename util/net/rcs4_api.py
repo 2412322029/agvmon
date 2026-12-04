@@ -83,6 +83,7 @@ class Rcs4Api:
         username: str | None = None,
         password: str | None = None,
         timeout: float = 30.0,
+        client_type: str = "web",
     ):
         self.host = self._normalize_host(
             host
@@ -90,6 +91,7 @@ class Rcs4Api:
             or cfg.get("rcms.rcms_rest_api")
             or ""
         )
+        self.client_type = str(client_type or "web")
         self.username = str(
             username if username is not None else cfg.get("rcms.username") or ""
         )
@@ -184,7 +186,7 @@ class Rcs4Api:
                 f"{UNIFY_PREFIX}/unify/challengeCode",
                 params={
                     "username": self.username,
-                    "clientType": "web",
+                    "clientType": self.client_type,
                     "purpose": 0,
                 },
             )
@@ -207,7 +209,7 @@ class Rcs4Api:
                 "longPwd": long_pwd,
                 "authId": data.get("authId", ""),
                 "captchaCode": "",
-                "clientType": "web",
+                "clientType": self.client_type,
                 "loginMethod": "0",
             }
             resp = self.client.post(f"{UNIFY_PREFIX}/unify/login", json=payload)
@@ -356,6 +358,70 @@ class Rcs4Api:
             for code, name in sorted(self.find_map_list().items())
         ]
 
+    # ------------------------------------------------------------------
+    # 服务器（每个 RCS 实例对应一张地图，含 UDP 监控端口）
+    # ------------------------------------------------------------------
+    def find_rcs_servers(self, timeout: float | None = None) -> list[dict]:
+        """服务器管理页的 RCS 实例列表。
+
+        ``timeout`` 供后台自动解析使用较短超时；页面手动查询沿用默认值。
+        """
+        data = self._request(
+            "POST",
+            f"{RCMS_WEB}/server/page",
+            json_body={"pageNum": 1, "pageSize": 100},
+            timeout=timeout if timeout is not None else max(self.timeout, 15.0),
+        )
+        if isinstance(data, dict):
+            data = data.get("data")
+        return _as_list(data)
+
+    def find_map_monitor_targets(
+        self, timeout: float | None = None
+    ) -> dict[str, tuple[str, int]]:
+        """地图代码 → 对应 RCS 实例的 UDP 监控地址。
+
+        服务器管理页（``/portal/subSystem/rcs/server``）中每个 RCS 实例
+        对应一张地图，``remoteConfParam.rcs.pubMonitorMsgPort`` 为监控
+        UDP 端口，地址取实例的业务 VIP。
+        """
+        targets: dict[str, tuple[str, int]] = {}
+        for server in self.find_rcs_servers(timeout=timeout):
+            if str(server.get("typeCode") or "") != "1":
+                continue
+            map_code = str(server.get("mapCodeStr") or "").strip().upper()
+            if not map_code:
+                continue
+            conf: dict = {}
+            raw = server.get("remoteConfParam")
+            if isinstance(raw, str) and raw.strip():
+                try:
+                    conf = json.loads(raw)
+                except (TypeError, ValueError):
+                    conf = {}
+            rcs_conf = conf.get("rcs") if isinstance(conf, dict) else {}
+            rcs_conf = rcs_conf if isinstance(rcs_conf, dict) else {}
+            host = str(
+                server.get("vip") or rcs_conf.get("businessIp") or ""
+            ).strip()
+            if not host:
+                continue
+            try:
+                port = int(rcs_conf.get("pubMonitorMsgPort") or 8990)
+            except (TypeError, ValueError):
+                port = 8990
+            if not (0 < port < 65536):
+                port = 8990
+            targets[map_code] = (host, port)
+        return targets
+
+    def resolve_map_monitor_target(self, map_code: str) -> tuple[str, int] | None:
+        """按地图代码解析该地图所在 RCS 服务器的 UDP 监控地址。"""
+        wanted = str(map_code or "").strip().upper()
+        if not wanted:
+            return None
+        return self.find_map_monitor_targets().get(wanted)
+
     def get_map_info(self, map_code: str) -> dict:
         data = self._request(
             "GET",
@@ -419,6 +485,14 @@ class Rcs4Api:
         )
         return [item for item in _as_list(data) if isinstance(item, dict)]
 
+    def get_mqtt_config(self) -> dict:
+        """MQTT（EMQX）连接信息：ip / wsport / username / password。
+
+        与 MonitorClient 使用同一个 ``/rcs/rtas/web/client/getMqttConfig``。
+        """
+        data = self._request("GET", f"{RTAS_WEB}/client/getMqttConfig")
+        return data if isinstance(data, dict) else {}
+
     def find_amr_list(
         self,
         map_code: str = "",
@@ -464,6 +538,88 @@ class Rcs4Api:
             f"{RCMS_WEB}/amrStatus/page",
             {"amrStatusCode": "", "amrStatusName": "", "amrStatusTypeCode": "", "sort": ""},
             page_size=500,
+        )
+
+    # ------------------------------------------------------------------
+    # 库位 / 货架（Portal /portal/subSystem/rcs/store/*）
+    # ------------------------------------------------------------------
+    def find_bin_types(self) -> list[dict]:
+        """库位类型（store/binType 页面）。"""
+        return self._page_all(
+            f"{RCMS_WEB}/binType/page",
+            {"binTypeCode": "", "binTypeName": "", "sort": ""},
+            page_size=500,
+        )
+
+    def find_bins(self, map_code: str = "") -> list[dict]:
+        """库位（store/bin 页面）；map_code 为空时返回全部。"""
+        return self._page_all(
+            f"{RCMS_WEB}/bin/page",
+            {
+                "binCode": "",
+                "binName": "",
+                "binTypeCode": "",
+                "storageCode": "",
+                "mapCode": map_code or "",
+                "storageType": "",
+                "singleFlag": "",
+                "sort": "",
+            },
+            page_size=500,
+        )
+
+    def find_racks(self, map_code: str = "") -> list[dict]:
+        """货架（store/rack 页面）；rackStructure 为货架结构 JSON 字符串。"""
+        return self._page_all(
+            f"{RCMS_WEB}/rack/page",
+            {"rackCode": "", "mapCode": map_code or "", "rackCategory": "", "sort": ""},
+            page_size=500,
+        )
+
+    def query_site_status(self, site_code: str = "", map_code: str = "") -> list[dict]:
+        """站点实时状态（含绑定的料箱 carrierCode）。
+
+        对应 RCS 4.x「库位状态」页的站点查询：
+        ``/rcs/rtas/web/modelStatus/querySiteStatusInfo``。按站点查询时只返回
+        1 条，避免一次拉取全量库位状态。
+        """
+        data = self._request(
+            "POST",
+            f"{RTAS_WEB}/modelStatus/querySiteStatusInfo",
+            json_body={
+                "siteCode": site_code or "",
+                "siteName": "",
+                "mapCode": map_code or "",
+                "carrierCode": "",
+                "sort": "",
+                "sortOrder": "",
+                "pageNum": 1,
+                "pageSize": 10 if site_code else 5000,
+            },
+            timeout=max(self.timeout, 30.0),
+        )
+        items = data.get("data") if isinstance(data, dict) else data
+        return [item for item in _as_list(items) if isinstance(item, dict)]
+
+    # ------------------------------------------------------------------
+    # 料箱 / 载具类型（Portal /portal/subSystem/rcs/carrier/*）
+    # ------------------------------------------------------------------
+    def find_pod_types(self) -> list[dict]:
+        """料架（POD）类型（carrier/podType 页面）。"""
+        return self._page_all(
+            f"{RCMS_WEB}/podTypeInfo/page", {"sort": ""}, page_size=200
+        )
+
+    def find_box_types(self) -> list[dict]:
+        """料箱（BOX）类型（carrier/boxType 页面）。"""
+        return self._page_all(
+            f"{RCMS_WEB}/boxTypeInfo/page", {"sort": ""}, page_size=200
+        )
+
+    def find_carrier_types(self) -> list[dict]:
+        """载具类型（carrier/carrierType 页面）。"""
+        return self._page_all(
+            f"{RCMS_WEB}/carrierType/page", {"sort": ""}, page_size=200
         )
 
     def query_robot(self, amr_code: str) -> dict:
@@ -550,6 +706,40 @@ class Rcs4Api:
                 "amrCode": str(amr_code),
                 "mapCode": map_code or str(cfg.get("rcms.map_code") or ""),
             },
+            timeout=max(self.timeout, 15.0),
+        )
+
+    def switch_elc_map(
+        self,
+        amr_code: str,
+        map_code: str = "",
+        new_map_code: str = "",
+    ):
+        """切换 AMR 使用的地图（``/rcs/rcms/web/amr/switchElcMap``）。
+
+        参考 RCS 4.4 AMR 管理页的「切换地图」::
+
+            POST /rcs/rcms/web/amr/switchElcMap
+            {"codes":["5069"],"mapCode":"BB","newMapCode":"CC"}
+
+        ``mapCode`` 为机器人当前地图，``newMapCode`` 为目标地图。属于控制
+        接口，调用方必须先经过界面确认。
+        """
+        code = str(amr_code or "").strip()
+        if not code:
+            raise Rcs4ApiError("切换地图缺少 AMR 编号")
+        new_code = str(new_map_code or "").strip()
+        if not new_code:
+            raise Rcs4ApiError("切换地图缺少目标地图")
+        payload = {
+            "codes": [code],
+            "mapCode": map_code or str(cfg.get("rcms.map_code") or ""),
+            "newMapCode": new_code,
+        }
+        return self._request(
+            "POST",
+            f"{RCMS_WEB}/amr/switchElcMap",
+            json_body=payload,
             timeout=max(self.timeout, 15.0),
         )
 

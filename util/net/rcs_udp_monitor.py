@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from urllib.parse import urlsplit
 
 import orjson
 
@@ -85,7 +86,7 @@ _UINT64_LIMIT = 1 << 64
 _SIGN64_LIMIT = 1 << 63
 
 _stop_event = threading.Event()
-_thread: threading.Thread | None = None
+_threads: dict[tuple[str, int], threading.Thread] = {}
 _thread_lock = threading.Lock()
 _last_error_log = 0.0
 # 复用同一个注册 ID，避免每轮采样在监控服务上堆积新的客户端
@@ -130,9 +131,170 @@ def _config_target(require_enabled: bool = True) -> tuple[str, int] | None:
     return host, port
 
 
-def get_configured_target() -> tuple[str, int] | None:
-    """实时数据源使用的 UDP 监控服务地址；地址不可用时返回 None。"""
-    return _config_target(require_enabled=False)
+MONITOR_TARGETS_CACHE_SECONDS = 60.0
+# 解析失败后保持该时长，避免每个调用方都重新等一次 RCS 连接超时
+MONITOR_TARGETS_FAIL_TTL_SECONDS = 60.0
+# 自动解析使用短超时：RCS 不可达时不能拖住事件循环 / UDP 接收线程
+MONITOR_TARGETS_TIMEOUT_SECONDS = 4.0
+# 回源前先做 TCP 探测；端口不通时直接放弃，不再等登录握手超时
+MONITOR_TARGETS_PROBE_TIMEOUT_SECONDS = 1.0
+
+_all_targets_cache: tuple[float, dict[str, tuple[str, int]]] | None = None
+_all_targets_failed_at = 0.0
+_all_targets_lock = threading.Lock()
+# 同一时刻只允许一个线程回源解析，其余调用方直接使用缓存
+_targets_refresh_lock = threading.Lock()
+_monitor_target_api = None
+_monitor_target_api_lock = threading.Lock()
+
+
+def _monitor_target_api_client():
+    global _monitor_target_api
+    if _monitor_target_api is None:
+        with _monitor_target_api_lock:
+            if _monitor_target_api is None:
+                from util.net.rcs4_api import Rcs4Api
+
+                _monitor_target_api = Rcs4Api(
+                    timeout=MONITOR_TARGETS_TIMEOUT_SECONDS
+                )
+    return _monitor_target_api
+
+
+def _portal_reachable() -> bool:
+    """快速探测 RCS Portal 端口；不可达时跳过自动解析。"""
+    host = str(cfg.get_with_reload("rcms.host") or "").strip()
+    if not host:
+        return False
+    if "://" not in host:
+        host = "https://" + host
+    try:
+        parts = urlsplit(host)
+        port = parts.port
+    except ValueError:
+        return False
+    if not parts.hostname:
+        return False
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    try:
+        with socket.create_connection(
+            (parts.hostname, port), timeout=MONITOR_TARGETS_PROBE_TIMEOUT_SECONDS
+        ):
+            return True
+    except OSError:
+        return False
+
+
+def _targets_after_failure() -> dict[str, tuple[str, int]]:
+    global _all_targets_failed_at
+    with _all_targets_lock:
+        _all_targets_failed_at = time.monotonic()
+        cached = _all_targets_cache
+    return dict(cached[1]) if cached else {}
+
+
+def _resolve_targets_locked() -> dict[str, tuple[str, int]]:
+    """回源 RCS 解析 UDP 监控地址；调用方必须持有 _targets_refresh_lock。"""
+    global _all_targets_cache, _all_targets_failed_at
+    if not _portal_reachable():
+        _log_error("RCS Portal 不可达，跳过 UDP 监控地址解析")
+        return _targets_after_failure()
+    try:
+        targets = _monitor_target_api_client().find_map_monitor_targets(
+            timeout=MONITOR_TARGETS_TIMEOUT_SECONDS
+        )
+    except Exception as exc:
+        _log_error(f"解析 RCS 各地图 UDP 监控地址失败: {exc}")
+        return _targets_after_failure()
+    with _all_targets_lock:
+        _all_targets_cache = (time.monotonic(), dict(targets))
+        _all_targets_failed_at = 0.0
+    return targets
+
+
+def _refresh_targets_in_background() -> None:
+    if not _targets_refresh_lock.acquire(blocking=False):
+        return
+    try:
+        _resolve_targets_locked()
+    finally:
+        _targets_refresh_lock.release()
+
+
+def resolve_all_monitor_targets(
+    *, block: bool = True, force_refresh: bool = False
+) -> dict[str, tuple[str, int]]:
+    """解析所有 RCS 实例的 UDP 监控地址（地图代码 → host/port）。
+
+    成功结果缓存 ``MONITOR_TARGETS_CACHE_SECONDS``；解析失败缓存
+    ``MONITOR_TARGETS_FAIL_TTL_SECONDS``，失败期间不再回源。``block=False``
+    时只返回当前缓存并在后台刷新，绝不阻塞调用方（事件循环、UDP 接收循环）。
+    """
+    now = time.monotonic()
+    with _all_targets_lock:
+        cached = _all_targets_cache
+        failed_at = _all_targets_failed_at
+    fresh = bool(cached) and now - cached[0] < MONITOR_TARGETS_CACHE_SECONDS
+    failing = bool(failed_at) and now - failed_at < MONITOR_TARGETS_FAIL_TTL_SECONDS
+    if not force_refresh and (fresh or failing):
+        return dict(cached[1]) if cached else {}
+
+    if not block:
+        if _targets_refresh_lock.locked():
+            # 已有线程在刷新，不重复起线程
+            return dict(cached[1]) if cached else {}
+        threading.Thread(
+            target=_refresh_targets_in_background,
+            name="rcs-udp-targets-refresh",
+            daemon=True,
+        ).start()
+        return dict(cached[1]) if cached else {}
+
+    with _targets_refresh_lock:
+        # 等锁期间可能已有线程完成刷新，重新判断一次
+        now = time.monotonic()
+        with _all_targets_lock:
+            cached = _all_targets_cache
+            failed_at = _all_targets_failed_at
+        if not force_refresh and (
+            (cached and now - cached[0] < MONITOR_TARGETS_CACHE_SECONDS)
+            or (failed_at and now - failed_at < MONITOR_TARGETS_FAIL_TTL_SECONDS)
+        ):
+            return dict(cached[1]) if cached else {}
+        return _resolve_targets_locked()
+
+
+def get_configured_targets(
+    *, block: bool = True, force_refresh: bool = False
+) -> dict[str, tuple[str, int]]:
+    """所有需要同时监控的 UDP 地址：地图代码 → (host, port)。
+
+    手工配置了 ``rcms.monitor_udp_host`` 时只监控该地址（键为空字符串），
+    否则按 RCS「服务器」页自动解析每张地图对应 RCS 实例的地址。
+    ``block=False`` 时自动解析只读缓存并在后台刷新，不会阻塞调用方。
+    """
+    host = str(cfg.get_with_reload("rcms.monitor_udp_host") or "").strip()
+    port_value = cfg.get_with_reload("rcms.monitor_udp_port")
+    if host:
+        try:
+            port = int(port_value) if port_value not in (None, "") else 8990
+        except (TypeError, ValueError):
+            port = 8990
+        return {"": (host, port)}
+    targets = resolve_all_monitor_targets(
+        block=block, force_refresh=force_refresh
+    )
+    if targets:
+        if port_value not in (None, ""):
+            try:
+                port = int(port_value)
+                targets = {code: (addr[0], port) for code, addr in targets.items()}
+            except (TypeError, ValueError):
+                pass
+        return targets
+    fallback = _config_target(require_enabled=False)
+    return {"": fallback} if fallback else {}
 
 
 def _registration_packet(instance_id: str) -> bytes:
@@ -294,20 +456,44 @@ def _publish_snapshot(
         "blocks": blocks,
     }
     try:
-        r.set(
-            f"{rdstag}:BLOCK_CELL",
-            orjson.dumps(payload),
-            ex=ttl,
-        )
+        encoded = orjson.dumps(payload)
+        if map_code:
+            r.set(f"{rdstag}:BLOCK_CELL:{map_code}", encoded, ex=ttl)
+        # 兼容旧接口：保留最近一次快照
+        r.set(f"{rdstag}:BLOCK_CELL", encoded, ex=ttl)
     except Exception as exc:  # Redis 不可用时不影响 UDP 接收
         _log_error(f"写入封锁区缓存失败: {exc}")
 
 
-def _clear_snapshot(rdstag: str) -> None:
+def _clear_snapshot(rdstag: str, map_code: str = "") -> None:
     try:
-        r.delete(f"{rdstag}:BLOCK_CELL")
+        if map_code:
+            r.delete(f"{rdstag}:BLOCK_CELL:{map_code}")
+            return
+        keys = r.keys(f"{rdstag}:BLOCK_CELL*")
+        if keys:
+            r.delete(*keys)
     except Exception:
         pass
+
+
+def get_block_cells_all(rdstag: str | None = None) -> dict[str, dict]:
+    """读取所有地图的封锁区快照：地图代码 → 快照。"""
+    tag = rdstag or get_rdstag()
+    result: dict[str, dict] = {}
+    try:
+        for key in r.keys(f"{tag}:BLOCK_CELL:*"):
+            name = key.decode("utf-8") if isinstance(key, (bytes, bytearray)) else str(key)
+            map_code = name.rsplit(":", 1)[-1]
+            raw = r.get(key)
+            if not raw:
+                continue
+            data = orjson.loads(raw)
+            if isinstance(data, dict):
+                result[map_code] = data
+    except Exception:
+        return {}
+    return result
 
 
 def _snapshot_ttl(interval: float, window: float) -> int:
@@ -319,7 +505,8 @@ def _refresh_snapshot_ttl(rdstag: str, ttl: int) -> None:
     """收不到报文时延长旧快照的 TTL，配合指数退避继续显示上次封锁区。"""
     try:
         # 快照不存在时 expire 返回 False，无需额外判断
-        r.expire(f"{rdstag}:BLOCK_CELL", ttl)
+        for key in r.keys(f"{rdstag}:BLOCK_CELL*"):
+            r.expire(key, ttl)
     except Exception:
         pass
 
@@ -456,7 +643,7 @@ def _poll_once(host: str, port: int, window: float) -> dict | None:
     }
 
 
-def _run(host: str, port: int) -> None:
+def _run(host: str, port: int, expected_map: str = "") -> None:
     rdstag = get_rdstag()
     interval = _poll_interval()
     window = min(POLL_WINDOW_SECONDS, interval)
@@ -464,9 +651,10 @@ def _run(host: str, port: int) -> None:
     next_interval = interval
     failures = 0
     logger.info(
-        "RCS 封锁区 UDP 采样启动: %s:%s，每 %.0f 秒采样 %.1f 秒",
+        "RCS 封锁区 UDP 采样启动: %s:%s（地图 %s），每 %.0f 秒采样 %.1f 秒",
         host,
         port,
+        expected_map or "-",
         interval,
         window,
     )
@@ -490,7 +678,7 @@ def _run(host: str, port: int) -> None:
             next_interval = interval
             _publish_snapshot(
                 rdstag,
-                str(payload.get("mapCode") or ""),
+                str(payload.get("mapCode") or expected_map or ""),
                 payload.get("blocks") or [],
                 ttl=_snapshot_ttl(next_interval, window),
             )
@@ -509,40 +697,56 @@ def _run(host: str, port: int) -> None:
         elapsed = time.monotonic() - started
         _stop_event.wait(max(next_interval - elapsed, 0.5))
 
-    _clear_snapshot(rdstag)
-    logger.info("RCS 封锁区 UDP 采样已停止")
+    _clear_snapshot(rdstag, expected_map)
+    logger.info("RCS 封锁区 UDP 采样已停止（%s:%s）", host, port)
 
 
 def start_block_cell_poller() -> bool:
     """启动后台 UDP 周期采样；已启动或未配置时返回 False。"""
-    global _thread
-    target = _config_target()
-    if target is None:
+    global _threads
+    if _config_target() is None:
         logger.info("未启用 RCS 封锁区 UDP 采样（rcms.monitor_udp_*）")
         return False
+    targets = get_configured_targets()
+    if not targets:
+        logger.info("未解析到 RCS 封锁区 UDP 地址")
+        return False
+    # 多张地图可能共用同一台 RCS 实例，按地址去重
+    unique: dict[tuple[str, int], str] = {}
+    for code, address in sorted(targets.items()):
+        unique.setdefault(address, code)
     with _thread_lock:
-        if _thread and _thread.is_alive():
-            return False
         _stop_event.clear()
-        _thread = threading.Thread(
-            target=_run,
-            args=target,
-            name="rcs-block-cell-udp-poll",
-            daemon=True,
-        )
-        _thread.start()
-        return True
+        for address, map_code in unique.items():
+            thread = _threads.get(address)
+            if thread and thread.is_alive():
+                continue
+            thread = threading.Thread(
+                target=_run,
+                args=(address[0], address[1], map_code),
+                name=f"rcs-block-cell-udp-poll-{address[0]}",
+                daemon=True,
+            )
+            _threads[address] = thread
+            thread.start()
+        return bool(_threads)
 
 
 def stop_block_cell_poller() -> None:
     """停止采样线程；线程退出时会清除 Redis 中的封锁区快照。"""
-    global _thread
+    global _threads
     _stop_event.set()
-    thread = _thread
-    if thread and thread.is_alive():
-        thread.join(timeout=POLL_WINDOW_SECONDS + 1.0)
-    if thread is None or not thread.is_alive():
-        _thread = None
+    with _thread_lock:
+        threads = list(_threads.values())
+    for thread in threads:
+        if thread.is_alive():
+            thread.join(timeout=POLL_WINDOW_SECONDS + 1.0)
+    with _thread_lock:
+        _threads = {
+            address: thread
+            for address, thread in _threads.items()
+            if thread.is_alive()
+        }
 
 
 def get_block_cells(rdstag: str | None = None) -> dict:
@@ -561,8 +765,15 @@ def get_block_cells(rdstag: str | None = None) -> dict:
 # 常驻实时数据源（[realtime] source = "udp"）
 # ---------------------------------------------------------------------------
 OFFLINE_STATUS_TEXT = "离线"
-# 同一机器人/路径最多每秒写一次 Redis，与 WebSocket 推送频率一致
-STATUS_WRITE_INTERVAL_SECONDS = 0.9
+# 同时监控多张地图时，旧地图会持续上报已切走车辆的离线；若该车在新地图
+# 上仍是新鲜在线状态，忽略旧地图的离线报文。
+OFFLINE_OVERRIDE_SECONDS = 10.0
+# 离线归属冲突时查询 RCS 的缓存时间（秒）
+OFFLINE_ROBOT_MAP_CACHE_SECONDS = 60.0
+_offline_robot_map_cache: dict[str, tuple[float, str]] = {}
+# 状态按 WebSocket 高频位置推送频率写入 Redis；路径变化较慢，保持每秒一次
+STATUS_WRITE_INTERVAL_SECONDS = 0.2
+PATH_WRITE_INTERVAL_SECONDS = 0.9
 
 source_msg_dict = {
     "ROBOT_STATUS": 0,
@@ -747,7 +958,43 @@ def _write_robot_status(rdstag: str, record: dict) -> None:
         _log_error(f"写入机器人状态失败: {exc}")
 
 
+def _rcs_robot_map(robot_id: str) -> str:
+    """RCS 中的车辆归属地图（离线报文冲突时用于判定，带缓存）。"""
+    now = time.monotonic()
+    cached = _offline_robot_map_cache.get(robot_id)
+    if cached and now - cached[0] < OFFLINE_ROBOT_MAP_CACHE_SECONDS:
+        return cached[1]
+    map_code = ""
+    try:
+        robot = _monitor_target_api_client().query_robot(str(robot_id)) or {}
+        map_code = str(robot.get("mapCode") or "").strip().upper()
+    except Exception:
+        map_code = ""
+    _offline_robot_map_cache[robot_id] = (now, map_code)
+    return map_code
+
+
 def _write_robot_offline(rdstag: str, item: dict) -> None:
+    robot_id = str(item["robot_id"])
+    try:
+        raw = r.hget(f"{rdstag}:ROBOT_STATUS", robot_id)
+        if raw:
+            current = orjson.loads(raw)
+            current_map = str(current.get("map_code") or "").strip().upper()
+            offline_map = str(item.get("map_code") or "").strip().upper()
+            if current_map and offline_map and current_map != offline_map:
+                fresh = (
+                    time.time() - float(current.get("received_at") or 0)
+                    < OFFLINE_OVERRIDE_SECONDS
+                )
+                if str(current.get("online")) == "1" and fresh:
+                    return
+                # 两张地图同时上报离线时，以 RCS 中车辆归属的地图为准
+                assigned = _rcs_robot_map(robot_id)
+                if assigned and assigned != offline_map:
+                    return
+    except Exception:
+        pass
     now = time.time()
     record = {
         "type": "ROBOT_STATUS",
@@ -786,6 +1033,22 @@ def _write_robot_offline(rdstag: str, item: dict) -> None:
     _write_robot_status(rdstag, record)
 
 
+def _map_switch_hint(rdstag: str, robot_id: int) -> str:
+    """读取切换地图后写入的目标地图。
+
+    UDP 监控流只覆盖一张地图，切换地图后旧地图的离线列表会持续包含该车；
+    有提示时忽略旧地图的离线报文，避免把新地图上的在线状态覆盖成离线。
+    """
+    try:
+        raw = r.get(f"{rdstag}:MAP_SWITCH:{robot_id}")
+        if not raw:
+            return ""
+        info = orjson.loads(raw)
+        return str(info.get("map") or "").strip().upper()
+    except Exception:
+        return ""
+
+
 def _cleanup_program_info(program_info_key: str, pid: int) -> None:
     try:
         raw = r.get(program_info_key)
@@ -798,24 +1061,40 @@ def _cleanup_program_info(program_info_key: str, pid: int) -> None:
         pass
 
 
-def _run_udp_source(host: str, port: int, rdstag: str, stop_event: threading.Event) -> None:
+def _run_udp_source(
+    initial_targets: dict[str, tuple[str, int]],
+    rdstag: str,
+    stop_event: threading.Event,
+) -> None:
     packet = _registration_packet(_instance_id)
     last_register = 0.0
     last_data = time.monotonic()
     # 首轮先攒满一个刷新周期再写，避免开局只推送第一个区域
     last_flush = time.monotonic()
     last_write: dict[tuple[str, int], float] = {}
-    # areaName -> (最后出现时间, 区域)
-    block_snapshot: dict[str, tuple[float, dict]] = {}
+    # (mapCode, areaName) -> (最后出现时间, 区域)
+    block_snapshot: dict[tuple[str, str], tuple[float, dict]] = {}
 
-    def can_write(key: tuple[str, int]) -> bool:
+    def can_write(key: tuple[str, int], interval: float | None = None) -> bool:
         now = time.monotonic()
-        if now - last_write.get(key, 0.0) < STATUS_WRITE_INTERVAL_SECONDS:
+        if now - last_write.get(key, 0.0) < (
+            STATUS_WRITE_INTERVAL_SECONDS if interval is None else interval
+        ):
             return False
         last_write[key] = now
         return True
 
+    def targets_text(items: dict[str, tuple[str, int]]) -> str:
+        return ", ".join(
+            f"{code or '默认'}={host}:{port}"
+            for code, (host, port) in sorted(items.items())
+        )
+
+    def unique_addresses(items: dict[str, tuple[str, int]]) -> set[tuple[str, int]]:
+        return set(items.values())
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    targets = dict(initial_targets)
     try:
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
@@ -823,25 +1102,35 @@ def _run_udp_source(host: str, port: int, rdstag: str, stop_event: threading.Eve
             pass
         sock.bind(("0.0.0.0", 0))
         sock.settimeout(1.0)
-        sock.sendto(packet, (host, port))
+        for address in unique_addresses(targets):
+            sock.sendto(packet, address)
         last_register = time.monotonic()
         logger.info(
-            "RCS UDP 实时数据源启动: %s:%s（本地端口 %s）",
-            host,
-            port,
+            "RCS UDP 实时数据源启动: %s（本地端口 %s）",
+            targets_text(targets),
             sock.getsockname()[1],
         )
 
         while not stop_event.is_set():
             now = time.monotonic()
             if now - last_register >= SOURCE_REGISTER_INTERVAL_SECONDS:
-                sock.sendto(packet, (host, port))
+                refreshed = get_configured_targets(block=False)
+                if refreshed and refreshed != targets:
+                    logger.info(
+                        "RCS UDP 监控地址已更新: %s",
+                        targets_text(refreshed),
+                    )
+                    targets = refreshed
+                for address in unique_addresses(targets):
+                    sock.sendto(packet, address)
                 last_register = now
             try:
                 data, _addr = sock.recvfrom(MAX_DATAGRAM)
             except socket.timeout:
                 if time.monotonic() - last_data >= 60:
-                    _log_error(f"未收到 RCS$ 监控报文（{host}:{port}），继续尝试注册")
+                    _log_error(
+                        f"未收到 RCS$ 监控报文（{targets_text(targets)}），继续尝试注册"
+                    )
                 continue
             except OSError:
                 break
@@ -857,12 +1146,27 @@ def _run_udp_source(host: str, port: int, rdstag: str, stop_event: threading.Eve
                 if msg_type == ROBOT_STATUS_MESSAGE_TYPE:
                     record = _parse_robot_status_msg(body)
                     if record and can_write(("status", int(record["RobotId"]))):
-                        _write_robot_status(rdstag, record)
+                        robot_id = int(record["RobotId"])
+                        hint_map = _map_switch_hint(rdstag, robot_id)
+                        record_map = str(record.get("map_code") or "").strip().upper()
+                        if not hint_map or hint_map == record_map:
+                            if hint_map:
+                                # 实时流已在新地图上确认该车，切换提示不再需要
+                                try:
+                                    r.delete(f"{rdstag}:MAP_SWITCH:{robot_id}")
+                                except Exception:
+                                    pass
+                            _write_robot_status(rdstag, record)
                     _bump("ROBOT_STATUS")
                 elif msg_type == ROBOT_OFFLINE_MESSAGE_TYPE:
                     for item in _parse_robot_offline_msg(body):
-                        if can_write(("status", int(item["robot_id"]))):
-                            _write_robot_offline(rdstag, item)
+                        robot_id = int(item["robot_id"])
+                        if not can_write(("status", robot_id)):
+                            continue
+                        hint_map = _map_switch_hint(rdstag, robot_id)
+                        if hint_map and hint_map != str(item.get("map_code") or "").strip().upper():
+                            continue
+                        _write_robot_offline(rdstag, item)
                         _bump("ROBOT_OFFLINE")
                 elif msg_type == ROBOT_PATH_MESSAGE_TYPE:
                     robot_id, path_num, points = _parse_robot_path_msg(body)
@@ -870,7 +1174,7 @@ def _run_udp_source(host: str, port: int, rdstag: str, stop_event: threading.Eve
                         path_key = f"{rdstag}:ROBOT_PATH:{robot_id}"
                         if path_num <= 0 or not points:
                             r.delete(path_key)
-                        elif can_write(("path", robot_id)):
+                        elif can_write(("path", robot_id), PATH_WRITE_INTERVAL_SECONDS):
                             r.set(
                                 path_key,
                                 orjson.dumps(
@@ -894,29 +1198,33 @@ def _run_udp_source(host: str, port: int, rdstag: str, stop_event: threading.Eve
                     )
                     _bump("VALID_ROBOT_NUM")
                 elif msg_type == BLOCK_CELL_MESSAGE_TYPE:
-                    map_code, blocks = _parse_block_message(body)
+                    body_map, blocks = _parse_block_message(body)
+                    block_map = str(body_map or header_map or "").strip().upper()
                     now_m = time.monotonic()
                     for block in blocks:
-                        block_snapshot[block["areaName"]] = (now_m, block)
+                        block_snapshot[(block_map, block["areaName"])] = (now_m, block)
                     if now_m - last_flush >= BLOCK_CELL_FLUSH_INTERVAL_SECONDS:
                         last_flush = now_m
                         stale = [
-                            name
-                            for name, (seen, _) in block_snapshot.items()
+                            key
+                            for key, (seen, _) in block_snapshot.items()
                             if now_m - seen > BLOCK_CELL_STALE_SECONDS
                         ]
-                        for name in stale:
-                            block_snapshot.pop(name, None)
-                        fresh = sorted(
-                            (block for _, block in block_snapshot.values()),
-                            key=lambda block: block["areaName"],
-                        )
-                        _publish_snapshot(
-                            rdstag,
-                            map_code or header_map,
-                            fresh,
-                            ttl=BLOCK_CELL_TTL_SECONDS,
-                        )
+                        for key in stale:
+                            block_snapshot.pop(key, None)
+                        by_map: dict[str, list[dict]] = {}
+                        for (mcode, _), (_, block) in block_snapshot.items():
+                            by_map.setdefault(mcode, []).append(block)
+                        for mcode, map_blocks in by_map.items():
+                            fresh = sorted(
+                                map_blocks, key=lambda block: block["areaName"]
+                            )
+                            _publish_snapshot(
+                                rdstag,
+                                mcode,
+                                fresh,
+                                ttl=BLOCK_CELL_TTL_SECONDS,
+                            )
                     _bump("BLOCK_CELL")
                 elif msg_type == TRP_BLOCK_CELL_MESSAGE_TYPE:
                     _bump("TRP_BLOCK_CELL")
@@ -947,10 +1255,10 @@ def Udp_info_update(
     start_time = datetime.now()
     pid = os.getpid()
 
-    target = get_configured_target()
-    if target is None:
+    targets = get_configured_targets()
+    if not targets:
         logger.error(
-            "RCS UDP 实时数据源未配置（rcms.monitor_udp_host 或 rcms.host）"
+            "RCS UDP 实时数据源未配置（无法从 RCS 服务器页解析，且 rcms.monitor_udp_host 为空）"
         )
         return
 
@@ -972,13 +1280,16 @@ def Udp_info_update(
         r.delete(program_info_key)
         logger.warning("清理僵尸 program_info（PID=%s）", existing_pid)
 
-    host, port = target
+    host, port = next(iter(targets.values()))
 
     def update_program_info():
         while not stop_event.is_set():
             try:
                 with _source_counter_lock:
                     counts = dict(source_msg_dict)
+                current = get_configured_targets(block=False) or targets
+                first = next(iter(current.values()))
+                map_code = ",".join(code for code in sorted(current) if code)
                 program_info = {
                     "pid": pid,
                     "source": "udp",
@@ -987,8 +1298,13 @@ def Udp_info_update(
                     "last_update": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "msg_dict": counts,
                     "extra": {
-                        "host": host,
-                        "port": port,
+                        "host": first[0],
+                        "port": first[1],
+                        "map_code": map_code,
+                        "targets": [
+                            {"map_code": code, "host": addr[0], "port": addr[1]}
+                            for code, addr in sorted(current.items())
+                        ],
                         "protocol": "RCS$ UDP",
                     },
                 }
@@ -1009,7 +1325,7 @@ def Udp_info_update(
     _load_robot_types(force=True)
 
     try:
-        _run_udp_source(host, port, rdstag, stop_event)
+        _run_udp_source(targets, rdstag, stop_event)
     except KeyboardInterrupt:
         logger.info("收到中断信号，UDP 实时数据源停止")
     except Exception as e:

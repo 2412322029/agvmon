@@ -1,6 +1,6 @@
 <script setup>
 /**
- * TOP 地图属性查看
+ * 拓扑地图属性查看
  *
  * 数据来源：/api/json_topology/list 与 /api/json_topology/raw
  * - RCS 4.x 可访问时读取实时地图，并自动缓存到 util/data/cache
@@ -14,7 +14,7 @@ import {
   NAlert, NButton, NCard, NInput, NSelect, NSpin, NTag, useMessage,
 } from 'naive-ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
-import { distanceToPolyline, formatMeters, makeGroundCode } from '../composables/agvTopology.js'
+import { distanceToPolyline, formatMeters, makeGroundCode, RCS4_GROUND_PAD } from '../composables/agvTopology.js'
 import { parseMapColor } from '../composables/topologyJson.js'
 
 const message = useMessage()
@@ -631,7 +631,7 @@ const basicRows = computed(() => {
       { label: '地图代码', value: t.mapCode || '—' },
       { label: '坐标 (mm)', value: `${point.xmm}, ${point.ymm}` },
       { label: '坐标 (m)', value: `X ${formatMeters(point.x)} / Y ${formatMeters(point.y)}` },
-      { label: '地码', value: makeGroundCode(point.x, point.y, t.mapCode) },
+      { label: '地码', value: makeGroundCode(point.x, point.y, t.mapCode, { pad: RCS4_GROUND_PAD }) },
       { label: '元素代码', value: point.element || '—' },
       { label: '元素名称', value: elementLabel(point.element) },
       { label: '区域代码', value: rawValue(point.attr.areaCode) || '—' },
@@ -1009,7 +1009,7 @@ onBeforeUnmount(() => {
     <NCard :bordered="false" size="small">
       <template #header>
         <div class="header-row">
-          <span class="title">TOP 地图属性</span>
+          <span class="title">拓扑地图</span>
           <NTag v-if="parsed" size="small" :bordered="false" type="info">
             地图代码 {{ parsed.mapCode || '-' }} · 版本 {{ parsed.version || '-' }}
           </NTag>

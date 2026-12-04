@@ -14,6 +14,7 @@ import {
   MenuOutlined,
   MessageOutlined,
   QrcodeOutlined,
+  RadarChartOutlined,
   RadiusSettingOutlined,
   RobotOutlined,
   SettingOutlined,
@@ -294,7 +295,7 @@ const menuOptions = computed(() => [
         onClick: () => router.push('/task-dispatch')
       },
       {
-        label: 'TOP 地图属性',
+        label: '拓扑地图',
         key: '/map',
         icon: renderIcon(MapMarkedAlt),
         onClick: () => router.push('/map')
@@ -304,6 +305,12 @@ const menuOptions = computed(() => [
         key: '/topology',
         icon: renderIcon(ApartmentOutlined),
         onClick: () => router.push('/topology')
+      },
+      {
+        label: '3D 地图',
+        key: '/topology-3d',
+        icon: renderIcon(RadarChartOutlined),
+        onClick: () => router.push('/topology-3d')
       },
       {
         label: 'WCS设备状态',
@@ -327,15 +334,15 @@ const menuOptions = computed(() => [
   }
 ]);
 
-// Mobile menu: groups become non-clickable section titles so there is no
-// second-level submenu to expand inside a drawer.
+// Mobile menu: keep groups as collapsible submenus so long lists don't flood
+// the drawer; clicking a group header expands/collapses its children.
 const mobileMenuOptions = computed(() =>
   menuOptions.value.map((item) => {
     if (item.children) {
       return {
-        type: 'group',
-        key: item.key,
         label: item.label,
+        key: item.key,
+        icon: item.icon,
         children: item.children.map((child) => ({
           label: child.label,
           key: child.key,
@@ -346,6 +353,22 @@ const mobileMenuOptions = computed(() =>
     return { label: item.label, key: item.key, icon: item.icon };
   })
 );
+
+// 打开抽屉时自动展开当前页面所在的分组，其余分组保持折叠
+const mobileExpandedKeys = ref([]);
+watch(
+  () => route.path,
+  (path) => {
+    const group = menuOptions.value.find((item) =>
+      item.children?.some((child) => child.key === path)
+    );
+    mobileExpandedKeys.value = group ? [group.key] : [];
+  },
+  { immediate: true }
+);
+const handleMobileExpandedKeys = (keys) => {
+  mobileExpandedKeys.value = keys;
+};
 
 // 处理移动端菜单选择
 const handleMobileMenuSelect = (key) => {
@@ -430,6 +453,9 @@ onUnmounted(() => {
               :value="currentRoute"
               :options="mobileMenuOptions"
               :indent="16"
+              :expanded-keys="mobileExpandedKeys"
+              accordion
+              @update:expanded-keys="handleMobileExpandedKeys"
               @update:value="handleMobileMenuSelect"
             />
           </NDrawerContent>
@@ -441,7 +467,7 @@ onUnmounted(() => {
           <div v-show="showScrollCat" class="back-to-top cd-top faa-float animated cd-is-visible" style="top: -900px;"></div>
           <footer
             class="app-footer"
-            :class="{ 'footer-hidden-chat': route.path === '/chat' || route.path === '/assistant' }"
+            :class="{ 'footer-hidden-chat': route.path === '/chat' || route.path === '/assistant' || route.path === '/topology-3d' }"
             :style="{ '--accent': accentColor || '#18a058' }"
           >
             <div class="footer-inner">

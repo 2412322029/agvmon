@@ -24,6 +24,8 @@
 
 /** 1 米 = 1000 毫米 */
 export const MM_PER_M = 1000
+// RCS 4.x 站点地码的坐标固定补 7 位，如 0382390BB0369894
+export const RCS4_GROUND_PAD = 7
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 
@@ -105,6 +107,22 @@ export function formatMeters(value, digits = 3) {
 export function makeGroundCode(x, y, mapCode = '', opts = {}) {
   const pad = opts.pad ?? digitsToPad(opts.digits ?? 6)
   return `${formatMillimeters(x, pad)}${mapCode}${formatMillimeters(y, pad)}`
+}
+
+/**
+ * RCS 4.x 地码规范化：坐标补足 7 位。
+ * 扫码/手填常见 6 位（382390BB369894），需要补成 0382390BB0369894。
+ */
+export function normalizeGroundCode(code, mapCode = '') {
+  const text = String(code ?? '').trim()
+  if (!text) return ''
+  const parsed = parseGroundCode(text, mapCode)
+  if (!parsed.ok) return text
+  // 没给 mapCode 时，纯数字（如载具编号 100001）不按地码处理
+  if (!mapCode && !parsed.mapCode) return text
+  return makeGroundCode(parsed.x, parsed.y, parsed.mapCode || mapCode, {
+    pad: RCS4_GROUND_PAD,
+  })
 }
 
 function digitsToPad(digits) {

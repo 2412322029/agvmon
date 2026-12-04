@@ -10,7 +10,7 @@ from fastapi.websockets import WebSocketDisconnect
 
 from backend.api import rcmsapi
 from util.core.config import cfg, r
-from util.net.rcs_udp_monitor import get_block_cells
+from util.net.rcs_udp_monitor import get_block_cells, get_block_cells_all
 
 logger = logging.getLogger(__name__)
 
@@ -118,8 +118,12 @@ async def start_realtime_management_task():
             )
 
             try:
-                rcmsapi.check_and_manage_realtime_process(
-                    has_active_websocket, timeout=idle_time > timedelta(minutes=timeout)
+                # 该函数会同步解析 RCS UDP 监控地址（网络 IO），必须放到线程池，
+                # 否则会阻塞事件循环，所有 HTTP / WebSocket 请求一起卡住。
+                await asyncio.to_thread(
+                    rcmsapi.check_and_manage_realtime_process,
+                    has_active_websocket,
+                    timeout=idle_time > timedelta(minutes=timeout),
                 )
                 if should_stop_due_to_idle:
                     if not zeromq_stopped_due_to_timeout:
@@ -152,69 +156,210 @@ def _decode_optional_json(raw, default):
         return default
 
 
+# 位置/朝向/速度变化频繁，单独高频推送；任务、路径、封锁区等低频全量推送。
+POSE_INTERVAL_SECONDS = 0.2
+DETAIL_INTERVAL_SECONDS = 2.0
+
+
+def _robot_pose(robot_id: str, status: dict) -> dict | None:
+    """提取位置/朝向/速度；缺坐标时返回 None，交给全量消息处理。"""
+    pos = status.get("position")
+    if not isinstance(pos, dict):
+        pos = {}
+    try:
+        x = float(pos.get("x", status.get("x")))
+        y = float(pos.get("y", status.get("y")))
+    except (TypeError, ValueError):
+        return None
+    try:
+        h = float(pos.get("h", status.get("direction", 0)) or 0)
+    except (TypeError, ValueError):
+        h = 0.0
+    try:
+        speed = float(status.get("speed") or 0)
+    except (TypeError, ValueError):
+        speed = 0.0
+    return {"id": robot_id, "x": x, "y": y, "h": h, "speed": speed}
+
+
+async def _send_to_all(message: str) -> None:
+    for ws in list(local_connections.keys()):
+        try:
+            await ws.send_text(message)
+        except Exception:
+            conn_id = local_connections.get(ws)
+            if conn_id:
+                ws_safe_remove(ws, conn_id)
+            del_without_error(ws)
+
+
+# 切换过地图的机器人：UDP 实时源只覆盖一张地图，改用 RCS API 定时刷新
+MAP_SWITCH_REFRESH_SECONDS = 10.0
+_map_switch_refreshed_at: dict[str, float] = {}
+
+
+async def refresh_map_switched_robots(rdstag: str) -> None:
+    """为切换过地图的机器人补充实时状态。
+
+    单地图实时源不会上报新车所在地图的状态，用 RCS ``robot/query`` 定期
+    刷新，保证页面上的地图归属、在线状态和位置不会停留在切换前的快照。
+    其它实时源已覆盖该车时自动停用，并清理切换提示。
+    """
+    try:
+        keys = await asyncio.to_thread(r.keys, f"{rdstag}:MAP_SWITCH:*")
+    except Exception as exc:
+        logger.warning("读取切换地图提示失败: %s", exc)
+        return
+    if not keys:
+        return
+    from backend.api.rcswebapi import _switch_status_record
+    from util.net.rcs_udp_monitor import _write_robot_status
+
+    now = time.monotonic()
+    for key in keys:
+        key_str = key.decode("utf-8") if isinstance(key, bytes) else str(key)
+        robot_id = key_str.rsplit(":", 1)[-1]
+        if now - _map_switch_refreshed_at.get(robot_id, 0.0) < MAP_SWITCH_REFRESH_SECONDS:
+            continue
+        _map_switch_refreshed_at[robot_id] = now
+        try:
+            raw = await asyncio.to_thread(
+                r.hget, f"{rdstag}:ROBOT_STATUS", robot_id
+            )
+            if raw:
+                current = orjson.loads(raw)
+                fresh = time.time() - float(current.get("received_at") or 0) < 30
+                if current.get("source") != "rcs_api" and fresh:
+                    await asyncio.to_thread(r.delete, key_str)
+                    continue
+            record = await asyncio.to_thread(_switch_status_record, robot_id, "")
+            if record:
+                await asyncio.to_thread(_write_robot_status, rdstag, record)
+        except Exception as exc:
+            logger.warning("刷新切换地图机器人 %s 失败: %s", robot_id, exc)
+
+
 async def broadcast_robot_status(rdstag):
-    """广播机器人状态数据到所有连接的客户端"""
+    """广播机器人状态数据到所有连接的客户端。
+
+    每 ``POSE_INTERVAL_SECONDS`` 只推送发生变化的 x/y/朝向/速度（ROBOT_POSE），
+    每 ``DETAIL_INTERVAL_SECONDS`` 推送一次完整状态（ROBOT_STATUS，含任务、路径、
+    封锁区）。差异推送显著减少带宽和前端整表刷新。
+    """
+    raw_cache: dict[str, bytes] = {}
+    pose_cache: dict[str, tuple[float, float, float, float]] = {}
+    detail_every = max(1, round(DETAIL_INTERVAL_SECONDS / POSE_INTERVAL_SECONDS))
+    tick = 0
     while True:
         try:
+            if not local_connections:
+                raw_cache.clear()
+                pose_cache.clear()
+                tick = 0
+                await asyncio.sleep(POSE_INTERVAL_SECONDS)
+                continue
+
             robot_status = r.hgetall(f"{rdstag}:ROBOT_STATUS")
-            robots = {}
-            if robot_status:
-                robot_ids = [robot_id.decode("utf-8") for robot_id in robot_status.keys()]
-                task_info_keys = [f"{rdstag}:TASK_INFO_REQ:{rid}" for rid in robot_ids]
-                robot_path_keys = [f"{rdstag}:ROBOT_PATH:{rid}" for rid in robot_ids]
-                block_cell_keys = [f"{rdstag}:TRP_BLOCK_CELL:{rid}" for rid in robot_ids]
-                
-                task_info_results = r.mget(task_info_keys)
-                robot_path_results = r.mget(robot_path_keys)
-                block_cell_results = r.mget(block_cell_keys)
-                
-                for idx, (robot_id, status_json) in enumerate(robot_status.items()):
-                    robot_id_str = robot_id.decode("utf-8")
-                    try:
-                        status = orjson.loads(status_json.decode("utf-8"))
-                        robots[robot_id_str] = status
-                        robots[robot_id_str].update(
-                            {
-                                "taskinfo": _decode_optional_json(
-                                    task_info_results[idx], {}
-                                ),
-                                "paths": _decode_optional_json(
-                                    robot_path_results[idx], {}
-                                ),
-                                "block_cell": _decode_optional_json(
-                                    block_cell_results[idx], {}
-                                ),
-                            }
-                        )
-                    except (orjson.JSONDecodeError, UnicodeDecodeError):
-                        continue
 
-            # RCS 4.x 封锁区来自 EXMQ 实时进程的 UDP 周期采样快照；没有实时车时也要推送
-            block_cells = get_block_cells(rdstag)
+            # ---- 高频差异：位置 / 朝向 / 速度 ----
+            pose_updates: list[dict] = []
+            seen: set[str] = set()
+            for robot_id, status_json in robot_status.items():
+                robot_id_str = robot_id.decode("utf-8")
+                seen.add(robot_id_str)
+                if raw_cache.get(robot_id_str) == status_json:
+                    continue
+                raw_cache[robot_id_str] = status_json
+                try:
+                    status = orjson.loads(status_json)
+                except (orjson.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if not isinstance(status, dict):
+                    continue
+                pose = _robot_pose(robot_id_str, status)
+                if pose is None:
+                    continue
+                signature = (pose["x"], pose["y"], pose["h"], pose["speed"])
+                if pose_cache.get(robot_id_str) == signature:
+                    continue
+                pose_cache[robot_id_str] = signature
+                pose_updates.append(pose)
 
-            if robots or block_cells or local_connections:
-                message = orjson.dumps(
-                    {
-                        "type": "ROBOT_STATUS",
-                        "timestamp": time.time(),
-                        # "task": taskinfo,
-                        "data": robots,
-                        "blockCells": block_cells,
-                        "active_connections": ws_get_connection_count(),
-                        "active_connections_detail": ws_detail_gen(),
-                    }
-                ).decode("utf-8")
+            for rid in list(pose_cache):
+                if rid not in seen:
+                    pose_cache.pop(rid, None)
+            for rid in list(raw_cache):
+                if rid not in seen:
+                    raw_cache.pop(rid, None)
 
-                for ws in list(local_connections.keys()):
-                    try:
-                        await ws.send_text(message)
-                    except Exception:
-                        conn_id = local_connections.get(ws)
-                        if conn_id:
-                            ws_safe_remove(ws, conn_id)
-                            del_without_error(ws)
+            if pose_updates:
+                await _send_to_all(
+                    orjson.dumps(
+                        {
+                            "type": "ROBOT_POSE",
+                            "timestamp": time.time(),
+                            "data": pose_updates,
+                        }
+                    ).decode("utf-8")
+                )
 
-            await asyncio.sleep(1)
+            # ---- 低频全量：任务、路径、封锁区、连接详情 ----
+            tick += 1
+            if tick % detail_every == 0:
+                await refresh_map_switched_robots(rdstag)
+                robots = {}
+                if robot_status:
+                    robot_ids = [
+                        robot_id.decode("utf-8") for robot_id in robot_status.keys()
+                    ]
+                    task_info_keys = [f"{rdstag}:TASK_INFO_REQ:{rid}" for rid in robot_ids]
+                    robot_path_keys = [f"{rdstag}:ROBOT_PATH:{rid}" for rid in robot_ids]
+                    block_cell_keys = [f"{rdstag}:TRP_BLOCK_CELL:{rid}" for rid in robot_ids]
+
+                    task_info_results = r.mget(task_info_keys)
+                    robot_path_results = r.mget(robot_path_keys)
+                    block_cell_results = r.mget(block_cell_keys)
+
+                    for idx, (robot_id, status_json) in enumerate(robot_status.items()):
+                        robot_id_str = robot_id.decode("utf-8")
+                        try:
+                            status = orjson.loads(status_json.decode("utf-8"))
+                            robots[robot_id_str] = status
+                            robots[robot_id_str].update(
+                                {
+                                    "taskinfo": _decode_optional_json(
+                                        task_info_results[idx], {}
+                                    ),
+                                    "paths": _decode_optional_json(
+                                        robot_path_results[idx], {}
+                                    ),
+                                    "block_cell": _decode_optional_json(
+                                        block_cell_results[idx], {}
+                                    ),
+                                }
+                            )
+                        except (orjson.JSONDecodeError, UnicodeDecodeError):
+                            continue
+
+                # RCS 4.x 封锁区来自实时进程的 UDP 快照；同时监控多张地图时按地图分开发送
+                block_cells = get_block_cells(rdstag)
+                block_cells_by_map = get_block_cells_all(rdstag)
+
+                await _send_to_all(
+                    orjson.dumps(
+                        {
+                            "type": "ROBOT_STATUS",
+                            "timestamp": time.time(),
+                            "data": robots,
+                            "blockCells": block_cells,
+                            "blockCellsByMap": block_cells_by_map,
+                            "active_connections": ws_get_connection_count(),
+                            "active_connections_detail": ws_detail_gen(),
+                        }
+                    ).decode("utf-8")
+                )
+
+            await asyncio.sleep(POSE_INTERVAL_SECONDS)
 
         except Exception as e:
             logger.fatal(f"广播机器人状态时出错: {e}")

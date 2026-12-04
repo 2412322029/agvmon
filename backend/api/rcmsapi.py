@@ -132,10 +132,10 @@ def check_and_clean_zombie_process():
 def _validate_source_config(source: str) -> str | None:
     """启动前校验数据源配置，返回错误文本或 None。"""
     if source == "udp":
-        from util.net.rcs_udp_monitor import get_configured_target
+        from util.net.rcs_udp_monitor import get_configured_targets
 
-        if get_configured_target() is None:
-            return "UDP 监控流地址未配置（rcms.monitor_udp_host 或 rcms.host）"
+        if not get_configured_targets(force_refresh=True):
+            return "无法解析 UDP 监控地址（请确认 RCS「服务器」页有对应地图的实例，或填写 rcms.monitor_udp_host）"
         return None
     if source != "exmq":
         return None
@@ -643,6 +643,33 @@ def get_realtime_program_info():
         "zmq_auto": cfg.get("zmq_auto"),
         "zmq_auto_kill_timedelta": cfg.get("zmq_auto_kill_timedelta"),
     }
+    # 同时监控的各张地图及其 RCS UDP 监控地址（按地图从服务器管理页解析）。
+    # 只读缓存、后台刷新：RCS 不可达时不能把状态接口拖住十几秒。
+    targets: dict[str, tuple[str, int]] = {}
+    try:
+        from util.net.rcs_udp_monitor import get_configured_targets
+
+        targets = get_configured_targets(block=False)
+    except Exception as e:
+        base["udp_target_error"] = str(e)
+    if not targets and info_data:
+        # 自动解析暂不可用时，用运行中的实时进程写下的地址兜底
+        extra = info_data.get("extra") or {}
+        for item in extra.get("targets") or []:
+            if not isinstance(item, dict):
+                continue
+            host = str(item.get("host") or "").strip()
+            try:
+                port = int(item.get("port") or 0)
+            except (TypeError, ValueError):
+                continue
+            if host and 0 < port < 65536:
+                targets[str(item.get("map_code") or "")] = (host, port)
+    base["udp_targets"] = [
+        {"map_code": code, "host": address[0], "port": address[1]}
+        for code, address in sorted(targets.items())
+    ]
+    base["monitor_maps"] = [code for code in sorted(targets) if code]
 
     if info_data:
         return {"message": "程序信息获取成功", "info": info_data, **base}

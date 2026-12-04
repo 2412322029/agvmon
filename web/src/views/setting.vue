@@ -98,6 +98,26 @@
 
         <div class="setting-row">
           <div class="row-text">
+            <span class="row-title">扫码提示音</span>
+            <span class="row-desc">识别成功时播放一声类似微信的「滴」</span>
+          </div>
+          <div class="row-control">
+            <n-switch :value="scanSoundEnabled" size="small" @update:value="onScanSoundChange" />
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <span class="row-title">扫码震动</span>
+            <span class="row-desc">识别成功时短震一下（设备支持时）</span>
+          </div>
+          <div class="row-control">
+            <n-switch :value="scanVibrateEnabled" size="small" @update:value="onScanVibrateChange" />
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
             <span class="row-title">时间偏移</span>
             <span class="row-desc">服务器时间 − 本地时间（秒）；服务器比本地快填正数，用于修正掉线时间判断</span>
           </div>
@@ -430,6 +450,11 @@ import UpdateNotification from '../components/UpdateNotification.vue'
 import { applyBodyBg, resetBodyBg } from '../composables/bg'
 import { useScrollCat } from '../composables/scrollCat'
 import { scanEngine, setScanEngine } from '../composables/scanEngine'
+import { playScanBeep, unlockScanAudio } from '../composables/scanAudio'
+import {
+  scanSoundEnabled, scanVibrateEnabled,
+  setScanSoundEnabled, setScanVibrateEnabled,
+} from '../composables/scanFeedback'
 import { useAccentColor } from '../composables/theme'
 import { useTimeOffset } from '../composables/timeOffset'
 import { useUpdate } from '../composables/useUpdate'
@@ -438,6 +463,24 @@ const { currentVersion, checkForUpdates } = useUpdate()
 
 const checkingUpdate = ref(false)
 const versionLabel = ref('')
+
+// 开启时立刻演示一次，方便确认手机的声音/震动是否正常
+function onScanSoundChange(value) {
+  setScanSoundEnabled(value)
+  if (value) {
+    unlockScanAudio()
+    playScanBeep()
+  }
+}
+
+function onScanVibrateChange(value) {
+  setScanVibrateEnabled(value)
+  if (value && navigator.vibrate) {
+    try {
+      navigator.vibrate(50)
+    } catch {}
+  }
+}
 
 async function loadVersion() {
   try {
@@ -739,8 +782,8 @@ const FIELD_META = {
   'rcms.wcs_log_base': { label: 'WCS 日志服务', desc: '旧 WCS 日志查询服务地址（扩展工具使用）', hint: 'http(s)://host:port' },
   'rcms.map_code': { label: '默认地图代码', desc: '首页/地图监控默认加载的地图，如 BB' },
   'rcms.monitor_udp_enabled': { label: '封锁区 UDP 采样', desc: 'EXMQ 实时数据不含封锁区，启用后由 EXMQ 实时进程周期性通过 UDP 采集；数据源选择 udp 时则由常驻 UDP 源持续接收（无需采样）' },
-  'rcms.monitor_udp_host': { label: 'UDP 监控服务地址', desc: 'RCS 监控服务地址（UDP RCS$ 报文的来源），通常是 RCS 服务器 IP；数据源选择 udp 时也使用该地址', hint: '如 192.168.6.24' },
-  'rcms.monitor_udp_port': { label: 'UDP 监控服务端口', desc: 'RCS 监控服务注册端口', hint: '默认 8990' },
+  'rcms.monitor_udp_host': { label: 'UDP 监控服务地址', desc: '留空时自动从 RCS「服务器」页解析所有地图对应 RCS 实例的业务 IP，多地图同时监控；填写后只监控该地址', hint: '可留空，如 192.168.6.24' },
+  'rcms.monitor_udp_port': { label: 'UDP 监控服务端口', desc: '留空时使用 RCS 服务器配置的监控端口（pubMonitorMsgPort）；也可手工覆盖', hint: '可留空，默认 8990' },
   'rcms.monitor_udp_interval': { label: '封锁区采样间隔', desc: '使用 EXMQ 实时数据时，每隔多少秒通过 UDP 采样一次封锁区；连续收不到报文时按指数退避，最长 120 秒。数据源选择 udp 时常驻接收，不使用该间隔', hint: '单位：秒，默认 15' },
   'rcms.username': { label: 'RCS 4.x 用户名', desc: '登录 RCS Portal 的账号' },
   'rcms.password': { label: 'RCS 4.x 密码', desc: '登录 RCS Portal 的密码，本机明文可见，远程隐藏' },

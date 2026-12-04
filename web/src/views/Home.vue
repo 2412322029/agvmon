@@ -546,6 +546,8 @@ const connectWebSocket = () => {
           ws.value.send("heartbeat")
           return
         }
+        // 高频位置差异消息只服务地图渲染，表格仍按低频全量消息刷新
+        if (data.type === 'ROBOT_POSE') return
         // 转换数据格式，添加友好的文本显示
         timestamp.value = data.timestamp || ''
         active_connections.value = data.active_connections || 0
@@ -805,9 +807,9 @@ const removeagv = async (agvcode = "") => {
 }
 const mapinfo = ref([])
 const mapCode = ref('')
-const mapOptions = computed(() => [
-  { label: '全部地图', value: '' },
-  ...(Array.isArray(mapinfo.value) ? mapinfo.value : [])
+// 实时数据源一次只覆盖一张地图，因此不提供“全部地图”
+const mapOptions = computed(() =>
+  (Array.isArray(mapinfo.value) ? mapinfo.value : [])
     .map((item) => {
       const code = String(item?.code || '').trim()
       const name = String(item?.name || '').trim()
@@ -817,7 +819,7 @@ const mapOptions = computed(() => [
       }
     })
     .filter((item) => item.value),
-])
+)
 const currentMap = computed(() => {
   const list = Array.isArray(mapinfo.value) ? mapinfo.value : []
   const code = mapCode.value.trim().toUpperCase()
@@ -827,7 +829,6 @@ const currentMap = computed(() => {
 const currentMapLabel = computed(() => {
   const list = Array.isArray(mapinfo.value) ? mapinfo.value : []
   if (!list.length) return 'AGV监控'
-  if (!mapCode.value) return `全部地图 · ${list.length} 张地图`
   const item = currentMap.value
   if (!item) return mapCode.value || 'AGV监控'
   const code = String(item.code || '').trim()
@@ -846,6 +847,56 @@ const mapFilteredData = computed(() => {
 })
 const saveHomeMapCode = (value) => {
   localStorage.setItem('home_map_code', value ?? '')
+}
+const showMapSwitchModal = ref(false)
+// 切换地图弹窗只列出具体地图，不提供“全部地图”
+const detailMapList = computed(() =>
+  (Array.isArray(mapinfo.value) ? mapinfo.value : [])
+    .map((item) => ({
+      code: String(item?.code || '').trim(),
+      name: String(item?.name || '').trim(),
+    }))
+    .filter((item) => item.code),
+)
+const switchDetailMap = (map) => {
+  const robot = selectedRobot.value
+  if (!robot) return
+  if (String(robot.map_code || '').toUpperCase() === map.code.toUpperCase()) {
+    message.info(`机器人已在地图 ${map.code} 上`)
+    return
+  }
+  dialog.warning({
+    title: '切换地图',
+    content: `确认将机器人 ${robot.RobotId} 从地图 ${robot.map_code || '-'} 切换到 ${map.code} · ${map.name || '未命名地图'}？切换后机器人会使用新地图，请确认现场安全。`,
+    positiveText: '确认切换',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const resp = await fetch('/api/rcs_web/switch_map', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amr_code: robot.RobotId,
+            map_code: robot.map_code || '',
+            new_map_code: map.code,
+          }),
+        })
+        const data = await resp.json()
+        if (data.success) {
+          mapCode.value = map.code
+          saveHomeMapCode(map.code)
+          showMapSwitchModal.value = false
+          message.success(data.message || `已切换到地图 ${map.code}`)
+          return
+        }
+        message.error(data.message || '切换地图失败')
+        return false
+      } catch (error) {
+        message.error(`切换地图失败：${error.message}`)
+        return false
+      }
+    },
+  })
 }
 const pickMapCode = (value) => {
   const wanted = String(value ?? '').trim().toUpperCase()
@@ -879,18 +930,13 @@ const getmaplist = async () => {
     configured = ''
   }
   const stored = localStorage.getItem('home_map_code')
-  if (stored === '') {
-    mapCode.value = ''
-    return
-  }
-  const storedCode = pickMapCode(stored)
-  if (storedCode) {
-    mapCode.value = storedCode
-    return
-  }
   mapCode.value =
+    pickMapCode(stored) ||
     pickMapCode(configured) ||
     (mapinfo.value.length ? String(mapinfo.value[0]?.code || '').trim() : '')
+  if (mapCode.value) {
+    saveHomeMapCode(mapCode.value)
+  }
 }
 const freeagv = async (agvcode = "", mapcode = "") => {
   // 调用后端API，使用POST方法和JSON body
@@ -990,7 +1036,7 @@ const confirmFreeagv = () => {
         <NDivider />
 
         <NText type="secondary" style="font-size: 12px;">
-          实时数据更新频率：1次/秒
+          实时数据更新频率：位置/速度 5 次/秒，状态详情 1 次/2 秒
         </NText>
       </NCard>
     </div>
@@ -1143,7 +1189,12 @@ const confirmFreeagv = () => {
                 </div>
                 <div class="detail-item">
                   <span class="label">地图代码:</span>
-                  <span class="value">{{ selectedRobot.map_code || '未知' }}</span>
+                  <div class="value map-code-value">
+                    <span>{{ selectedRobot.map_code || '未知' }}</span>
+                    <NButton type="primary" secondary size="tiny" @click="showMapSwitchModal = true">
+                      切换地图
+                    </NButton>
+                  </div>
                 </div>
               </div>
               <div class="detail-section">
@@ -1364,6 +1415,18 @@ const confirmFreeagv = () => {
 
     <!-- AMR 信息 / 暂停继续 -->
     <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" />
+
+    <!-- 切换地图 -->
+    <NModal v-model:show="showMapSwitchModal" preset="card" title="切换地图"
+      style="width: 460px; max-width: 92vw;">
+      <div class="map-switch-list">
+        <button v-for="map in detailMapList" :key="map.code" type="button" class="map-switch-item"
+          :class="{ 'is-current': map.code === mapCode }" @click="switchDetailMap(map)">
+          <span class="map-switch-code">{{ map.code }}</span>
+          <span class="map-switch-name">{{ map.name || '未命名地图' }}</span>
+        </button>
+      </div>
+    </NModal>
   </div>
 
 </template>
@@ -1661,6 +1724,65 @@ input[aria-hidden="true"] {
 .home-map-select {
   width: 210px;
   max-width: 100%;
+}
+
+/* 机器人详情内地图切换 */
+.map-code-value {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.map-switch-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.map-switch-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid #d9d9d9;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.map-switch-item:hover {
+  border-color: #36ad6a;
+  box-shadow: 0 2px 8px rgba(54, 173, 106, 0.15);
+}
+
+.map-switch-item.is-current {
+  border-color: #36ad6a;
+  background: rgba(54, 173, 106, 0.08);
+}
+
+.map-switch-code {
+  font-weight: 600;
+  font-size: 14px;
+  color: #333;
+}
+
+.map-switch-name {
+  font-size: 12px;
+  color: #888;
+  word-break: break-all;
+}
+
+[data-theme='dark'] .map-switch-item {
+  background: #2a2a2a;
+  border-color: #444;
+}
+
+[data-theme='dark'] .map-switch-code {
+  color: #eee;
 }
 
 @media (max-width: 480px) {

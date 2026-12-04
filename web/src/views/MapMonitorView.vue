@@ -14,7 +14,7 @@ import {
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import RobotInfoModal from '../components/RobotInfoModal.vue'
 import {
-  distanceToPolyline, formatMeters, makeGroundCode,
+  distanceToPolyline, formatMeters, makeGroundCode, RCS4_GROUND_PAD,
 } from '../composables/agvTopology.js'
 import { robotCargoInfo, robotCargoText } from '../composables/cargo.js'
 import { isLmrRobot, robotCategoryLabel } from '../composables/robotType.js'
@@ -70,6 +70,8 @@ const refreshingMap = ref(false)
 const clearingCache = ref(false)
 
 const robots = ref([])
+// 后端高频 ROBOT_POSE 只带 id/x/y/h/speed，用索引合并到已有对象，避免整表替换
+const robotById = new Map()
 const wsConnected = ref(false)
 const selectedRobotId = ref(null)
 const hover = ref(null)
@@ -1015,6 +1017,49 @@ function extractPath(source) {
   return points
 }
 
+/** 高频位置/速度消息：只更新已有机器人对象，保持引用稳定。 */
+function applyPoseUpdate(entries) {
+  if (!Array.isArray(entries) || !entries.length) return
+  const now = Date.now() / 1000
+  let changed = false
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue
+    const id = String(entry.id ?? entry.RobotId ?? '')
+    const robot = robotById.get(id)
+    if (!robot) continue
+    const x = Number(entry.x)
+    const y = Number(entry.y)
+    const h = Number(entry.h ?? entry.direction)
+    const speed = Number(entry.speed)
+    if (Number.isFinite(x)) robot.x = x / 1000
+    if (Number.isFinite(y)) robot.y = y / 1000
+    if (Number.isFinite(h)) robot.h = h
+    if (Number.isFinite(speed)) robot.speed = speed
+    robot.receivedAt = now
+    changed = true
+  }
+  if (changed) scheduleDraw()
+}
+
+/** 低频全量消息：合并到已有对象，只新增/删除机器人。 */
+function applyFullRobots(list) {
+  const next = []
+  for (const robot of list) {
+    const existing = robotById.get(robot.id)
+    if (existing) {
+      Object.assign(existing, robot)
+      next.push(existing)
+    } else {
+      next.push(robot)
+    }
+  }
+  robotById.clear()
+  for (const robot of next) robotById.set(robot.id, robot)
+  robots.value = next
+  scheduleDraw()
+  maybeAutoFitRobots()
+}
+
 function normalizeRobot(key, payload) {
   if (!payload || typeof payload !== 'object') return null
   const pos = payload.position && typeof payload.position === 'object' ? payload.position : {}
@@ -1054,29 +1099,44 @@ function normalizeRobot(key, payload) {
   }
 }
 
-/** 后端 UDP 周期采样推送的封锁区快照（坐标为米）。 */
+/** 后端 UDP 周期采样推送的封锁区快照（坐标为米）。
+ * 支持单张地图的快照，也支持 { 地图代码: 快照 } 的多地图集合。 */
 function applyBlockCells(payload) {
-  const list = Array.isArray(payload?.blocks) ? payload.blocks : []
-  const map = String(payload?.mapCode || '').trim()
   const zones = []
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue
-    const minX = Number(item.minX)
-    const minY = Number(item.minY)
-    const maxX = Number(item.maxX)
-    const maxY = Number(item.maxY)
-    if (![minX, minY, maxX, maxY].every(Number.isFinite)) continue
-    if (maxX <= minX || maxY <= minY) continue
-    zones.push({
-      areaName: String(item.areaName || ''),
-      minX,
-      minY,
-      maxX,
-      maxY,
-      blockType: item.blockType,
-      remark: String(item.remark || ''),
-      mapCode: map || String(item.mapCode || ''),
-    })
+  const addSnapshot = (snapshot, fallbackMap = '') => {
+    const list = Array.isArray(snapshot?.blocks) ? snapshot.blocks : []
+    const map = String(snapshot?.mapCode || fallbackMap || '').trim()
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue
+      const minX = Number(item.minX)
+      const minY = Number(item.minY)
+      const maxX = Number(item.maxX)
+      const maxY = Number(item.maxY)
+      if (![minX, minY, maxX, maxY].every(Number.isFinite)) continue
+      if (maxX <= minX || maxY <= minY) continue
+      zones.push({
+        areaName: String(item.areaName || ''),
+        minX,
+        minY,
+        maxX,
+        maxY,
+        blockType: item.blockType,
+        remark: String(item.remark || ''),
+        mapCode: map || String(item.mapCode || ''),
+      })
+    }
+  }
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    !Array.isArray(payload) &&
+    !Array.isArray(payload.blocks)
+  ) {
+    for (const [mapCode, snapshot] of Object.entries(payload)) {
+      addSnapshot(snapshot, mapCode)
+    }
+  } else {
+    addSnapshot(payload)
   }
   blockCells.value = zones
   scheduleDraw()
@@ -1402,7 +1462,7 @@ function hitTopologyNode(sx, sy) {
 }
 
 function groundCodeOf(x, y) {
-  return makeGroundCode(x, y, mapCode.value, { pad: 6 })
+  return makeGroundCode(x, y, mapCode.value, { pad: RCS4_GROUND_PAD })
 }
 
 let moveTaskRequestId = 0
@@ -1481,7 +1541,7 @@ function setTargetAt(sx, sy) {
     y: node.y,
     node,
     label: `${meta.label} ${node.pointCode || node.id}`,
-    code: makeGroundCode(node.x, node.y, mapCode.value, { pad: 6 }),
+    code: makeGroundCode(node.x, node.y, mapCode.value, { pad: RCS4_GROUND_PAD }),
   }
   scheduleDraw()
 }
@@ -1681,8 +1741,19 @@ function connectRobotWs() {
       try {
         const payload = JSON.parse(event.data)
         if (!payload || payload.type === 'heartbeat') return
+        // 高频位置/速度差异消息：只合并坐标，不重建整个列表
+        if (payload.type === 'ROBOT_POSE') {
+          applyPoseUpdate(payload.data)
+          return
+        }
         // 即使暂时没有机器人数据，也要更新封锁区
-        if (Object.prototype.hasOwnProperty.call(payload, 'blockCells')) {
+        if (
+          payload.blockCellsByMap &&
+          typeof payload.blockCellsByMap === 'object' &&
+          Object.keys(payload.blockCellsByMap).length
+        ) {
+          applyBlockCells(payload.blockCellsByMap)
+        } else if (Object.prototype.hasOwnProperty.call(payload, 'blockCells')) {
           applyBlockCells(payload.blockCells)
         }
         const raw = payload.data
@@ -1700,9 +1771,7 @@ function connectRobotWs() {
           }
         }
         list.sort((a, b) => String(a.id).localeCompare(String(b.id), 'zh-CN', { numeric: true }))
-        robots.value = list
-        scheduleDraw()
-        maybeAutoFitRobots()
+        applyFullRobots(list)
       } catch (error) {
         console.error('解析机器人状态失败', error)
       }

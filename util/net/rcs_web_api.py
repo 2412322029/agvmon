@@ -744,6 +744,51 @@ class RcsWebApi:
 
         return await asyncio.to_thread(_sync)
 
+    async def switch_amr_map(
+        self,
+        amr_code: str,
+        map_code: str = "",
+        new_map_code: str = "",
+    ):
+        """切换 AMR 地图（RCS 4.x amr/switchElcMap）。
+
+        对应 RCS AMR 管理页的「切换地图」。前端必须在用户二次确认后调用。
+        """
+        code = str(amr_code or "").strip()
+        if not code:
+            return {
+                "success": False,
+                "code": -1,
+                "message": "未指定机器人",
+                "data": None,
+            }
+        old_code = str(map_code or "").strip()
+        new_code = str(new_map_code or "").strip()
+        if not new_code:
+            return {
+                "success": False,
+                "code": -1,
+                "message": "未指定目标地图",
+                "data": None,
+            }
+
+        def _sync():
+            raw = self.api4.switch_elc_map(code, old_code, new_code)
+            detail = ""
+            if isinstance(raw, dict):
+                detail = str(raw.get("message") or "")
+            message = f"已将 AMR {code} 从地图 {old_code or '-'} 切换到 {new_code}"
+            if detail and detail != "成功":
+                message += f"：{detail}"
+            return {
+                "success": True,
+                "code": 0,
+                "message": message,
+                "data": raw,
+            }
+
+        return await asyncio.to_thread(_sync)
+
     async def findAllAgv(self):
         """查询所有 AGV（RCS 4.x amr/page）"""
 

@@ -3,7 +3,7 @@
     <n-tabs type="line" animated>
       <n-tab-pane name="decode" tab="图片识别">
         <div class="scan-actions">
-          <n-button type="primary" :loading="uploading" @click="cameraOpen = true">
+          <n-button type="primary" :loading="uploading" @click="openCameraScan">
             <template #icon>
               <n-icon><camera-outlined /></n-icon>
             </template>
@@ -180,6 +180,7 @@ import {
 import { computed, nextTick, ref, defineAsyncComponent } from 'vue'
 import { copyText } from '../composables/clipboard'
 import { parseGroundCode } from '../composables/agvTopology'
+import { unlockScanAudio } from '../composables/scanAudio'
 
 const DmCameraScanner = defineAsyncComponent(() => import('./DmCameraScanner.vue'))
 
@@ -199,6 +200,12 @@ const uploadedImageUrl = ref('')
 const imageRef = ref(null)
 const canvasRef = ref(null)
 const cameraOpen = ref(false)
+
+// 在点击（用户手势）里解锁提示音，扫码弹窗是异步组件，等它挂载就来不及了
+function openCameraScan() {
+  unlockScanAudio()
+  cameraOpen.value = true
+}
 
 // ── 地码差值 ────────────────────────────────────────────────
 const codes = ref([])

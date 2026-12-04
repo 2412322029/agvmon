@@ -9,8 +9,10 @@
 import { CloseOutlined, PictureOutlined, ThunderboltOutlined } from '@vicons/antd'
 import { CameraReverseOutline } from '@vicons/ionicons5'
 import { NIcon, NSpin } from 'naive-ui'
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { playScanBeep, unlockScanAudio } from '../composables/scanAudio'
 import { scanEngine } from '../composables/scanEngine'
+import { scanSoundEnabled, scanVibrateEnabled } from '../composables/scanFeedback'
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader'
 import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url'
 
@@ -229,7 +231,8 @@ function finish(text, results, image, width, height, source) {
   controller = null
 
   const payload = { text, results, image, width, height, source }
-  if (navigator.vibrate) {
+  if (scanSoundEnabled.value) playScanBeep()
+  if (scanVibrateEnabled.value && navigator.vibrate) {
     try {
       navigator.vibrate(50)
     } catch {}
@@ -436,6 +439,7 @@ async function openCamera() {
 
 async function start() {
   stopAll()
+  unlockScanAudio()
   engineMode.value = ['auto', 'frontend', 'backend'].includes(scanEngine.value)
     ? scanEngine.value
     : 'auto'
@@ -653,8 +657,17 @@ watch(
   { immediate: true },
 )
 
+// 组件在打开弹窗之前就挂载着，用捕获阶段监听任何一次触控来解锁音频，
+// 这样「点击扫码按钮」这一下手势就能把音频通道打开
+onMounted(() => {
+  window.addEventListener('pointerdown', unlockScanAudio, true)
+  window.addEventListener('touchstart', unlockScanAudio, { capture: true, passive: true })
+})
+
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('pointerdown', unlockScanAudio, true)
+  window.removeEventListener('touchstart', unlockScanAudio, { capture: true })
   unlockBody()
   stopAll()
 })

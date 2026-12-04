@@ -14,7 +14,8 @@ import {
 import { DownOutlined, UpOutlined } from '@vicons/antd'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import SitePickerModal from '../components/SitePickerModal.vue'
-import { parseGroundCode } from '../composables/agvTopology'
+import { normalizeGroundCode, parseGroundCode } from '../composables/agvTopology'
+import { unlockScanAudio } from '../composables/scanAudio'
 
 const DmCameraScanner = defineAsyncComponent(() => import('../components/DmCameraScanner.vue'))
 
@@ -128,6 +129,8 @@ const bindAdvancedOpen = ref(false)
 const taskAdvancedOpen = ref(false)
 
 function openScan(target) {
+  // 在点击（用户手势）里解锁提示音，弹窗是异步组件，等它挂载就来不及了
+  unlockScanAudio()
   scanTarget.value = target
   scanShow.value = true
 }
@@ -136,7 +139,9 @@ function onScanPicked(code) {
   const value = String(code || '').trim()
   if (!value) return
   if (scanTarget.value === 'bind') {
-    bindForm.slotCode = value
+    bindForm.slotCode = bindForm.slotCategory === 'SITE'
+      ? normalizeGroundCode(value)
+      : value
     return
   }
   if (scanTarget.value === 'carrier') {
@@ -145,7 +150,8 @@ function onScanPicked(code) {
   }
   const index = Number(scanTarget.value)
   if (Number.isInteger(index) && taskForm.routes[index]) {
-    taskForm.routes[index].code = value
+    const route = taskForm.routes[index]
+    route.code = route.type === 'SITE' ? normalizeGroundCode(value) : value
   }
 }
 
@@ -218,6 +224,10 @@ function confirmBind() {
     message.warning('请填写存储对象编号')
     return
   }
+  // 扫码/手填的 6 位地码补零到 RCS 4.x 的 7 位
+  if (bindForm.slotCategory === 'SITE') {
+    bindForm.slotCode = normalizeGroundCode(bindForm.slotCode.trim())
+  }
   if (['BIND', 'UNION_BIND'].includes(bindForm.invoke) && !bindForm.carrierCode.trim()) {
     message.warning('绑定操作请填写搬运对象编号')
     return
@@ -239,7 +249,9 @@ async function submitBind() {
   try {
     const body = {
       slot_category: bindForm.slotCategory,
-      slot_code: bindForm.slotCode.trim(),
+      slot_code: bindForm.slotCategory === 'SITE'
+        ? normalizeGroundCode(bindForm.slotCode.trim())
+        : bindForm.slotCode.trim(),
       carrier_category: bindForm.carrierCategory,
       carrier_code: bindForm.carrierCode.trim(),
       carrier_type: bindForm.carrierType.trim(),
@@ -312,10 +324,13 @@ function confirmGenerate() {
     message.warning('自定义参数必须是 JSON 对象')
     return
   }
-  const routes = taskForm.routes.map((route) => ({
-    type: route.type,
-    code: String(route.code).trim(),
-  }))
+  const routes = taskForm.routes.map((route) => {
+    const code = String(route.code).trim()
+    return {
+      type: route.type,
+      code: route.type === 'SITE' ? normalizeGroundCode(code) : code,
+    }
+  })
   const name = selectedProcess.value?.name || taskForm.taskType
   const routeText = routes
     .map((route) => `${routeTypeLabel(route.type)} ${route.code}`)

@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -13,6 +15,8 @@ from backend.api.redis_client import get_all_robot_status
 from util.core.config import cfg, r
 from util.net.rcs_web_api import RcsWebApi
 
+logger = logging.getLogger(__name__)
+
 rcs_web_router = APIRouter(
     prefix="/rcs_web",
     tags=["rcs_web"],
@@ -21,6 +25,9 @@ rcs_web_router = APIRouter(
 # 创建RcsWebApi实例
 rcs_api = RcsWebApi()
 
+# 切换地图后，UDP 监控流仍会持续上报旧地图的离线报文；用该提示避免覆盖新地图状态
+MAP_SWITCH_HINT_TTL_SECONDS = 86400
+
 
 def _rdstag():
     """实时状态在 Redis 中使用的实例标签（与 WebSocket 广播保持一致）。"""
@@ -28,6 +35,91 @@ def _rdstag():
     if "://" in host:
         host = host.split("://", 1)[1]
     return host.replace(":", "-").rstrip("/")
+
+
+def _to_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _switch_status_record(amr_code: str, map_code: str) -> dict | None:
+    """切换地图后按 RCS 实时查询构造状态记录。
+
+    UDP 监控流只覆盖一张地图，切换后旧地图会持续上报离线报文；用 RCS
+    ``robot/query`` 的实时结果写一条新地图的在线记录供页面展示。
+    查询失败时返回 None，避免写入编造的状态。
+    """
+    try:
+        robot = rcs_api.api4.query_robot(amr_code) or {}
+    except Exception as exc:
+        logger.warning("切换地图后查询 AMR %s 实时状态失败: %s", amr_code, exc)
+        return None
+    if not isinstance(robot, dict) or not robot:
+        return None
+    live = robot.get("robotStatus")
+    live = live if isinstance(live, dict) else {}
+    network = str(live.get("network") or "").upper()
+    online = "0" if network in ("OFFLINE", "OFF") else "1"
+    direction = _to_float(robot.get("robotDir"))
+    if direction < 0:
+        direction = 0.0
+    now = time.time()
+    return {
+        "type": "ROBOT_STATUS",
+        "source": "rcs_api",
+        "map_code": str(map_code or robot.get("mapCode") or ""),
+        "RobotId": str(amr_code),
+        "ip": str(robot.get("robotIp") or ""),
+        "position": {
+            "x": _to_float(robot.get("x")),
+            "y": _to_float(robot.get("y")),
+            "h": direction,
+        },
+        "load_status": 0,
+        "direction": direction,
+        "battery": _to_float(robot.get("battery")),
+        "soh": 0,
+        "speed": _to_float(robot.get("speed")),
+        "status": "离线" if online == "0" else "在线",
+        "status_code": 0,
+        "abnormal": str(live.get("abnormal") or "NO").upper() != "NO",
+        "alarm": {
+            "main_code": "0",
+            "main_name": "",
+            "sub_code": "",
+            "sub_name": "",
+            "solution": "",
+        },
+        "stop": False,
+        "stay": False,
+        "tgt_distance": 0,
+        "remove": False,
+        "change": True,
+        "version": 0,
+        "roller_status_code": 0,
+        "pod": {"id": None, "bind": 0},
+        "time": now,
+        "online": online,
+        "source_protocol": "rcs_api",
+        "received_at": now,
+    }
+
+
+def _refresh_switched_status(amr_code: str, map_code: str) -> None:
+    """记录切换提示并刷新 Redis 中的机器人状态（同步，供线程池调用）。"""
+    from util.net.rcs_udp_monitor import _write_robot_status
+
+    rdstag = _rdstag()
+    r.set(
+        f"{rdstag}:MAP_SWITCH:{amr_code}",
+        orjson.dumps({"map": str(map_code).upper(), "ts": time.time()}),
+        ex=MAP_SWITCH_HINT_TTL_SECONDS,
+    )
+    record = _switch_status_record(amr_code, map_code)
+    if record:
+        _write_robot_status(rdstag, record)
 
 
 def _robot_category(amr_code):
@@ -563,6 +655,42 @@ async def freeagv_action(
     return result
 
 
+@rcs_web_router.post("/switch_map")
+@handle_rcs_exception()
+async def switch_map_action(
+    amr_code: str = Body("", embed=True, description="AMR 编号"),
+    map_code: str = Body("", embed=True, description="当前地图代码"),
+    new_map_code: str = Body("", embed=True, description="目标地图代码"),
+):
+    """切换 AMR 地图（RCS 4.x amr/switchElcMap）。
+
+    对应 RCS AMR 管理页的「切换地图」，前端必须先经过二次确认。
+    """
+    code = str(amr_code or "").strip()
+    if not re.fullmatch(r"^(?:[1-9]\d{0,7}|-1)$", code):
+        return {"success": False, "message": "AMR 编号必须是 1-8 位数字（或 -1）"}
+    old_map = str(map_code or cfg.get("rcms.map_code") or "").strip()
+    if not re.fullmatch(r"[A-Za-z]{1,2}", old_map):
+        return {"success": False, "message": "当前地图代码必须是 1-2 位字母"}
+    new_map = str(new_map_code or "").strip()
+    if not re.fullmatch(r"[A-Za-z]{1,2}", new_map):
+        return {"success": False, "message": "目标地图代码必须是 1-2 位字母"}
+    if new_map.upper() == old_map.upper():
+        return {"success": False, "message": f"机器人已在地图 {new_map} 上"}
+    async with rcs_api:
+        result = await rcs_api.switch_amr_map(
+            amr_code=code,
+            map_code=old_map,
+            new_map_code=new_map,
+        )
+    if isinstance(result, dict) and result.get("success"):
+        try:
+            await asyncio.to_thread(_refresh_switched_status, code, new_map)
+        except Exception as exc:
+            logger.warning("切换地图后刷新 AMR %s 状态失败: %s", code, exc)
+    return result
+
+
 @rcs_web_router.post("/move_robot")
 @handle_rcs_exception()
 async def move_robot_api(
@@ -735,6 +863,21 @@ async def wcs_get_other_devices_api():
 _TASK_SLOT_CATEGORIES = {"SITE", "BIN"}
 _TASK_CARRIER_CATEGORIES = {"POD", "PALLET", "BOX", "MAT"}
 _TASK_INVOKES = {"BIND", "UNBIND", "UNION_BIND", "UNION_UNBIND"}
+
+
+def _normalize_site_code(code: str) -> str:
+    """RCS 4.x 站点地码坐标补足 7 位（382390BB369894 → 0382390BB0369894）。"""
+    text = str(code or "").strip()
+    match = re.fullmatch(r"(-?\d+)([A-Za-z]+)(-?\d+)", text)
+    if not match:
+        return text
+
+    def pad(part: str) -> str:
+        sign = "-" if part.startswith("-") else ""
+        digits = part[1:] if sign else part
+        return sign + digits.zfill(7)
+
+    return pad(match.group(1)) + match.group(2) + pad(match.group(3))
 _TASK_ROUTE_TYPES = {
     "SITE",
     "STORAGE",
@@ -824,6 +967,8 @@ async def bind_storage_carrier_api(
         return {"success": False, "message": "绑定类型不合法"}
     if not slot_code:
         return {"success": False, "message": "请填写存储对象编号"}
+    if slot_category == "SITE":
+        slot_code = _normalize_site_code(slot_code)
     if invoke in ("BIND", "UNION_BIND") and not carrier_code:
         return {"success": False, "message": "绑定操作请填写搬运对象编号"}
     # RCS 约定载具编号 -1 表示解绑；解绑时留空按 -1 提交
@@ -886,6 +1031,8 @@ async def generate_task_api(
                 "message": f"不支持的目标路线类型：{route_type}",
             }
         route_extra = item.get("extra")
+        if route_type == "SITE":
+            code = _normalize_site_code(code)
         routes.append(
             {
                 "type": route_type,
