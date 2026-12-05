@@ -484,6 +484,13 @@ def create_project(name: str) -> dict:
         raise ValueError(f"项目「{name}」已存在")
 
     data = _read_toml(_TEMPLATE_PATH) if _TEMPLATE_PATH.exists() else {}
+    if not all(isinstance(data.get(key), dict) for key in ("redis", "web", "rcms")):
+        # 模板缺失时退回当前项目配置，绝不生成只有 [project] 的空配置
+        current = current_project()
+        fallback = _project_file(str(current["id"])) if current else None
+        data = _read_toml(fallback) if fallback and fallback.exists() else {}
+    if not all(isinstance(data.get(key), dict) for key in ("redis", "web", "rcms")):
+        raise ValueError("配置模板缺失或不完整，无法创建项目")
     # 新项目不继承账号密码，但保留当前项目的管理白名单：远程管理员创建后还要继续
     # 完成初始化，白名单被清空会立刻失去改配置的权限（本机来源不受影响）。
     current_hosts = cfg.get("admin.allowed_hosts")
