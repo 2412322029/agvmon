@@ -5,7 +5,7 @@
 
 - 手动刷新：前端点“刷新封锁区”时注册一次接收端，短暂采集 ``type=300``
   的封锁区报文后关闭 socket；结果写入 Redis（不设过期）并缓存到
-  ``projects/<项目 id>/data/block_cells.json``，EXMQ 模式下不再定时采样。
+  ``projects/<项目 id>/cache/block_cells.json``，EXMQ 模式下不再定时采样。
 - 常驻实时源（``[realtime] source = "udp"``）：``Udp_info_update`` 保持
   注册状态持续接收，把机器人状态/路径、有效车数、封锁区写入与 EXMQ /
   ZeroMQ 相同的 Redis key，作为不依赖 MQTT 的实时数据来源。
@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import pathlib
+import shutil
 import socket
 import struct
 import threading
@@ -33,6 +34,13 @@ from util.codec.dataparse import AlarmType, AmrStatusType
 from util.core.config import cfg, r
 from util.core.projects import cache_root, project_data_dir
 from util.core.process import pid_is_running
+from util.core.realtime_keys import (
+    clear_robot_map,
+    get_robot_map,
+    normalize_map,
+    project_tag,
+    set_robot_map,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +67,7 @@ THROUGHPUT_MESSAGE_TYPE = 400
 DEFAULT_UDP_PORT = 8990
 # 每次手动刷新时注册并接收的时长（秒）
 POLL_WINDOW_SECONDS = 3.0
-# 手动刷新结果的磁盘缓存（项目数据目录）
+# 手动刷新结果的磁盘缓存（项目缓存目录）
 BLOCK_CELL_CACHE_NAME = "block_cells.json"
 # 采样窗口内重复注册的间隔（防止注册包丢失）
 REGISTER_RETRY_SECONDS = 1.5
@@ -85,11 +93,8 @@ _instance_id = str(uuid.uuid4()).upper()
 
 
 def get_rdstag() -> str:
-    """与 zeromq.py / websocket.py 保持一致的 Redis key 前缀。"""
-    host = str(cfg.get_with_reload("rcms.host") or "").strip()
-    if "://" in host:
-        host = host.split("://", 1)[1]
-    return host.split("/", 1)[0].replace(":", "-")
+    """实时数据 Redis 第一层前缀：当前项目 id。"""
+    return project_tag()
 
 
 def _config_target(require_enabled: bool = True) -> tuple[str, int] | None:
@@ -438,6 +443,7 @@ def _publish_snapshot(
     """写单张地图的封锁区快照；地图之间互不覆盖。"""
     if not map_code:
         return
+    map_code = normalize_map(map_code)
     payload = {
         "mapCode": map_code,
         "timestamp": time.time(),
@@ -445,11 +451,12 @@ def _publish_snapshot(
     }
     try:
         encoded = orjson.dumps(payload)
+        key = f"{rdstag}:{map_code}:BLOCK_CELL"
         # 手动刷新用 ttl=None：结果持久保留，Redis 重启后还有磁盘缓存兜底
         if ttl is None:
-            r.set(f"{rdstag}:BLOCK_CELL:{map_code}", encoded)
+            r.set(key, encoded)
         else:
-            r.set(f"{rdstag}:BLOCK_CELL:{map_code}", encoded, ex=ttl)
+            r.set(key, encoded, ex=ttl)
     except Exception as exc:  # Redis 不可用时不影响 UDP 接收
         _log_error(f"写入封锁区缓存失败: {exc}")
 
@@ -457,9 +464,9 @@ def _publish_snapshot(
 def _clear_snapshot(rdstag: str, map_code: str = "") -> None:
     try:
         if map_code:
-            r.delete(f"{rdstag}:BLOCK_CELL:{map_code}")
+            r.delete(f"{rdstag}:{normalize_map(map_code)}:BLOCK_CELL")
             return
-        keys = r.keys(f"{rdstag}:BLOCK_CELL*")
+        keys = r.keys(f"{rdstag}:*:BLOCK_CELL*")
         if keys:
             r.delete(*keys)
     except Exception:
@@ -467,7 +474,21 @@ def _clear_snapshot(rdstag: str, map_code: str = "") -> None:
 
 
 def _block_cell_cache_path() -> pathlib.Path:
-    return project_data_dir() / BLOCK_CELL_CACHE_NAME
+    target = cache_root() / BLOCK_CELL_CACHE_NAME
+    legacy = project_data_dir() / BLOCK_CELL_CACHE_NAME
+    # 旧版本把它放在 data/，首次读取时顺手迁到 cache/
+    try:
+        if legacy.exists() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(legacy), str(target))
+    except Exception:
+        pass
+    return target
+
+
+def migrate_block_cell_cache() -> None:
+    """启动时把旧版本 data/block_cells.json 迁到 cache/。"""
+    _block_cell_cache_path()
 
 
 def _load_block_cell_cache() -> dict:
@@ -508,9 +529,16 @@ def get_block_cells_all(rdstag: str | None = None) -> dict[str, dict]:
             if isinstance(snap, dict)
         }
     try:
-        for key in r.keys(f"{tag}:BLOCK_CELL:*"):
+        for key in r.keys(f"{tag}:*:BLOCK_CELL*"):
             name = key.decode("utf-8") if isinstance(key, (bytes, bytearray)) else str(key)
-            map_code = name.rsplit(":", 1)[-1]
+            parts = name.split(":")
+            # <项目 id>:<地图代码>:BLOCK_CELL；兼容旧格式 <tag>:BLOCK_CELL:<map>
+            if len(parts) >= 3 and parts[2] == "BLOCK_CELL":
+                map_code = parts[1]
+            elif len(parts) >= 3 and parts[1] == "BLOCK_CELL":
+                map_code = parts[2]
+            else:
+                map_code = parts[-1]
             if not map_code:
                 continue
             raw = r.get(key)
@@ -928,14 +956,41 @@ def _parse_valid_robot_msg(body: bytes) -> int:
 
 def _write_robot_status(rdstag: str, record: dict) -> None:
     record = _with_robot_type(record)
+    robot_id = str(record.get("RobotId") or "-1")
+    map_code = normalize_map(record.get("map_code"))
     try:
+        previous_map = get_robot_map(robot_id, rdstag)
+        if previous_map and previous_map != map_code:
+            # 车辆切到新地图后清掉旧地图的同 id 记录，避免广播时两边的快照打架
+            r.hdel(f"{rdstag}:{previous_map}:ROBOT_STATUS", robot_id)
         r.hset(
-            f"{rdstag}:ROBOT_STATUS",
-            str(record.get("RobotId") or "-1"),
+            f"{rdstag}:{map_code}:ROBOT_STATUS",
+            robot_id,
             orjson.dumps(record),
         )
+        set_robot_map(robot_id, map_code, rdstag)
     except Exception as exc:
         _log_error(f"写入机器人状态失败: {exc}")
+
+
+def _read_robot_status(rdstag: str, robot_id: str, map_code: str | None = None) -> dict | None:
+    """读取机器人状态；未指定地图时先查 ROBOT_MAP，再退回遍历所有地图。"""
+    try:
+        if map_code:
+            raw = r.hget(f"{rdstag}:{normalize_map(map_code)}:ROBOT_STATUS", robot_id)
+            return orjson.loads(raw) if raw else None
+        current_map = get_robot_map(robot_id, rdstag)
+        if current_map:
+            raw = r.hget(f"{rdstag}:{current_map}:ROBOT_STATUS", robot_id)
+            if raw:
+                return orjson.loads(raw)
+        for key in r.keys(f"{rdstag}:*:ROBOT_STATUS"):
+            raw = r.hget(key, robot_id)
+            if raw:
+                return orjson.loads(raw)
+    except Exception:
+        pass
+    return None
 
 
 def _rcs_robot_map(robot_id: str) -> str:
@@ -957,9 +1012,8 @@ def _rcs_robot_map(robot_id: str) -> str:
 def _write_robot_offline(rdstag: str, item: dict) -> None:
     robot_id = str(item["robot_id"])
     try:
-        raw = r.hget(f"{rdstag}:ROBOT_STATUS", robot_id)
-        if raw:
-            current = orjson.loads(raw)
+        current = _read_robot_status(rdstag, robot_id)
+        if isinstance(current, dict) and current:
             current_map = str(current.get("map_code") or "").strip().upper()
             offline_map = str(item.get("map_code") or "").strip().upper()
             if current_map and offline_map and current_map != offline_map:
@@ -1151,7 +1205,10 @@ def _run_udp_source(
                 elif msg_type == ROBOT_PATH_MESSAGE_TYPE:
                     robot_id, path_num, points = _parse_robot_path_msg(body)
                     if robot_id > 0:
-                        path_key = f"{rdstag}:ROBOT_PATH:{robot_id}"
+                        path_map = normalize_map(
+                            header_map or get_robot_map(robot_id, rdstag)
+                        )
+                        path_key = f"{rdstag}:{path_map}:ROBOT_PATH:{robot_id}"
                         if path_num <= 0 or not points:
                             r.delete(path_key)
                         elif can_write(("path", robot_id), PATH_WRITE_INTERVAL_SECONDS):
@@ -1173,7 +1230,7 @@ def _run_udp_source(
                 elif msg_type == VALID_ROBOT_MESSAGE_TYPE:
                     count = _parse_valid_robot_msg(body)
                     r.set(
-                        f"{rdstag}:VALID_ROBOT_NUM",
+                        f"{rdstag}:{normalize_map(header_map)}:VALID_ROBOT_NUM",
                         orjson.dumps({"ValidRobots": {"@Count": str(count)}}),
                     )
                     _bump("VALID_ROBOT_NUM")

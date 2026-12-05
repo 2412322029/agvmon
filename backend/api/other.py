@@ -643,8 +643,11 @@ def _meminfo():
 
 @util_web_router.get("/system")
 def get_system_info():
-    """返回服务器运行信息：平台 / 运行时间 / 内存占用（仅标准库）。"""
+    """返回服务器运行信息：平台 / 运行时间 / 内存占用 / 服务进程与内存构成。"""
+    import os as _os
     import platform as _platform
+
+    from util.core.sysmon import python_processes, service_components
 
     rss, total, avail = _meminfo()
     info = {
@@ -654,6 +657,9 @@ def get_system_info():
         "started_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(_STARTED_AT)),
         "uptime_seconds": int(time.time() - _STARTED_AT),
         "process_rss_mb": round(rss / 1048576, 1) if rss else None,
+        "service_processes": python_processes(only_tree=True),
+        "memory_components": service_components(rss),
+        "pid": _os.getpid(),
     }
     if total:
         info["sys_mem_total_mb"] = round(total / 1048576, 1)

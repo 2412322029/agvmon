@@ -4,12 +4,20 @@ import time
 
 from colorama import Fore, Style, init
 
-from util.core.config import cfg, r
+from util.core.config import r
+from util.core.realtime_keys import project_tag
 
 # 初始化colorama
 init(autoreset=True)
 
-rdstag = cfg.get("rcms.host").split("://")[1].replace(":", "-")
+
+def _all_robot_status():
+    """合并当前项目下所有地图的机器人状态。"""
+    rdstag = project_tag()
+    merged = {}
+    for key in r.keys(f"{rdstag}:*:ROBOT_STATUS"):
+        merged.update(r.hgetall(key))
+    return merged
 
 
 def get_display_width(text):
@@ -87,7 +95,7 @@ def show_robot_status(interval=0.1):
 
 def print_robot_status():
     """显示机器人的状态"""
-    robot_status = r.hgetall(f"{rdstag}:ROBOT_STATUS")
+    robot_status = _all_robot_status()
 
     # 创建输出缓冲区
     output = io.StringIO()

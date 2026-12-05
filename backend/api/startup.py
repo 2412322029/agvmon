@@ -111,6 +111,38 @@ async def _broadcast_gossip_state():
             pass
 
 
+def _cleanup_legacy_realtime():
+    """升级到项目 id 前缀后，停掉旧版本按 RCS 地址记录的实时进程并清快照。"""
+    try:
+        import socket
+
+        from util.core.config import r
+        from util.core.process import pid_is_running, terminate_pid
+        from util.core.realtime_keys import clear_project_realtime, project_tag
+
+        host = str(cfg.get("rcms.host") or "").strip()
+        if "://" not in host:
+            return
+        legacy = host.split("://", 1)[1].split("/", 1)[0].replace(":", "-")
+        if not legacy or legacy == project_tag():
+            return
+        info_key = f"{legacy}:program_info"
+        raw = r.get(info_key)
+        if raw:
+            info = json.loads(raw)
+            pid = info.get("pid")
+            hostname = info.get("hostname")
+            if pid and pid_is_running(pid) and (
+                not hostname or hostname == socket.gethostname()
+            ):
+                terminate_pid(pid)
+                logger.info("已停止旧版实时数据进程 PID=%s（迁移到项目 id 前缀）", pid)
+            r.delete(info_key)
+        clear_project_realtime(legacy)
+    except Exception:
+        logger.exception("清理旧版实时数据前缀失败")
+
+
 # 应用启动时的事件处理
 def setup_startup_event(app: FastAPI):
     """设置应用启动事件"""
@@ -144,10 +176,21 @@ def setup_startup_event(app: FastAPI):
         except Exception:
             logging.getLogger("agvmon.startup").exception("补全 [ai] 配置失败，AI 助手仍按内置默认值工作")
 
-        # 启动广播任务
+        # 旧版本实时数据按 RCS 地址做前缀；升级后停掉旧进程并清掉旧快照，
+        # 避免新前缀下又起一个进程、MQTT/UDP 双份写入。
+        _cleanup_legacy_realtime()
+
+        # 封锁区缓存旧版本放在 data/，启动时迁到 cache/。
+        try:
+            from util.net.rcs_udp_monitor import migrate_block_cell_cache
+
+            migrate_block_cell_cache()
+        except Exception:
+            logging.getLogger("agvmon.startup").exception("迁移封锁区缓存失败")
+
+        # 启动广播任务（每次循环按当前项目 id 读取，切换项目后无需重启也能用新前缀）
         _background_tasks.clear()
-        rdstag = cfg.get_with_reload("rcms.host").split("://")[1].replace(":", "-")
-        task = _track_task(asyncio.create_task(broadcast_robot_status(rdstag)))
+        task = _track_task(asyncio.create_task(broadcast_robot_status()))
         task.set_name("broadcast_robot_status")
         # t/ask.result
         # 启动实时数据进程管理任务（ZeroMQ / EXMQ 由 [realtime] source 决定）

@@ -10,6 +10,7 @@ from fastapi.websockets import WebSocketDisconnect
 
 from backend.api import rcmsapi
 from util.core.config import cfg, r
+from util.core.realtime_keys import get_robot_map, normalize_map, project_tag
 from util.net.rcs_udp_monitor import get_block_cells, get_block_cells_all
 
 logger = logging.getLogger(__name__)
@@ -223,9 +224,19 @@ async def refresh_map_switched_robots(rdstag: str) -> None:
             continue
         _map_switch_refreshed_at[robot_id] = now
         try:
-            raw = await asyncio.to_thread(
-                r.hget, f"{rdstag}:ROBOT_STATUS", robot_id
-            )
+            map_code = await asyncio.to_thread(get_robot_map, robot_id, rdstag)
+            raw = None
+            if map_code:
+                raw = await asyncio.to_thread(
+                    r.hget, f"{rdstag}:{map_code}:ROBOT_STATUS", robot_id
+                )
+            else:
+                for key in await asyncio.to_thread(
+                    r.keys, f"{rdstag}:*:ROBOT_STATUS"
+                ):
+                    raw = await asyncio.to_thread(r.hget, key, robot_id)
+                    if raw:
+                        break
             if raw:
                 current = orjson.loads(raw)
                 fresh = time.time() - float(current.get("received_at") or 0) < 30
@@ -239,12 +250,16 @@ async def refresh_map_switched_robots(rdstag: str) -> None:
             logger.warning("刷新切换地图机器人 %s 失败: %s", robot_id, exc)
 
 
-async def broadcast_robot_status(rdstag):
+async def broadcast_robot_status(rdstag: str | None = None):
     """广播机器人状态数据到所有连接的客户端。
 
     每 ``POSE_INTERVAL_SECONDS`` 只推送发生变化的 x/y/朝向/速度（ROBOT_POSE），
     每 ``DETAIL_INTERVAL_SECONDS`` 推送一次完整状态（ROBOT_STATUS，含任务、路径、
     封锁区）。差异推送显著减少带宽和前端整表刷新。
+
+    Redis key 为 ``<项目 id>:<地图代码>:ROBOT_STATUS``；这里把所有地图合并成
+    一份机器人快照推给前端（前端再按地图筛选），同一机器人只取 ROBOT_MAP
+    指向的地图。
     """
     raw_cache: dict[str, bytes] = {}
     pose_cache: dict[str, tuple[float, float, float, float]] = {}
@@ -259,7 +274,26 @@ async def broadcast_robot_status(rdstag):
                 await asyncio.sleep(POSE_INTERVAL_SECONDS)
                 continue
 
-            robot_status = r.hgetall(f"{rdstag}:ROBOT_STATUS")
+            tag = rdstag or project_tag()
+            robot_status: dict[bytes, bytes] = {}
+            robot_maps: dict[str, str] = {}
+            robot_map_hash = r.hgetall(f"{tag}:ROBOT_MAP")
+            for status_key in r.keys(f"{tag}:*:ROBOT_STATUS"):
+                name = (
+                    status_key.decode("utf-8", "ignore")
+                    if isinstance(status_key, (bytes, bytearray))
+                    else str(status_key)
+                )
+                parts = name.split(":")
+                map_code = parts[1] if len(parts) >= 3 and parts[2] == "ROBOT_STATUS" else ""
+                for robot_id, status_json in r.hgetall(status_key).items():
+                    known_map = robot_map_hash.get(robot_id)
+                    if isinstance(known_map, (bytes, bytearray)):
+                        known_map = known_map.decode("utf-8", "ignore")
+                    if known_map and str(known_map).strip().upper() != map_code:
+                        continue
+                    robot_status[robot_id] = status_json
+                    robot_maps[robot_id.decode("utf-8")] = map_code
 
             # ---- 高频差异：位置 / 朝向 / 速度 ----
             pose_updates: list[dict] = []
@@ -306,15 +340,25 @@ async def broadcast_robot_status(rdstag):
             # ---- 低频全量：任务、路径、封锁区、连接详情 ----
             tick += 1
             if tick % detail_every == 0:
-                await refresh_map_switched_robots(rdstag)
+                await refresh_map_switched_robots(tag)
                 robots = {}
                 if robot_status:
                     robot_ids = [
                         robot_id.decode("utf-8") for robot_id in robot_status.keys()
                     ]
-                    task_info_keys = [f"{rdstag}:TASK_INFO_REQ:{rid}" for rid in robot_ids]
-                    robot_path_keys = [f"{rdstag}:ROBOT_PATH:{rid}" for rid in robot_ids]
-                    block_cell_keys = [f"{rdstag}:TRP_BLOCK_CELL:{rid}" for rid in robot_ids]
+                    default_map = normalize_map(None)
+                    task_info_keys = [
+                        f"{tag}:{robot_maps.get(rid) or default_map}:TASK_INFO_REQ:{rid}"
+                        for rid in robot_ids
+                    ]
+                    robot_path_keys = [
+                        f"{tag}:{robot_maps.get(rid) or default_map}:ROBOT_PATH:{rid}"
+                        for rid in robot_ids
+                    ]
+                    block_cell_keys = [
+                        f"{tag}:{robot_maps.get(rid) or default_map}:TRP_BLOCK_CELL:{rid}"
+                        for rid in robot_ids
+                    ]
 
                     task_info_results = r.mget(task_info_keys)
                     robot_path_results = r.mget(robot_path_keys)
@@ -342,8 +386,8 @@ async def broadcast_robot_status(rdstag):
                             continue
 
                 # RCS 4.x 封锁区来自实时进程的 UDP 快照；同时监控多张地图时按地图分开发送
-                block_cells = get_block_cells(rdstag)
-                block_cells_by_map = get_block_cells_all(rdstag)
+                block_cells = get_block_cells(tag)
+                block_cells_by_map = get_block_cells_all(tag)
 
                 await _send_to_all(
                     orjson.dumps(

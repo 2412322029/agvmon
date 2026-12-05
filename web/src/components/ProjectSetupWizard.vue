@@ -64,7 +64,8 @@
             </header>
 
             <div class="section-fields">
-              <div v-for="field in group.fields" :key="field.key" class="field-row">
+              <template v-for="field in group.fields" :key="field.key">
+                <div v-if="fieldVisible(field)" class="field-row">
                 <div class="field-label">
                   <span class="field-name">
                     {{ field.label }}
@@ -88,6 +89,7 @@
                     v-model:value="form[field.key]"
                     size="small"
                     :disabled="!canWrite"
+                    :placeholder="field.placeholder || ''"
                     style="width: 180px"
                   />
 
@@ -116,6 +118,7 @@
                     size="small"
                     :type="field.type === 'secret' ? 'password' : 'text'"
                     show-password-on="click"
+                    :maxlength="field.maxlength"
                     :disabled="!canWrite"
                     :placeholder="field.placeholder || ''"
                   />
@@ -123,6 +126,7 @@
                   <span v-if="field.hint" class="field-hint">{{ field.hint }}</span>
                 </div>
               </div>
+              </template>
             </div>
           </section>
         </div>
@@ -132,7 +136,7 @@
     <template #footer>
       <div class="wizard-footer" :style="accentStyle">
         <span class="footer-note">
-          保存后建议重启服务，端口、Redis、实时数据源等启动期配置才会完全生效。
+          保存后建议重启服务，RCS、实时数据源等启动期连接才会完全生效。
         </span>
         <div class="footer-actions">
           <n-button quaternary round @click="closeSetupWizard">稍后再说</n-button>
@@ -204,39 +208,59 @@ const GROUPS = [
       { key: 'rcms.host', label: 'RCS Portal 地址', type: 'str', placeholder: 'https://host/portal/' },
       { key: 'rcms.username', label: 'RCS 用户名', type: 'str' },
       { key: 'rcms.password', label: 'RCS 密码', type: 'secret', placeholder: '留空表示不修改' },
-      { key: 'rcms.map_code', label: '默认地图代码', type: 'str', placeholder: '如 BB' },
+      {
+        key: 'rcms.map_code',
+        label: '默认地图代码',
+        type: 'str',
+        required: true,
+        maxlength: 2,
+        placeholder: '如 BB',
+        hint: '只能是两位大写英文字母',
+        transform: (v) => String(v ?? '').trim().toUpperCase(),
+        pattern: /^[A-Z]{2}$/,
+        patternMessage: '地图代码必须是两位大写英文字母',
+      },
     ],
   },
   {
     title: '实时数据（必要）',
+    desc: '选择机器人状态来源；EXMQ 需要填写 MQTT 服务地址，UDP 无需 MQTT 账号。',
     fields: [
       {
         key: 'realtime.source',
         label: '实时数据源',
         type: 'select',
+        required: true,
         options: [
           { label: 'EXMQ（RCS 4.x MQTT）', value: 'exmq' },
           { label: 'UDP 监控流（无需 MQTT 账号）', value: 'udp' },
           { label: 'ZeroMQ（兼容旧 3.x）', value: 'zeromq' },
         ],
       },
-    ],
-  },
-  {
-    title: '服务与存储（必要）',
-    desc: '修改监听端口、Redis 地址后必须重启服务才会生效。',
-    fields: [
-      { key: 'web.host', label: '监听地址', type: 'str', hint: '0.0.0.0 所有网卡 / 127.0.0.1 仅本机' },
-      { key: 'web.port', label: 'Web 端口', type: 'int' },
-      { key: 'redis.host', label: 'Redis 地址', type: 'str' },
-      { key: 'redis.port', label: 'Redis 端口', type: 'int' },
-      { key: 'redis.db', label: 'Redis 库号', type: 'int' },
+      {
+        key: 'EXMQ.host',
+        label: 'EXMQ 地址',
+        type: 'str',
+        required: true,
+        placeholder: 'tcp-default 的外部访问地址',
+        hint: 'ops → 系统维护 → 服务运维 → 中间件服务 → EMQX 服务集群 开启外部端口，再到 ops → 网络拓扑 → tcp-default 查看“外部访问地址”，填在这里',
+        when: (f) => f['realtime.source'] === 'exmq',
+      },
+      {
+        key: 'EXMQ.port',
+        label: 'EXMQ 端口',
+        type: 'int',
+        required: true,
+        placeholder: '32106',
+        hint: '取 tcp-default 外部访问地址里的端口，默认 32106',
+        when: (f) => f['realtime.source'] === 'exmq',
+      },
     ],
   },
   {
     title: '安全设置',
     security: true,
-    desc: '这些配置决定谁能远程管理、执行脚本或使用终端，建议首次就确认。',
+    desc: '决定谁可以远程管理、使用终端或 AI 助手；密钥可稍后在设置页补充。',
     fields: [
       {
         key: 'admin.allowed_hosts',
@@ -244,25 +268,16 @@ const GROUPS = [
         type: 'list',
         hint: '一行一个。进入白名单后与在本机操作等同：可重启、改配置并看到明文密钥。',
       },
-      { key: 'user_script.allow_remote', label: '允许远程调用用户脚本', type: 'bool' },
-      {
-        key: 'user_script.api_key',
-        label: '用户脚本 API Key',
-        type: 'secret',
-        placeholder: '留空表示不修改或不允许远程调用',
-      },
       { key: 'webshell.enabled', label: '启用 Web Shell', type: 'bool' },
-      { key: 'webshell.allowed_hosts', label: 'Web Shell 允许的 IP', type: 'list' },
       { key: 'ai.enabled', label: '启用 AI 助手', type: 'bool' },
-      { key: 'ai.api_key', label: 'AI 模型 API Key', type: 'secret', placeholder: '留空表示不修改' },
     ],
   },
   {
     title: 'AGV 连接',
     desc: 'SSH 登录 AGV 时依次尝试的账号；留空列表表示不配置。',
     fields: [
-      { key: 'agv.usernames', label: 'SSH 用户名', type: 'list' },
-      { key: 'agv.passwords', label: 'SSH 密码', type: 'list-secret' },
+      { key: 'agv.usernames', label: 'AGV SSH 用户名', type: 'list', placeholder: '一行一个，按顺序尝试' },
+      { key: 'agv.passwords', label: 'AGV SSH 密码', type: 'list-secret', placeholder: '一行一个，按顺序尝试' },
     ],
   },
 ]
@@ -271,6 +286,10 @@ const fieldCount = computed(() => GROUPS.reduce((sum, group) => sum + group.fiel
 const securityCount = computed(() =>
   GROUPS.filter((group) => group.security).reduce((sum, group) => sum + group.fields.length, 0),
 )
+
+function fieldVisible(field) {
+  return !field.when || field.when(form)
+}
 
 function flattenConfig(obj, prefix = '', out = {}) {
   for (const [k, v] of Object.entries(obj || {})) {
@@ -327,18 +346,35 @@ async function save() {
     message.warning('请填写项目名称')
     return
   }
-  for (const [key, label] of [['web.port', 'Web 端口'], ['redis.port', 'Redis 端口'], ['redis.db', 'Redis 库号']]) {
-    const n = Number(form[key])
-    const invalid = !Number.isInteger(n) || n < 0 || (key !== 'redis.db' && (n < 1 || n > 65535))
-    if (invalid) {
-      message.warning(`请填写有效的${label}`)
-      return
+  for (const group of GROUPS) {
+    for (const field of group.fields) {
+      if (!fieldVisible(field)) continue
+      if (field.transform) form[field.key] = field.transform(form[field.key])
+      const raw = form[field.key]
+      if (field.required && (raw === '' || raw == null)) {
+        message.warning(`请填写${field.label}`)
+        return
+      }
+      if (field.pattern && raw !== '' && !field.pattern.test(String(raw))) {
+        message.warning(field.patternMessage || `请填写有效的${field.label}`)
+        return
+      }
+      if (field.type === 'int') {
+        const n = Number(raw)
+        const isPort = field.key.toLowerCase().endsWith('port')
+        const invalid = !Number.isInteger(n) || n < 0 || (isPort && (n < 1 || n > 65535))
+        if (invalid) {
+          message.warning(`请填写有效的${field.label}`)
+          return
+        }
+      }
     }
   }
 
   const payload = { 'project.initialized': true }
   for (const group of GROUPS) {
     for (const field of group.fields) {
+      if (!fieldVisible(field)) continue
       const raw = form[field.key]
       if (field.type === 'bool') payload[field.key] = raw === true
       else if (field.type === 'int') payload[field.key] = raw == null ? 0 : Number(raw)

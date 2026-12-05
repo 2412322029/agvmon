@@ -30,11 +30,10 @@ MAP_SWITCH_HINT_TTL_SECONDS = 86400
 
 
 def _rdstag():
-    """实时状态在 Redis 中使用的实例标签（与 WebSocket 广播保持一致）。"""
-    host = str(cfg.get_with_reload("rcms.host") or "").strip()
-    if "://" in host:
-        host = host.split("://", 1)[1]
-    return host.replace(":", "-").rstrip("/")
+    """实时状态在 Redis 中使用的第一层前缀：当前项目 id。"""
+    from util.core.realtime_keys import project_tag
+
+    return project_tag()
 
 
 def _to_float(value: Any, default: float = 0.0) -> float:

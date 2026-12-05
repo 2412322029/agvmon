@@ -38,6 +38,7 @@ from backend.api.wcsapi import wcs_web_router
 from backend.api.webshell import shell_router, websocket_shell_endpoint, websocket_shell_monitor
 from backend.api.websocket import websocket_robot_status_endpoint
 from util.core.config import cfg
+from util.core.realtime_keys import project_tag
 
 # 创建FastAPI应用
 app = FastAPI(
@@ -226,7 +227,7 @@ app.include_router(projects_router, prefix="/api")
 @app.websocket("/ws/robot-status")
 async def websocket_robot_status(websocket: WebSocket):
     """机器人状态WebSocket接口"""
-    rdstag = cfg.get_with_reload("rcms.host").split("://")[1].replace(":", "-")
+    rdstag = project_tag()
     await websocket_robot_status_endpoint(websocket, rdstag)
 
 

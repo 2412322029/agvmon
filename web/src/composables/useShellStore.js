@@ -36,6 +36,8 @@ const lastError = ref('');
 let _creating = false;
 let _monitorWs = null;
 let _statusChecked = false;
+let _restorePromise = null;
+let _restoredAt = 0;
 let _reconnectTimer = null;
 let _reconnectDelay = 1000;  // 指数退避
 const MAX_RECONNECT_DELAY = 15000;
@@ -116,25 +118,37 @@ export function useShellStore() {
     _statusChecked = true;
   }
 
-  async function restore() {
+  async function restore(force = false) {
     if (!enabled.value) return;
-    // 从后端获取全量会话，仅用于显示，不篡改别人的 _myIds
+    if (_restorePromise) return _restorePromise;
+    if (!force && Date.now() - _restoredAt < 1000) return;
+
+    _restorePromise = (async () => {
+      // 从后端获取全量会话，仅用于显示，不篡改别人的 _myIds
+      try {
+        const resp = await fetch('/api/shell/sessions');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const oldMap = {};
+        for (const s of sessions.value) oldMap[s.id] = s;
+        sessions.value = (data.sessions || []).map(s => _mapSession(s, oldMap));
+        // 清理本地无主会话：_myIds 中的 ID 若在后端已不存在，移除
+        const serverIds = new Set((data.sessions || []).map(s => s.session_id));
+        let changed = false;
+        for (const sid of [..._myIds]) {
+          if (!serverIds.has(sid)) { _myIds.delete(sid); changed = true; }
+        }
+        if (changed) { _saveMyIds(); _ensureActive(); }
+      } catch { /* 离线时保留现有列表 */ }
+      _restoredAt = Date.now();
+      _connectMonitor();
+    })();
+
     try {
-      const resp = await fetch('/api/shell/sessions');
-      if (!resp.ok) return;
-      const data = await resp.json();
-      const oldMap = {};
-      for (const s of sessions.value) oldMap[s.id] = s;
-      sessions.value = (data.sessions || []).map(s => _mapSession(s, oldMap));
-      // 清理本地无主会话：_myIds 中的 ID 若在后端已不存在，移除
-      const serverIds = new Set((data.sessions || []).map(s => s.session_id));
-      let changed = false;
-      for (const sid of [..._myIds]) {
-        if (!serverIds.has(sid)) { _myIds.delete(sid); changed = true; }
-      }
-      if (changed) { _saveMyIds(); _ensureActive(); }
-    } catch { /* 离线时保留现有列表 */ }
-    _connectMonitor();
+      await _restorePromise;
+    } finally {
+      _restorePromise = null;
+    }
   }
 
   // ---- 创建（标记为本窗口所有，持久化到 sessionStorage） ----

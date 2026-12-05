@@ -31,9 +31,10 @@ rapi.build_from_cache(include_map=False)
 
 # 工具函数：获取Redis实例和rdstag
 def get_redis_and_rdstag():
-    """获取rdstag"""
-    rdstag = cfg.get("rcms.host").split("://")[1].replace(":", "-")
-    return rdstag
+    """实时数据 Redis 第一层前缀：当前项目 id。"""
+    from util.core.realtime_keys import project_tag
+
+    return project_tag()
 
 
 # 实时状态数据源：zeromq（RCS 机器人消息端口）/ exmq（RCS EXMQ MQTT）/
@@ -419,7 +420,19 @@ def remove_agv_status(robot_id: str):
     """删除AGV的过期状态redis记录"""
     if not robot_id:
         return {"message": "AGV ID不能为空", "success": False}
-    num_deleted = r.hdel(get_redis_and_rdstag() + ":ROBOT_STATUS", robot_id)
+    from util.core.realtime_keys import clear_robot_map, get_robot_map
+
+    rdstag = get_redis_and_rdstag()
+    map_code = get_robot_map(robot_id, rdstag)
+    num_deleted = 0
+    if map_code:
+        num_deleted += r.hdel(f"{rdstag}:{map_code}:ROBOT_STATUS", robot_id)
+        for data_type in ("ROBOT_PATH", "TASK_INFO_REQ", "TRP_BLOCK_CELL"):
+            r.delete(f"{rdstag}:{map_code}:{data_type}:{robot_id}")
+    else:
+        for key in r.keys(f"{rdstag}:*:ROBOT_STATUS"):
+            num_deleted += r.hdel(key, robot_id)
+    clear_robot_map(robot_id, rdstag)
     return {"message": f"AGV状态已删除，共删除 {num_deleted} 条记录", "success": True}
 
 
@@ -428,7 +441,18 @@ def get_agv_path(robot_id: str):
     """获取指定AGV的路径"""
     if not robot_id:
         return {"message": "AGV ID不能为空", "success": False}
-    path = r.hget(get_redis_and_rdstag() + ":ROBOT_PATH", robot_id)
+    from util.core.realtime_keys import get_robot_map
+
+    rdstag = get_redis_and_rdstag()
+    path = None
+    map_code = get_robot_map(robot_id, rdstag)
+    if map_code:
+        path = r.get(f"{rdstag}:{map_code}:ROBOT_PATH:{robot_id}")
+    if not path:
+        for key in r.keys(f"{rdstag}:*:ROBOT_PATH:{robot_id}"):
+            path = r.get(key)
+            if path:
+                break
     if not path:
         return {"message": "AGV路径不存在", "success": False}
     return {"path": orjson.loads(path), "success": True, "message": "AGV路径获取成功"}
@@ -436,17 +460,23 @@ def get_agv_path(robot_id: str):
 
 @rcms_router.get("/get_valid_robot_num")
 def get_valid_robot_num():
-    """获取有效AGV数量"""
+    """获取有效AGV数量（按地图汇总）"""
     try:
-        valid_robot = r.get(get_redis_and_rdstag() + ":VALID_ROBOT_NUM")
-        if not valid_robot:
+        total = 0
+        found = False
+        for key in r.keys(f"{get_redis_and_rdstag()}:*:VALID_ROBOT_NUM"):
+            raw = r.get(key)
+            if not raw:
+                continue
+            found = True
+            data = orjson.loads(raw)
+            total += int(data["ValidRobots"]["@Count"])
+        if not found:
             return {"message": "AGV有效数量不存在", "success": False}
-        valid_robot = orjson.loads(valid_robot)
-        valid_robot_num = int(valid_robot["ValidRobots"]["@Count"])
     except Exception as e:
         return {"message": "AGV有效数量获取失败", "errors": [str(e)], "success": False}
     return {
-        "valid_robot_num": valid_robot_num,
+        "valid_robot_num": total,
         "success": True,
         "message": "AGV有效数量获取成功",
     }

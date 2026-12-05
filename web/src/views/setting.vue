@@ -458,11 +458,13 @@ import { useScrollCat } from '../composables/scrollCat'
 import { useAccentColor } from '../composables/theme'
 import { useTimeOffset } from '../composables/timeOffset'
 import { useUpdate } from '../composables/useUpdate'
+import { useBackendVersion } from '../composables/backendVersion'
 
 const { currentVersion, checkForUpdates } = useUpdate()
 
 const checkingUpdate = ref(false)
-const versionLabel = ref('')
+const { versionInfo, loadBackendVersion } = useBackendVersion()
+const versionLabel = computed(() => versionInfo.value.version || '')
 
 // 开启时立刻演示一次，方便确认手机的声音/震动是否正常
 function onScanSoundChange(value) {
@@ -482,15 +484,6 @@ function onScanVibrateChange(value) {
   }
 }
 
-async function loadVersion() {
-  try {
-    const res = await fetch('/api/util/version')
-    if (!res.ok) return
-    const data = await res.json()
-    versionLabel.value = data.version || ''
-  } catch { /* 离线时忽略 */ }
-}
-
 async function handleCheckUpdate() {
   checkingUpdate.value = true
   try {
@@ -500,7 +493,7 @@ async function handleCheckUpdate() {
   }
 }
 
-const { accentColor, setAccent, resetAccent: resetAccentColor } = useAccentColor()
+const { accentColor, setAccent, resetAccent: resetAccentColor, loadFromServer, settings: bgSettings } = useAccentColor()
 const { showScrollCat, setShowScrollCat } = useScrollCat()
 const accentSaved = ref('')
 
@@ -713,6 +706,7 @@ async function saveAppearance() {
       filter: bgFilter.value,
       strength: bgFilterStrength.value,
     }
+    bgSettings.value = { ...bgSettingsSaved.value, accent_color: accentColor.value }
     accentSaved.value = accentColor.value
     // 新上传的图片默认启用；仅改参数时沿用当前开关状态
     if (uploadedNew) hasCustomBg.value = true
@@ -761,6 +755,7 @@ async function resetBg() {
     bgFilter.value = 'none'
     bgFilterStrength.value = 0
     bgSettingsSaved.value = { body_opacity: 1, filter: 'none', strength: 0 }
+    bgSettings.value = { ...bgSettingsSaved.value, accent_color: accentSaved.value }
     message.success('已恢复默认背景')
   } catch (e) {
     message.error('操作失败')
@@ -773,8 +768,8 @@ const FIELD_META = {
   'zmq_auto': { label: '实时数据自动启停', desc: '有 WebSocket 连接时自动启动当前配置的实时数据源，无连接超时后自动停止' },
   'zmq_auto_kill_timedelta': { label: '自动停止延迟', desc: '所有 WebSocket 断开后等待此分钟数，再终止实时数据进程' },
   'realtime.source': { label: '实时数据源', desc: 'EXMQ 走 MQTT；UDP 直接接收 RCS 监控流（封锁区/机器人状态，无需 MQTT 账号）；ZeroMQ 仅用于兼容旧 3.x 系统', hint: 'exmq / udp / zeromq' },
-  'EXMQ.host': { label: 'EXMQ 地址', desc: 'EXMQ MQTT broker 的主机名或 IP' },
-  'EXMQ.port': { label: 'EXMQ 端口', desc: 'EXMQ MQTT broker 端口', hint: '默认 32106' },
+  'EXMQ.host': { label: 'EXMQ 地址', desc: 'EXMQ MQTT broker 的主机名或 IP。在 ops → 系统维护 → 服务运维 → 中间件服务 → EMQX 服务集群 处开启外部端口，再查看网络拓扑 tcp-default 的外部访问地址，填到这里', hint: 'ops 网络拓扑 tcp-default 的外部访问地址' },
+  'EXMQ.port': { label: 'EXMQ 端口', desc: 'EXMQ MQTT broker 端口', hint: '与 tcp-default 外部访问地址的端口一致，默认 32106' },
   'EXMQ.username': { label: 'EXMQ 用户名', desc: 'MQTT 登录用户名' },
   'EXMQ.password': { label: 'EXMQ 密码', desc: 'MQTT 登录密码，本机明文可见，远程隐藏' },
   'EXMQ.topic': { label: 'EXMQ 订阅主题', desc: '机器人状态 topic 通配符', hint: 'pubmsg/amr/#' },
@@ -980,7 +975,7 @@ const KEY_SUBCATEGORY = {
 const SUBCATEGORY_META = {
   'RCS Portal': { order: 0, desc: 'Portal 登录地址、账号与默认地图' },
   '实时数据': { order: 1, desc: '机器人实时状态源与自动启停策略' },
-  'EXMQ (MQTT)': { order: 2, desc: 'RCS 4.x 机器人状态消息队列' },
+  'EXMQ (MQTT)': { order: 2, desc: 'RCS 4.x 机器人状态消息队列；地址取自 ops 网络拓扑 tcp-default 的外部访问地址' },
   '监控数据UDP': { order: 3, desc: 'RCS 监控服务的 RCS$ 报文：封锁区、机器人状态/路径与有效车数' },
 
   'Web 服务': { order: 10, desc: 'HTTP 监听地址、端口与进程数' },
@@ -1384,19 +1379,19 @@ function formatValue(v) {
 
 onMounted(async () => {
   loadConfig()
-  loadVersion()
+  loadBackendVersion().catch(() => {})
 
-  // Always check server background settings (independent of local toggle)
-  try {
-    const res = await fetch('/api/util/background/settings')
-    if (res.ok) {
-      const s = await res.json()
-      bgBodyOpacity.value = s.body_opacity ?? 1
-      bgFilter.value = s.filter ?? 'none'
-      bgFilterStrength.value = s.strength ?? s.blur ?? 0
-      bgSettingsSaved.value = { body_opacity: bgBodyOpacity.value, filter: bgFilter.value, strength: bgFilterStrength.value }
-    }
-  } catch { /* no server bg */ }
+  // 背景设置与 App/主题共用同一次请求
+  await loadFromServer()
+  const s = bgSettings.value || {}
+  bgBodyOpacity.value = s.body_opacity ?? 1
+  bgFilter.value = s.filter ?? 'none'
+  bgFilterStrength.value = s.strength ?? s.blur ?? 0
+  bgSettingsSaved.value = {
+    body_opacity: bgBodyOpacity.value,
+    filter: bgFilter.value,
+    strength: bgFilterStrength.value,
+  }
 
   // settings 接口总会返回默认值，因此用图片加载结果判断是否存在可用背景
   const probe = new Image()

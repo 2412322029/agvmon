@@ -48,6 +48,8 @@ import ShellPanel from './components/ShellPanel.vue';
 import AiFab from './components/AiFab.vue';
 import ProjectSetupWizard from './components/ProjectSetupWizard.vue';
 import { currentProjectName, openSetupWizard } from './composables/projectSetup';
+import { loadProjectStatus } from './composables/projectStatus';
+import { useBackendVersion } from './composables/backendVersion';
 import { applyBodyBg } from './composables/bg';
 import { useAccentColor } from './composables/theme';
 import { sendPagePath } from './composables/gossipNotif';
@@ -76,24 +78,16 @@ onMounted(() => document.addEventListener('keydown', onGlobalKeydown));
 onUnmounted(() => document.removeEventListener('keydown', onGlobalKeydown));
 const buildTime = __BUILD_TIME__ || "null";
 const REPO = 'https://github.com/2412322029/agvmon';
-const backendVersion = ref("");
-const backendGitHash = ref("");
+const { versionInfo, loadBackendVersion } = useBackendVersion();
+const backendVersion = computed(() => versionInfo.value.version || '');
+const backendGitHash = computed(() => versionInfo.value.git_hash || '');
+loadBackendVersion().catch(() => {});
 const router = useRouter();
 const route = useRoute();
 // 必须早于下方带 immediate 的路由 watcher 声明，否则回调里访问会触发 TDZ
 const mobileMenuOpen = ref(false);
 const clicktimes = ref(Number(localStorage.getItem('clicktimes')) || 3);
 const darkMode = ref(localStorage.getItem('dark_mode') === 'true');
-
-async function fetchBackendVersion() {
-  try {
-    const resp = await fetch("/api/util/version");
-    const data = await resp.json();
-    backendVersion.value = data.version || "";
-    backendGitHash.value = data.git_hash || "";
-  } catch {}
-}
-fetchBackendVersion();
 
 function scrollToTop(e) {
   e?.preventDefault?.();
@@ -412,12 +406,9 @@ onMounted(() => {
 // 读取当前项目；首次启用项目级配置且尚未初始化时自动打开引导
 onMounted(async () => {
   try {
-    const resp = await fetch('/api/projects', { cache: 'no-store' });
-    if (!resp.ok) return; // 远程非白名单来源没有项目管理权限
-    const data = await resp.json();
-    if (data.message !== 'success') return;
-    currentProjectName.value = data.current?.name || '';
-    if (data.needs_setup) openSetupWizard();
+    const data = await loadProjectStatus();
+    // 非白名单来源只能看项目名，不能改配置，别把引导弹窗硬塞给它们
+    if (data.needs_setup && data.can_manage) openSetupWizard();
   } catch {
     /* 项目接口不可用时按普通模式运行 */
   }

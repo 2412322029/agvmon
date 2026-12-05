@@ -1,3 +1,5 @@
+import { useAccentColor } from './theme'
+
 const FILTER_MAP = {
   none:        () => '',
   blur:        (s) => `blur(${s || 0}px)`,
@@ -14,10 +16,9 @@ export async function applyBodyBg(overrides = {}, { bustCache } = {}) {
 
   let settings = overrides
   if (!Object.keys(overrides).length) {
-    try {
-      const res = await fetch('/api/util/background/settings')
-      if (res.ok) settings = await res.json()
-    } catch { settings = {} }
+    const { settings: shared, loadFromServer } = useAccentColor()
+    await loadFromServer()
+    settings = shared.value || {}
   }
 
   const cbg = document.getElementById('cbg')

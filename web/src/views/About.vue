@@ -50,7 +50,12 @@
               <span class="status-dot" />
               {{ statusLabel }}
             </span>
-            <span class="status-ver">v{{ backendVersion.version || '—' }}</span>
+            <div class="status-actions">
+              <span class="status-ver">v{{ backendVersion.version || '—' }}</span>
+              <n-button size="tiny" quaternary circle :loading="sysLoading" title="刷新" @click="loadSystem(true)">
+                <template #icon><n-icon :component="ReloadOutlined" /></template>
+              </n-button>
+            </div>
           </div>
 
           <div class="status-uptime">
@@ -74,6 +79,14 @@
             <div class="status-cell">
               <span>架构</span>
               <b>{{ sysInfo.machine || '—' }}</b>
+            </div>
+          </div>
+
+          <div v-if="memComponents.length" class="status-procs">
+            <div class="status-procs-label">内存构成</div>
+            <div v-for="item in memComponents" :key="item.key" class="status-proc">
+              <span class="status-proc-name">{{ item.label }}</span>
+              <b>{{ formatRss(item.mb) }}</b>
             </div>
           </div>
 
@@ -402,15 +415,17 @@ import {
   GithubOutlined,
   LinkOutlined,
   MonitorOutlined,
+  ReloadOutlined,
   RobotOutlined,
   RocketOutlined,
   SafetyCertificateOutlined,
   TeamOutlined,
   ThunderboltOutlined,
 } from '@vicons/antd'
-import { NIcon } from 'naive-ui'
+import { NButton, NIcon } from 'naive-ui'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useAccentColor } from '../composables/theme'
+import { useBackendVersion } from '../composables/backendVersion'
 
 const REPO = 'https://github.com/2412322029/agvmon'
 const HISTORY_PREVIEW = 8
@@ -419,10 +434,11 @@ const { accentColor, loadFromServer } = useAccentColor()
 loadFromServer()
 
 // ── 服务信息 ──────────────────────────────────────────────────────────
-const backendVersion = ref({ version: '', build_time: '', git_hash: '' })
+const { versionInfo: backendVersion, loadBackendVersion } = useBackendVersion()
 const sysInfo = ref({})
 const sysFetchedAt = ref(0)
 const sysState = ref('loading') // loading | online | error
+const sysLoading = ref(false)
 const nowTick = ref(Date.now())
 
 const statusLabel = computed(() => {
@@ -464,7 +480,8 @@ const buildLine = computed(() => {
 let sysPollTimer = null
 let tickTimer = null
 
-async function loadSystem() {
+async function loadSystem(manual = false) {
+  if (manual) sysLoading.value = true
   try {
     const res = await fetch('/api/util/system')
     if (!res.ok) throw new Error(String(res.status))
@@ -473,7 +490,18 @@ async function loadSystem() {
     sysState.value = 'online'
   } catch {
     sysState.value = 'error'
+  } finally {
+    if (manual) sysLoading.value = false
   }
+}
+
+// ── 服务进程 ──────────────────────────────────────────────────────────
+const memComponents = computed(() => sysInfo.value.memory_components || [])
+
+function formatRss(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  return `${n.toFixed(1).replace(/\.0$/, '')} MB`
 }
 
 // ── 章节导航 ──────────────────────────────────────────────────────────
@@ -712,15 +740,9 @@ function shortTime(time) {
 
 // ── 生命周期 ──────────────────────────────────────────────────────────
 onMounted(async () => {
+  loadBackendVersion().catch(() => {})
   try {
-    const [versionRes, historyRes] = await Promise.all([
-      fetch('/api/util/version'),
-      fetch('/api/util/changelog'),
-    ])
-    if (versionRes.ok) {
-      const data = await versionRes.json()
-      if (data && !data.error) backendVersion.value = data
-    }
+    const historyRes = await fetch('/api/util/changelog')
     if (historyRes.ok) {
       const data = await historyRes.json()
       gitHistory.value = Array.isArray(data) ? data : []
@@ -1032,6 +1054,12 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+.status-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .status-uptime {
   margin: 15px 0 14px;
   padding-bottom: 14px;
@@ -1102,6 +1130,52 @@ onUnmounted(() => {
   height: 100%;
   border-radius: inherit;
   transition: width 0.45s ease, background 0.3s ease;
+}
+
+.status-procs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--n-border-color);
+}
+
+.status-procs-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--n-text-color-3);
+}
+
+.status-proc {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+}
+
+.status-proc-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--n-text-color-2);
+}
+
+.status-proc-name em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--n-text-color-3);
+}
+
+.status-proc b {
+  font-weight: 600;
+  color: var(--n-text-color-1);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .status-build {
@@ -1346,6 +1420,7 @@ onUnmounted(() => {
   background: var(--n-color);
 }
 
+/* ═══════════════ 系统进程 ═══════════════ */
 /* ═══════════════ 功能地图 ═══════════════ */
 .module-grid {
   display: grid;

@@ -25,6 +25,12 @@ import paho.mqtt.client as mqtt
 from util.codec.dataparse import AlarmType, AmrStatusType
 from util.core.config import cfg, r
 from util.core.process import pid_is_running
+from util.core.realtime_keys import (
+    get_robot_map,
+    normalize_map,
+    project_tag,
+    set_robot_map,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -90,11 +96,8 @@ def _to_str(value, default: str = "") -> str:
 
 
 def get_rdstag() -> str:
-    """与 zeromq.py / rcmsapi.py 保持一致的 Redis key 前缀。"""
-    host = _to_str(cfg.get("rcms.host"))
-    if "://" in host:
-        host = host.split("://", 1)[1]
-    return host.replace(":", "-")
+    """实时数据 Redis 第一层前缀：当前项目 id。"""
+    return project_tag()
 
 
 @lru_cache(maxsize=1024)
@@ -488,11 +491,17 @@ def Exmq_info_update(
             return
 
         status = normalize_status(payload, topic=topic)
-        r.hset(f"{rdstag}:ROBOT_STATUS", robot_id, orjson.dumps(status))
+        map_code = normalize_map(status.get("map_code"))
+        previous_map = get_robot_map(robot_id, rdstag)
+        if previous_map and previous_map != map_code:
+            # 车辆换图后清掉旧地图的同 id 记录，避免广播时两边的快照打架
+            r.hdel(f"{rdstag}:{previous_map}:ROBOT_STATUS", robot_id)
+        r.hset(f"{rdstag}:{map_code}:ROBOT_STATUS", robot_id, orjson.dumps(status))
+        set_robot_map(robot_id, map_code, rdstag)
         with _counter_lock:
             msg_dict["ROBOT_STATUS"] += 1
 
-        path_key = f"{rdstag}:ROBOT_PATH:{robot_id}"
+        path_key = f"{rdstag}:{map_code}:ROBOT_PATH:{robot_id}"
         if "path" in payload:
             path_items = payload.get("path")
             if isinstance(path_items, list) and path_items:

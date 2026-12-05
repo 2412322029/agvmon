@@ -13,6 +13,12 @@ import zmq
 
 from util.core.config import cfg, r
 from util.core.process import pid_is_running
+from util.core.realtime_keys import (
+    get_robot_map,
+    normalize_map,
+    project_tag,
+    set_robot_map,
+)
 from util.codec.dataparse import Robot_msg_decode
 from util.net.rcms_api import RcmsApi
 from util.codec.xml2json import safe_lxml_parse
@@ -158,7 +164,21 @@ class ZeroMQSubscriber:
             logger.error(f"关闭订阅者错误: {e}")
 
 
-rdstag = cfg.get("rcms.host").split("://")[1].replace(":", "-")
+def _content_map(content) -> str:
+    """从 ZeroMQ 消息内容里提取地图代码，取不到时回退默认地图。"""
+    if not isinstance(content, dict):
+        return ""
+    for key in ("map_code", "mapCode", "map"):
+        value = content.get(key)
+        if value:
+            return str(value)
+    robot = content.get("Robot")
+    if isinstance(robot, dict):
+        for key in ("map_code", "mapCode", "map"):
+            value = robot.get(key)
+            if value:
+                return str(value)
+    return ""
 
 
 def Map_info_update(
@@ -166,7 +186,7 @@ def Map_info_update(
 ):
     """更新地图信息"""
     # Check if another instance is already running
-    rdstag = cfg.get("rcms.host").split("://")[1].replace(":", "-")
+    rdstag = project_tag()
     program_info_key = f"{rdstag}:program_info"
 
     # 创建停止事件
@@ -197,7 +217,7 @@ def Map_info_update(
             # 实时进程只需要 RCS 列表，不需要完整拓扑地图
             api.build_from_cache(include_map=False)
 
-        rdstag = cfg.get("rcms.host").split("://")[1].replace(":", "-")
+        rdstag = project_tag()
         message_count = 0
 
         # 创建一个线程定期将程序信息写入Redis
@@ -239,28 +259,35 @@ def Map_info_update(
                 )
             count = msg_dict.get(msg_type, 0)
             msg_dict.update({msg_type: count + 1})
+            map_code = normalize_map(_content_map(content))
             if msg_type == "ROBOT_STATUS":
-                # key=content.get("Robot", {}).get("Id", -1),
+                rid = str(content.get("RobotId", "-1"))
+                previous_map = get_robot_map(rid, rdstag)
+                if previous_map and previous_map != map_code:
+                    r.hdel(f"{rdstag}:{previous_map}:ROBOT_STATUS", rid)
                 r.hset(
-                    f"{rdstag}:{msg_type}",
-                    key=content.get("RobotId", "-1"),
+                    f"{rdstag}:{map_code}:{msg_type}",
+                    key=rid,
                     value=orjson.dumps(content),
                 )
+                set_robot_map(rid, map_code, rdstag)
             elif msg_type == "ROBOT_PATH" or msg_type == "TRP_BLOCK_CELL":
                 rid = content.get("RobotId", "-1")
                 r.set(
-                    f"{rdstag}:{msg_type}:{rid}", value=orjson.dumps(content), ex=5
+                    f"{rdstag}:{map_code}:{msg_type}:{rid}",
+                    value=orjson.dumps(content),
+                    ex=5,
                 )  # , ex=5
             elif msg_type == "TASK_INFO_REQ":
                 rid = content.get("RobotId", "-1")
                 r.set(
-                    f"{rdstag}:{msg_type}:{rid}", value=orjson.dumps(content), ex=2
+                    f"{rdstag}:{map_code}:{msg_type}:{rid}",
+                    value=orjson.dumps(content),
+                    ex=2,
                 )  # , ex=5
-            elif (
-                msg_type == "BLOCK_CELL"
-                or msg_type == "CHARGE_INFO"
-                or msg_type == "VALID_ROBOT_NUM"
-            ):
+            elif msg_type == "BLOCK_CELL" or msg_type == "VALID_ROBOT_NUM":
+                r.set(f"{rdstag}:{map_code}:{msg_type}", value=orjson.dumps(content))
+            elif msg_type == "CHARGE_INFO":
                 r.set(f"{rdstag}:{msg_type}", value=orjson.dumps(content))
             # elif msg_type == "TASK_INFO_REQ":
             #     r.hset(f"{rdstag}:{msg_type}", key=content.get("@ReqCode"), value=json.dumps(content), ex=60*5)
@@ -313,6 +340,7 @@ def Map_info_update(
 
 
 def removekey():
+    rdstag = project_tag()
     keys_to_delete = []
     for key in r.scan_iter(match=f"{rdstag}:*"):
         keys_to_delete.append(key)
