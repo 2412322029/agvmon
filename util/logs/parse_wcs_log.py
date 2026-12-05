@@ -18,7 +18,7 @@ import httpx
 
 from util.codec.agv_protocol_parser import AGVProtocolParser
 from util.core.config import cfg
-from util.core.paths import DATA_DIR
+from util.core.projects import project_data_dir
 
 logger = logging.getLogger(__name__)
 _parser = AGVProtocolParser()
@@ -32,7 +32,7 @@ PATTERN = re.compile(
     r"result\s*=\s*'([^']*)'"
 )
 
-WCSLOG_DIR = os.path.join(DATA_DIR, "wcslog")
+WCSLOG_DIR = str(project_data_dir() / "wcslog")
 MAX_FILE_SIZE = 15 * 1024 * 1024  # 15 MB
 MAX_FILES = 20
 

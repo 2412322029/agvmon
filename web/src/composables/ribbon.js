@@ -80,8 +80,13 @@ export function ribbon(ti = 5) {
     return col
   }
   function line(p) {
-    t = p + (random() * 2 - 1.1) * f;
-    return (t > height || t < 0) ? line(p) : t;
+    // 原来的实现用递归重采样，随机游走连续越界时会直接爆栈并中断后续 mounted 钩子；
+    // 改成有上限的循环，兜底夹在画布范围内。
+    for (let i = 0; i < 100; i++) {
+      t = p + (random() * 2 - 1.1) * f;
+      if (t <= height && t >= 0) return t;
+    }
+    return m.max(0, m.min(height, p));
   }
 
   document.onclick = redraw;

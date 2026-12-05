@@ -2,22 +2,17 @@ import asyncio
 import functools
 import json
 import logging
-import os
-import pathlib
 import re
 from datetime import datetime
 
 import httpx
 
 from util.core.config import cfg
-from util.core.paths import DATA_DIR
+from util.core.projects import cache_root
 from util.net.rcs4_api import Rcs4Api
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger()
-cache_path = pathlib.Path(os.path.join(DATA_DIR, "cache"))
-if not cache_path.exists():
-    cache_path.mkdir()
 
 
 def _map_task_status_filter(status) -> str:
@@ -115,10 +110,11 @@ class RcsWebApi:
         self.api4 = Rcs4Api(
             host=self.host, username=self.username, password=self.password
         )
-        host_part = str(cfg.get("rcms.host") or self.host).split("://", 1)[-1]
-        self.current_cache_path = cache_path / host_part.replace(".", "_").replace(
-            ":", "-"
-        )
+
+    @property
+    def current_cache_path(self):
+        """当前项目的缓存目录（扁平结构，跟随项目切换）。"""
+        return cache_root()
 
     async def __aenter__(self):
         self._init_client()

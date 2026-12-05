@@ -9,7 +9,7 @@ Portal 页面数据分别来自：
 - ``carrier/boxType``  → ``/rcs/rcms/web/boxTypeInfo/page``
 - ``carrier/carrierType`` → ``/rcs/rcms/web/carrierType/page``
 
-缓存到 ``util/data/cache/<host>/store/<kind>.json``，供服务面板刷新、建模读取：
+缓存到 ``projects/<项目 id>/cache/store/<kind>.json``，供服务面板刷新、建模读取：
 
 - ``GET  /api/store_cache/status``        缓存状态（条数 / 时间 / 是否可回源）
 - ``GET  /api/store_cache/data``          读取缓存原文（kind=binType|bin|rack|...）
@@ -29,8 +29,9 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from backend.api.json_topology import _host_dir_name, _rcs_reachable
+from backend.api.json_topology import _rcs_reachable
 from util.core.config import cfg
+from util.core.projects import cache_root as project_cache_root
 from util.net.rcs4_api import Rcs4Api
 from util.net.rcs_monitor_mqtt import get_binding_feed
 
@@ -39,7 +40,6 @@ logger = logging.getLogger(__name__)
 store_cache_router = APIRouter(prefix="/store_cache", tags=["store_cache"])
 
 _BASE = pathlib.Path(__file__).parent.parent.parent
-_CACHE_ROOT = _BASE / "util" / "data" / "cache"
 _META_NAME = "meta.json"
 
 # kind → 缓存文件与回源方法（global=True 表示接口不按地图过滤）
@@ -95,8 +95,15 @@ def _get_api4() -> Rcs4Api:
     return _API4
 
 
+def _display_path(path: pathlib.Path) -> str:
+    try:
+        return path.relative_to(_BASE).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def _store_dir() -> pathlib.Path:
-    return _CACHE_ROOT / _host_dir_name() / "store"
+    return project_cache_root() / "store"
 
 
 def _cache_path(kind: str) -> pathlib.Path:
@@ -169,7 +176,7 @@ def get_store_cache_status():
     meta = _read_meta()
     return {
         "host": _configured_host_label(),
-        "cacheDir": _store_dir().relative_to(_BASE).as_posix(),
+        "cacheDir": _display_path(_store_dir()),
         "refreshedAt": meta.get("refreshedAt") or "",
         "mapCodes": meta.get("mapCodes") or [],
         "items": [_describe_kind(kind, meta) for kind in _KINDS],
@@ -387,5 +394,5 @@ def refresh_store_cache(
         "counts": counts,
         "errors": errors,
         "refreshedAt": refreshed_at,
-        "cacheDir": _store_dir().relative_to(_BASE).as_posix(),
+        "cacheDir": _display_path(_store_dir()),
     }

@@ -64,12 +64,6 @@ Media_Type_Map = {
     ".rar": "application/x-rar-compressed",
     ".7z": "application/x-7z-compressed",
 }
-download_path = (
-    pathlib.Path(__file__).parent.parent.parent / "util" / "data" / "download"
-)
-# print(f"download_path: {download_path}")
-if not download_path.exists():
-    download_path.mkdir(parents=True)
 
 
 def json_response(error, code=202):
@@ -139,22 +133,6 @@ async def list_dir(id: str = Body(...), path: str = Body(".")):
     except Exception as e:
         return {"success": False, "error": str(e)}
     return {"data": ls_output, "success": True}
-
-
-@DeprecationWarning
-@agv_web_router.get("/download")
-async def download_file(id: str, filepath: str):
-    """下载文件到本地（保留原有功能）"""
-    ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
-    if not ssh_manager:
-        return {"success": False, "error": "连接失败, id不存在"}
-    if not _ssh.validate_remote_path(filepath):
-        return {"success": False, "error": f"无效的路径: {filepath}"}
-    try:
-        await ssh_manager.download_file(filepath, download_path)
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-    return {"message": "下载成功", "success": True}
 
 
 @agv_web_router.post("/stream_download")
@@ -239,25 +217,6 @@ async def get_download_info():
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
     return {"downloads": downloads, "count": len(downloads)}
-
-
-@agv_web_router.get("/yuv2pngfile")
-async def yuv2pngfile(filename):
-    """
-    将本地 YUV 文件转换为 PNG 并流式返回
-    :param filename: 已下载到本地的 YUV 文件名（不含路径）
-    :return: PNG 图像流
-    """
-    from util.codec.yuv2png import y_only_to_rgb_stream
-
-    if not filename.endswith(".yuv"):
-        return json_response(error=f"仅支持yuv文件格式: {filename}")
-    if not _ssh.validate_local_path(filename) or "/" in filename or "\\" in filename:
-        return json_response(error=f"无效的路径: {filename}")
-    file = download_path / filename
-    if not file.exists():
-        return json_response(error=f"文件不存在: {filename}")
-    return StreamingResponse(y_only_to_rgb_stream(file), media_type="image/png")
 
 
 @agv_web_router.post("/remote_file_view")

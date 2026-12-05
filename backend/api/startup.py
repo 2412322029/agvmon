@@ -120,6 +120,20 @@ def setup_startup_event(app: FastAPI):
         # Clean up expired files on startup
         cleanup_expired_files()
 
+        # 项目级配置：首次启用时把当前 config.toml 迁移为默认项目（名称为
+        # 默认项目），并注册保存钩子，之后任何配置保存都会同步到当前项目文件。
+        try:
+            from util.core.projects import ensure_projects
+
+            index = ensure_projects()
+            logging.getLogger("agvmon.startup").info(
+                "项目配置已就绪：当前项目 id=%s，共 %d 个项目",
+                index.get("current_id"),
+                len(index.get("projects") or []),
+            )
+        except Exception:
+            logging.getLogger("agvmon.startup").exception("项目配置初始化失败，按单一 config.toml 运行")
+
         # 老安装的 config.toml 里没有新增的 [ai] 段，设置页会整个看不到「AI 助手」分区；
         # 这里按默认值补齐（只补缺，不覆盖用户已写的值）。
         try:
@@ -143,9 +157,8 @@ def setup_startup_event(app: FastAPI):
         # 只刷新轻量缓存；完整拓扑地图按需加载，避免重复解析大 JSON
         rapi.build_from_cache(include_map=False)
 
-        # 封锁区由实时数据进程提供：source=exmq 时按 rcms.monitor_udp_interval
-        # 周期性通过 UDP 采样，source=udp 时由该进程常驻接收（见
-        # util/net/rcs_udp_monitor.py），这里不再常驻监听。
+        # 封锁区由前端「刷新封锁区」按钮触发一次 UDP 采样（source=exmq），
+        # 或由 source=udp 的常驻进程持续接收；这里不再定时采样或常驻监听。
 
         # 启动 gossip 节点（独立线程）
         threading.Thread(

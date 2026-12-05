@@ -2,6 +2,7 @@
 import {
   ApiOutlined,
   ApartmentOutlined,
+  AppstoreOutlined,
   CodeOutlined,
   ControlFilled,
   ExceptionOutlined,
@@ -45,6 +46,8 @@ import { useRoute, useRouter } from 'vue-router';
 import GossipNotifToast from './components/GossipNotifToast.vue';
 import ShellPanel from './components/ShellPanel.vue';
 import AiFab from './components/AiFab.vue';
+import ProjectSetupWizard from './components/ProjectSetupWizard.vue';
+import { currentProjectName, openSetupWizard } from './composables/projectSetup';
 import { applyBodyBg } from './composables/bg';
 import { useAccentColor } from './composables/theme';
 import { sendPagePath } from './composables/gossipNotif';
@@ -321,6 +324,12 @@ const menuOptions = computed(() => [
     ]
   },
   {
+    label: '项目配置',
+    key: '/projects',
+    icon: renderIcon(AppstoreOutlined),
+    onClick: () => router.push('/projects')
+  },
+  {
     label: "设置",
     key: "/setting",
     icon: renderIcon(SettingOutlined),
@@ -400,6 +409,20 @@ onMounted(() => {
   window.addEventListener('resize', updateIsMobile);
 });
 
+// 读取当前项目；首次启用项目级配置且尚未初始化时自动打开引导
+onMounted(async () => {
+  try {
+    const resp = await fetch('/api/projects', { cache: 'no-store' });
+    if (!resp.ok) return; // 远程非白名单来源没有项目管理权限
+    const data = await resp.json();
+    if (data.message !== 'success') return;
+    currentProjectName.value = data.current?.name || '';
+    if (data.needs_setup) openSetupWizard();
+  } catch {
+    /* 项目接口不可用时按普通模式运行 */
+  }
+});
+
 // 组件卸载时移除事件监听器
 onUnmounted(() => {
   window.removeEventListener('resize', updateIsMobile);
@@ -419,10 +442,24 @@ onUnmounted(() => {
           <div v-if="!isMobile" class="desktop-menu">
             <NMenu mode="horizontal" :options="menuOptions" :value="currentRoute" @update:value="handleUpdateValue"
               style="height: 60px; line-height: 60px;align-items: center;" responsive :indent="18" />
+            <span
+              v-if="currentProjectName && route.path !== '/projects'"
+              class="project-pill"
+              :title="`当前项目：${currentProjectName}`"
+            >
+              <span class="project-pill-dot" />
+              {{ currentProjectName }}
+            </span>
           </div>
           <!-- 移动端显示当前页面 + 抽屉菜单 -->
           <div v-else class="mobile-menu">
-            <span class="mobile-title">{{ route.meta.disc || 'AGVmon' }}</span>
+            <div class="mobile-menu-title">
+              <span class="mobile-title">{{ route.meta.disc || 'AGVmon' }}</span>
+              <span
+                v-if="currentProjectName && route.path !== '/projects'"
+                class="project-pill mobile"
+              >{{ currentProjectName }}</span>
+            </div>
             <NButton
               quaternary
               circle
@@ -445,7 +482,7 @@ onUnmounted(() => {
             <template #header>
               <div class="mobile-drawer-head">
                 <span class="mobile-drawer-title">AGVmon</span>
-                <span class="mobile-drawer-sub">{{ route.meta.disc || '' }}</span>
+                <span class="mobile-drawer-sub">{{ route.meta.disc || '' }}<template v-if="currentProjectName"> · {{ currentProjectName }}</template></span>
               </div>
             </template>
             <NMenu
@@ -500,6 +537,8 @@ onUnmounted(() => {
 
         <!-- 全局终端面板 — 所有页面共享 -->
         <ShellPanel ref="shellPanelRef" v-if="shellStore.enabled.value" />
+        <!-- 项目首次配置引导（未初始化时自动弹出，也可从项目页手动打开） -->
+        <ProjectSetupWizard />
         <!-- 全局悬浮 AI 对话（AI 助手页面自身不重复显示） -->
         <AiFab />
       </n-dialog-provider>
@@ -729,6 +768,59 @@ a {
   transition: all 0.3s ease;
 }
 
+.mobile-menu-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.project-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 190px;
+  margin-right: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #18a058;
+  background: rgba(24, 160, 88, 0.1);
+  border: 1px solid rgba(24, 160, 88, 0.22);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-pill.mobile {
+  margin-right: 0;
+  padding: 2px 8px;
+  max-width: 120px;
+  font-size: 11px;
+}
+
+.project-pill-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #18a058;
+}
+
+[data-theme="dark"] .project-pill {
+  color: #4fd08a;
+  background: rgba(24, 160, 88, 0.16);
+  border-color: rgba(24, 160, 88, 0.3);
+}
+
+[data-theme="dark"] .project-pill-dot {
+  background: #4fd08a;
+}
+
 .mobile-title {
   min-width: 0;
   overflow: hidden;
@@ -774,6 +866,14 @@ a {
 
 .desktop-menu {
   width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.desktop-menu :deep(.n-menu) {
+  flex: 1;
+  min-width: 0;
 }
 
 /* Smooth transitions for menu interactions */

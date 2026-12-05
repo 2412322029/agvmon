@@ -1,18 +1,17 @@
 <script setup>
-import { NButton, NCard, NCheckbox, NResult, useMessage } from 'naive-ui'
+import { NButton, NCard, NResult, useMessage } from 'naive-ui'
 import { ref } from 'vue'
 
 const loading = ref(false)
 const result = ref(null)
-const useFakeData = ref(false)
 const message = useMessage()
 
 const buildFromRaw = async () => {
   loading.value = true
   result.value = null
-  
+
   try {
-    const url = `/api/rcms/build_from_raw?fake=${useFakeData.value}`
+    const url = '/api/rcms/build_from_raw'
     const response = await fetch(url)
     const data = await response.json()
     
@@ -37,11 +36,7 @@ const buildFromRaw = async () => {
     <NCard title="Build from Raw" :bordered="false" style="max-width: 800px; margin: 0 auto;">
       <div class="content">
         <p>Click the button below to build RCMS data from raw source.</p>
-        
-        <div class="options">
-          <NCheckbox v-model:checked="useFakeData">Use fake data</NCheckbox>
-        </div>
-        
+
         <NButton 
           type="primary" 
           @click="buildFromRaw" 

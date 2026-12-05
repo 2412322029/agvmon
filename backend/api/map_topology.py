@@ -1,7 +1,7 @@
 """AGV 拓扑地图 XML 接口。
 
-RCMS 导出的 MapCfg 拓扑地图（<PointInfo> 节点 + <NeighbInfo> 邻接段）一般下载在
-``util/data/download/`` 下，本模块只负责「列出 + 取原文」：
+RCMS 导出的 MapCfg 拓扑地图（<PointInfo> 节点 + <NeighbInfo> 邻接段）放在
+``util/data/map/`` 下，本模块只负责「列出 + 取原文」：
 
 - ``GET /api/map_topology/list``        列出可用的拓扑地图 XML
 - ``GET /api/map_topology/raw/{name}``  读取指定 XML 原文（application/xml）
@@ -24,7 +24,6 @@ map_topology_router = APIRouter(prefix="/map_topology", tags=["map_topology"])
 _BASE = pathlib.Path(__file__).parent.parent.parent
 # 地图 XML 的候选目录（按优先级）
 _MAP_DIRS = (
-    _BASE / "util" / "data" / "download",
     _BASE / "util" / "data" / "map",
 )
 # 单文件上限，避免误把超大文件当拓扑地图

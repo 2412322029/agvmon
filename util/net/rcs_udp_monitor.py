@@ -3,9 +3,9 @@
 现场 RCS 4.4 的封锁区不在 MQTT 中，而由监控服务通过 UDP ``RCS$`` 报文
 （默认 8990）下发。本模块提供两种使用方式：
 
-- 周期采样：EXMQ 实时进程运行期间按 ``rcms.monitor_udp_interval`` 秒
-  （连续收不到报文时指数退避，最长 120 秒）注册一次接收端，短暂采集
-  ``type=300`` 的封锁区报文后关闭 socket（不长期占用监听端口）。
+- 手动刷新：前端点“刷新封锁区”时注册一次接收端，短暂采集 ``type=300``
+  的封锁区报文后关闭 socket；结果写入 Redis（不设过期）并缓存到
+  ``projects/<项目 id>/data/block_cells.json``，EXMQ 模式下不再定时采样。
 - 常驻实时源（``[realtime] source = "udp"``）：``Udp_info_update`` 保持
   注册状态持续接收，把机器人状态/路径、有效车数、封锁区写入与 EXMQ /
   ZeroMQ 相同的 Redis key，作为不依赖 MQTT 的实时数据来源。
@@ -31,7 +31,7 @@ import orjson
 
 from util.codec.dataparse import AlarmType, AmrStatusType
 from util.core.config import cfg, r
-from util.core.paths import DATA_DIR
+from util.core.projects import cache_root, project_data_dir
 from util.core.process import pid_is_running
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 BLOCK_CELL_MESSAGE_TYPE = 300
 # RCS$ 报文不含车型（MonitorClient::ParseRobotStatus 也没有该字段），而地图监控
 # 要按机型类别决定是否显示举升/放下。车型基本不变，直接复用 RCS 机器人列表
-# 的磁盘缓存 util/data/cache/<host>/devicelist.json（与地图缓存同一套刷新：
+# 的磁盘缓存 projects/<项目 id>/cache/devicelist.json（与地图缓存同一套刷新：
 # 只有在地图监控里点“重新获取当前拓扑地图”时才回源），实时进程只读本地文件。
 ROBOT_TYPE_CACHE_NAME = "devicelist.json"
 ROBOT_TYPE_CHECK_SECONDS = 5.0
@@ -57,21 +57,15 @@ AREA_INFO_MESSAGE_TYPE = 301
 THROUGHPUT_MESSAGE_TYPE = 400
 
 DEFAULT_UDP_PORT = 8990
-# 每次采样时注册并接收的时长（秒）
+# 每次手动刷新时注册并接收的时长（秒）
 POLL_WINDOW_SECONDS = 3.0
-# 两次采样之间的默认间隔（秒），可用 rcms.monitor_udp_interval 覆盖
-DEFAULT_POLL_INTERVAL_SECONDS = 15.0
-MIN_POLL_INTERVAL_SECONDS = POLL_WINDOW_SECONDS + 2.0
-# 连续收不到报文时按指数退避拉长采样间隔，避免离线环境下持续产生无用 UDP
-# 流量；一旦收到报文立即恢复到配置的采样间隔。
-MAX_POLL_INTERVAL_SECONDS = 120.0
+# 手动刷新结果的磁盘缓存（项目数据目录）
+BLOCK_CELL_CACHE_NAME = "block_cells.json"
 # 采样窗口内重复注册的间隔（防止注册包丢失）
 REGISTER_RETRY_SECONDS = 1.5
 # 常驻实时源的重复注册间隔：保持监控服务持续向本端推送
 SOURCE_REGISTER_INTERVAL_SECONDS = 10.0
 REDIS_TTL_SECONDS = 8
-# 采样模式下快照至少保留到下一次采样，避免两次采样之间前端丢封锁区
-REDIS_TTL_MARGIN_SECONDS = 5.0
 # 常驻实时源：每个区域单独一个报文，需要在本端聚合；超过该时间未再出现
 # 的区域视为已解除封锁。
 BLOCK_CELL_STALE_SECONDS = 10.0
@@ -85,9 +79,6 @@ UNITS_PER_METER = 2000.0
 _UINT64_LIMIT = 1 << 64
 _SIGN64_LIMIT = 1 << 63
 
-_stop_event = threading.Event()
-_threads: dict[tuple[str, int], threading.Thread] = {}
-_thread_lock = threading.Lock()
 _last_error_log = 0.0
 # 复用同一个注册 ID，避免每轮采样在监控服务上堆积新的客户端
 _instance_id = str(uuid.uuid4()).upper()
@@ -105,7 +96,7 @@ def _config_target(require_enabled: bool = True) -> tuple[str, int] | None:
     """读取 UDP 监控服务地址；未启用或未配置时返回 None。
 
     ``require_enabled=False`` 供实时数据源使用：选择 ``source = "udp"`` 本身
-    就表示要接收，``rcms.monitor_udp_enabled`` 只约束 EXMQ 的周期采样。
+    就表示要接收，``rcms.monitor_udp_enabled`` 只约束 EXMQ 模式下的手动刷新。
     """
     host = str(cfg.get_with_reload("rcms.monitor_udp_host") or "").strip()
     enabled = cfg.get_with_reload("rcms.monitor_udp_enabled")
@@ -377,7 +368,10 @@ def _flag(value) -> bool:
 
 
 def _parse_block_message(body: bytes) -> tuple[str, list[dict]]:
-    """解析 RcsBlockCellMsg，返回 (mapCode, blocks)。"""
+    """解析 RcsBlockCellMsg，返回 (mapCode, blocks)。
+
+    只保留 blockType == 1 的区域，其他类型的封锁区不参与展示。
+    """
     map_code = ""
     blocks: list[dict] = []
     for field_no, wire, value in _pb_fields(body):
@@ -385,7 +379,10 @@ def _parse_block_message(body: bytes) -> tuple[str, list[dict]]:
             map_code = bytes(value).decode("utf-8", "ignore").strip("\x00")
         elif field_no == 4 and wire == 2:
             blocks.append(_parse_block(bytes(value)))
-    return map_code, [block for block in blocks if block.get("areaName")]
+    return map_code, [
+        block for block in blocks
+        if block.get("areaName") and block.get("blockType") == 1
+    ]
 
 
 def _parse_block(buf: bytes) -> dict:
@@ -432,24 +429,15 @@ def _parse_block(buf: bytes) -> dict:
     }
 
 
-def _poll_interval() -> float:
-    """采样间隔（秒），配置非法时回退默认值。"""
-    try:
-        interval = float(
-            cfg.get_with_reload("rcms.monitor_udp_interval")
-            or DEFAULT_POLL_INTERVAL_SECONDS
-        )
-    except (TypeError, ValueError):
-        interval = DEFAULT_POLL_INTERVAL_SECONDS
-    return max(interval, MIN_POLL_INTERVAL_SECONDS)
-
-
 def _publish_snapshot(
     rdstag: str,
     map_code: str,
     blocks: list[dict],
-    ttl: int = REDIS_TTL_SECONDS,
+    ttl: int | None = REDIS_TTL_SECONDS,
 ) -> None:
+    """写单张地图的封锁区快照；地图之间互不覆盖。"""
+    if not map_code:
+        return
     payload = {
         "mapCode": map_code,
         "timestamp": time.time(),
@@ -457,10 +445,11 @@ def _publish_snapshot(
     }
     try:
         encoded = orjson.dumps(payload)
-        if map_code:
+        # 手动刷新用 ttl=None：结果持久保留，Redis 重启后还有磁盘缓存兜底
+        if ttl is None:
+            r.set(f"{rdstag}:BLOCK_CELL:{map_code}", encoded)
+        else:
             r.set(f"{rdstag}:BLOCK_CELL:{map_code}", encoded, ex=ttl)
-        # 兼容旧接口：保留最近一次快照
-        r.set(f"{rdstag}:BLOCK_CELL", encoded, ex=ttl)
     except Exception as exc:  # Redis 不可用时不影响 UDP 接收
         _log_error(f"写入封锁区缓存失败: {exc}")
 
@@ -477,14 +466,53 @@ def _clear_snapshot(rdstag: str, map_code: str = "") -> None:
         pass
 
 
+def _block_cell_cache_path() -> pathlib.Path:
+    return project_data_dir() / BLOCK_CELL_CACHE_NAME
+
+
+def _load_block_cell_cache() -> dict:
+    try:
+        data = orjson.loads(_block_cell_cache_path().read_bytes())
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_block_cell_cache(by_map: dict[str, dict]) -> None:
+    payload: dict = {
+        "updatedAt": time.time(),
+        "byMap": by_map,
+    }
+    path = _block_cell_cache_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(orjson.dumps(payload))
+        tmp.replace(path)
+    except Exception as exc:
+        _log_error(f"写入封锁区磁盘缓存失败: {exc}")
+
+
 def get_block_cells_all(rdstag: str | None = None) -> dict[str, dict]:
-    """读取所有地图的封锁区快照：地图代码 → 快照。"""
+    """读取所有地图的封锁区快照：地图代码 → 快照。
+
+    以磁盘缓存为底（手动刷新时按地图持久化），Redis 里的快照（常驻 UDP 源
+    或较新的手动刷新结果）按地图覆盖上去；地图之间互不影响。
+    """
     tag = rdstag or get_rdstag()
     result: dict[str, dict] = {}
+    cached = _load_block_cell_cache().get("byMap")
+    if isinstance(cached, dict):
+        result = {
+            str(code): snap for code, snap in cached.items()
+            if isinstance(snap, dict)
+        }
     try:
         for key in r.keys(f"{tag}:BLOCK_CELL:*"):
             name = key.decode("utf-8") if isinstance(key, (bytes, bytearray)) else str(key)
             map_code = name.rsplit(":", 1)[-1]
+            if not map_code:
+                continue
             raw = r.get(key)
             if not raw:
                 continue
@@ -492,23 +520,8 @@ def get_block_cells_all(rdstag: str | None = None) -> dict[str, dict]:
             if isinstance(data, dict):
                 result[map_code] = data
     except Exception:
-        return {}
-    return result
-
-
-def _snapshot_ttl(interval: float, window: float) -> int:
-    """快照至少保留到下一轮采样，避免两次采样之间前端丢封锁区。"""
-    return max(REDIS_TTL_SECONDS, int(interval + window + REDIS_TTL_MARGIN_SECONDS))
-
-
-def _refresh_snapshot_ttl(rdstag: str, ttl: int) -> None:
-    """收不到报文时延长旧快照的 TTL，配合指数退避继续显示上次封锁区。"""
-    try:
-        # 快照不存在时 expire 返回 False，无需额外判断
-        for key in r.keys(f"{rdstag}:BLOCK_CELL*"):
-            r.expire(key, ttl)
-    except Exception:
         pass
+    return result
 
 
 def _log_error(message: str) -> None:
@@ -520,10 +533,8 @@ def _log_error(message: str) -> None:
 
 
 def _robot_type_cache_path() -> pathlib.Path:
-    """与 RcmsApi.cache_data 相同的 devicelist 缓存位置。"""
-    host = str(cfg.get_with_reload("rcms.host") or cfg.get_with_reload("rcms.rcms_rest_api") or "")
-    host = host.split("://", 1)[-1].replace(".", "_").replace(":", "-")
-    return pathlib.Path(DATA_DIR) / "cache" / host / ROBOT_TYPE_CACHE_NAME
+    """当前项目缓存里的 devicelist（与 RcmsApi.cache_data 同一位置）。"""
+    return cache_root() / ROBOT_TYPE_CACHE_NAME
 
 
 def _load_robot_types(force: bool = False) -> None:
@@ -579,14 +590,15 @@ def _with_robot_type(record: dict) -> dict:
     return record
 
 
-def _poll_once(host: str, port: int, window: float) -> dict | None:
+def _poll_once(host: str, port: int, window: float) -> dict[str, dict] | None:
     """注册一次接收端，采集 window 秒内的封锁区报文。
 
-    返回最新快照；窗口内没有收到任何 BlockCell 报文时返回 None
+    同一地址可能承载多张地图，按报文里的地图代码分别成快照，返回
+    ``{地图代码: 快照}``。窗口内没有收到任何 BlockCell 报文时返回 None
     （此时保留 Redis 中的旧快照，等待下一轮采样）。
     """
     packet = _registration_packet(_instance_id)
-    snapshot: dict[str, dict] = {}
+    snapshots: dict[str, dict[str, dict]] = {}
     map_code = ""
     saw_message = False
     deadline = time.monotonic() + max(window, 0.5)
@@ -623,11 +635,11 @@ def _poll_once(host: str, port: int, window: float) -> dict | None:
                 _log_error(f"解析封锁区报文失败: {exc}")
                 continue
             saw_message = True
-            current_map = body_map or header_map
+            current_map = (body_map or header_map or "").strip().upper()
             if current_map:
                 map_code = current_map
             for block in blocks:
-                snapshot[block["areaName"]] = block
+                snapshots.setdefault(current_map, {})[block["areaName"]] = block
     finally:
         try:
             sock.close()
@@ -636,129 +648,97 @@ def _poll_once(host: str, port: int, window: float) -> dict | None:
 
     if not saw_message:
         return None
+    if not snapshots:
+        # 报文收到了但没有可见区域（例如只剩 _ctu 区域）：返回空快照覆盖旧数据
+        snapshots[map_code] = {}
+    timestamp = time.time()
     return {
-        "mapCode": map_code,
-        "timestamp": time.time(),
-        "blocks": [snapshot[name] for name in sorted(snapshot)],
+        code: {
+            "mapCode": code,
+            "timestamp": timestamp,
+            "blocks": [by_name[name] for name in sorted(by_name)],
+        }
+        for code, by_name in snapshots.items()
     }
 
 
-def _run(host: str, port: int, expected_map: str = "") -> None:
-    rdstag = get_rdstag()
-    interval = _poll_interval()
-    window = min(POLL_WINDOW_SECONDS, interval)
-    backoff_cap = max(interval, MAX_POLL_INTERVAL_SECONDS)
-    next_interval = interval
-    failures = 0
-    logger.info(
-        "RCS 封锁区 UDP 采样启动: %s:%s（地图 %s），每 %.0f 秒采样 %.1f 秒",
-        host,
-        port,
-        expected_map or "-",
-        interval,
-        window,
-    )
+def refresh_block_cells(*, force_refresh: bool = True) -> dict:
+    """前端手动刷新：立即采样一次封锁区，写入 Redis 与项目磁盘缓存。
 
-    while not _stop_event.is_set():
-        started = time.monotonic()
-        try:
-            payload = _poll_once(host, port, window)
-        except Exception as exc:
-            payload = None
-            _log_error(f"封锁区 UDP 采样异常: {exc}")
-        if payload is not None and not _stop_event.is_set():
-            if failures:
-                logger.info(
-                    "封锁区报文已恢复（%s:%s），采样间隔恢复到 %.0f 秒",
-                    host,
-                    port,
-                    interval,
-                )
-            failures = 0
-            next_interval = interval
-            _publish_snapshot(
-                rdstag,
-                str(payload.get("mapCode") or expected_map or ""),
-                payload.get("blocks") or [],
-                ttl=_snapshot_ttl(next_interval, window),
-            )
-        elif payload is None:
-            failures += 1
-            next_interval = min(
-                interval * (2 ** min(failures - 1, 8)),
-                backoff_cap,
-            )
-            # 旧快照的 TTL 原来只覆盖一个采样间隔，退避后要续到下一轮采样。
-            _refresh_snapshot_ttl(rdstag, _snapshot_ttl(next_interval, window))
-            _log_error(
-                f"未收到封锁区报文（{host}:{port}），保留上次快照，"
-                f"等待时间指数增加至 {next_interval:.0f} 秒"
-            )
-        elapsed = time.monotonic() - started
-        _stop_event.wait(max(next_interval - elapsed, 0.5))
+    EXMQ 模式的实时进程不再定时采样；前端触发本函数即可。采样失败时保留
+    上一次的 Redis/磁盘快照，不清空。
+    """
+    enabled = cfg.get_with_reload("rcms.monitor_udp_enabled")
+    if enabled is False:
+        return {
+            "success": False,
+            "message": "封锁区手动刷新已关闭（rcms.monitor_udp_enabled）",
+            "data": {},
+        }
 
-    _clear_snapshot(rdstag, expected_map)
-    logger.info("RCS 封锁区 UDP 采样已停止（%s:%s）", host, port)
-
-
-def start_block_cell_poller() -> bool:
-    """启动后台 UDP 周期采样；已启动或未配置时返回 False。"""
-    global _threads
-    if _config_target() is None:
-        logger.info("未启用 RCS 封锁区 UDP 采样（rcms.monitor_udp_*）")
-        return False
-    targets = get_configured_targets()
+    targets = get_configured_targets(block=True, force_refresh=force_refresh)
     if not targets:
-        logger.info("未解析到 RCS 封锁区 UDP 地址")
-        return False
+        return {
+            "success": False,
+            "message": "未配置或未解析到 RCS 封锁区 UDP 地址",
+            "data": {},
+        }
+
     # 多张地图可能共用同一台 RCS 实例，按地址去重
     unique: dict[tuple[str, int], str] = {}
     for code, address in sorted(targets.items()):
         unique.setdefault(address, code)
-    with _thread_lock:
-        _stop_event.clear()
-        for address, map_code in unique.items():
-            thread = _threads.get(address)
-            if thread and thread.is_alive():
-                continue
-            thread = threading.Thread(
-                target=_run,
-                args=(address[0], address[1], map_code),
-                name=f"rcs-block-cell-udp-poll-{address[0]}",
-                daemon=True,
-            )
-            _threads[address] = thread
-            thread.start()
-        return bool(_threads)
+
+    rdstag = get_rdstag()
+    by_map: dict[str, dict] = {}
+    errors: list[str] = []
+    for (host, port), map_code in unique.items():
+        try:
+            payloads = _poll_once(host, port, POLL_WINDOW_SECONDS)
+        except Exception as exc:
+            logger.warning("手动刷新封锁区失败 %s:%s: %s", host, port, exc)
+            errors.append(f"{host}:{port} 采样失败")
+            continue
+        if payloads is None:
+            errors.append(f"{host}:{port} 未收到封锁区报文")
+            continue
+        for sampled_code, payload in payloads.items():
+            code = (sampled_code or str(map_code or "")).strip().upper()
+            key = code or "__all__"
+            payload["mapCode"] = key
+            by_map[key] = payload
+            _publish_snapshot(rdstag, key, payload.get("blocks") or [], ttl=None)
+
+    if by_map:
+        # 只替换本次采样到的地图，其他地图的缓存保持不变
+        cached = _load_block_cell_cache().get("byMap")
+        merged = dict(cached) if isinstance(cached, dict) else {}
+        merged.update(by_map)
+        _save_block_cell_cache(merged)
+        message = "封锁区已刷新"
+    else:
+        message = "未收到封锁区报文，保留上次缓存"
+    if errors:
+        message += "；" + "；".join(errors)
+    # 返回当前完整快照（含未参与本次采样的地图），避免前端只拿到部分地图
+    current = get_block_cells_all() or by_map
+    return {
+        "success": bool(by_map),
+        "message": message,
+        "data": current,
+        "sampled": len(unique),
+    }
 
 
-def stop_block_cell_poller() -> None:
-    """停止采样线程；线程退出时会清除 Redis 中的封锁区快照。"""
-    global _threads
-    _stop_event.set()
-    with _thread_lock:
-        threads = list(_threads.values())
-    for thread in threads:
-        if thread.is_alive():
-            thread.join(timeout=POLL_WINDOW_SECONDS + 1.0)
-    with _thread_lock:
-        _threads = {
-            address: thread
-            for address, thread in _threads.items()
-            if thread.is_alive()
-        }
-
-
-def get_block_cells(rdstag: str | None = None) -> dict:
-    """读取最新封锁区快照；无数据或缓存损坏时返回空字典。"""
-    try:
-        raw = r.get(f"{rdstag or get_rdstag()}:BLOCK_CELL")
-        if not raw:
-            return {}
-        data = orjson.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except Exception:
+def get_block_cells(rdstag: str | None = None, map_code: str | None = None) -> dict:
+    """读取指定地图（默认 rcms.map_code）的封锁区快照。"""
+    code = str(map_code or cfg.get("rcms.map_code") or "").strip().upper()
+    if not code:
         return {}
+    for key, snapshot in get_block_cells_all(rdstag).items():
+        if str(key).strip().upper() == code and isinstance(snapshot, dict):
+            return snapshot
+    return {}
 
 
 # ---------------------------------------------------------------------------
@@ -1221,7 +1201,7 @@ def _run_udp_source(
                             )
                             _publish_snapshot(
                                 rdstag,
-                                mcode,
+                                mcode or "__all__",
                                 fresh,
                                 ttl=BLOCK_CELL_TTL_SECONDS,
                             )

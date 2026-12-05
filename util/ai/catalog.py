@@ -24,7 +24,7 @@ from util.ai.errors import AiError
 # 命中这些 glob 的路径不进目录：文件下载 / 图片流 / SSE 进度流 / 整张地图原文，
 # 对语言模型没有意义（或动辄几百 KB），而且返回的不是 JSON。
 _SKIP_PATH_GLOBS = (
-    "*/download", "*/download/*", "*/download_file", "*/yuv2pngfile", "*/castor_cam_get_yuv",
+    "*/download", "*/download/*", "*/download_file", "*/castor_cam_get_yuv",
     "*/stream_download", "*/get_dmdtx_all_size", "*/upload", "*/raw", "*/raw/*",
     "*/changelog", "*/background", "*/redis", "*/logbak/extract", "*/logbak/remote",
     "*/chat/*", "*/ws/*",

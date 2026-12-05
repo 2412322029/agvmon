@@ -78,8 +78,9 @@ const hover = ref(null)
 const cursorWorld = ref(null)
 const target = ref(null) // { x, y, node, link, label, code }
 const moveLoading = ref(false)
-// 封锁区快照来自后端 UDP 周期采样（RCS$ type=300），坐标为米
+// 封锁区快照来自后端手动刷新（EXMQ 模式）或常驻 UDP 源，坐标为米
 const blockCells = ref([])
+const refreshingBlockCells = ref(false)
 // 本系统最近下发的移动任务（后端 Redis 记录，刷新页面后仍可取消）
 const moveTask = ref(null)
 const cancelTaskLoading = ref(false)
@@ -423,10 +424,10 @@ function cargoTextOf(robot) {
 /* ───────────────────── 机器人图标（MapBK/Robot） ───────────────────── */
 
 const ROBOT_ICON_BASE = '/api/robot_img/mapbk'
-// 按机型类别选择整套图标；具体尺寸仍由 amrTypes 里的长宽决定
+// 按机型类别选择整套图标；CTU 与其他车型共用一套图，尺寸由 amrTypes 的长宽决定
 const ROBOT_ICON_SETS = {
   LMR: { online: 'online.png', offline: 'offline.png', alarm: 'alarm.png' },
-  CTU: { online: 'rcs5000_online.png', offline: 'rcs5000_offline.png', alarm: 'rcs5000_alarm.png' },
+  CTU: { online: 'online.png', offline: 'offline.png', alarm: 'alarm.png' },
   FORK: { online: 'fork_online.png', offline: 'fork_offline.png', alarm: 'fork_alarm.png' },
   TRACTOR: { online: 'tractor_online.png', offline: 'tractor_offline.png', alarm: 'tractor_alarm.png' },
   AMR: { online: 'AMR_normal.png', offline: 'AMR_offline.png', alarm: 'AMR_alarm.png' },
@@ -1099,7 +1100,7 @@ function normalizeRobot(key, payload) {
   }
 }
 
-/** 后端 UDP 周期采样推送的封锁区快照（坐标为米）。
+/** 后端手动刷新或常驻 UDP 源推送的封锁区快照（坐标为米）。
  * 支持单张地图的快照，也支持 { 地图代码: 快照 } 的多地图集合。 */
 function applyBlockCells(payload) {
   const zones = []
@@ -1140,6 +1141,27 @@ function applyBlockCells(payload) {
   }
   blockCells.value = zones
   scheduleDraw()
+}
+
+/** 手动刷新封锁区：后端立即采样一次 RCS 监控 UDP 并写入缓存。 */
+async function refreshBlockCells() {
+  if (refreshingBlockCells.value) return
+  refreshingBlockCells.value = true
+  try {
+    const resp = await fetch('/api/rcms/refresh_block_cell', { method: 'POST' })
+    const data = await resp.json()
+    if (!data.success) {
+      message.warning(data.message || '刷新封锁区失败')
+      return
+    }
+    applyBlockCells(data.data || {})
+    const count = visibleBlockCells.value.length
+    message.success(count ? `封锁区已刷新：${count} 个` : '已刷新，当前没有封锁区')
+  } catch (e) {
+    message.error('刷新封锁区失败：' + e.message)
+  } finally {
+    refreshingBlockCells.value = false
+  }
 }
 
 function tracePath(ctx, points) {
@@ -2316,6 +2338,7 @@ onBeforeUnmount(() => {
         <div class="tool-group view-group">
           <NButton size="small" @click="fitView">适应视图</NButton>
           <NButton class="mobile-inline" size="small" @click="fitRobots">定位机器人</NButton>
+          <NButton size="small" :loading="refreshingBlockCells" @click="refreshBlockCells">刷新封锁区</NButton>
           <NButton size="small" @click="settingsShow = true">设置</NButton>
         </div>
         <div class="tool-group robot-group mobile-only">

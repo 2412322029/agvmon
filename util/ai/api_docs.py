@@ -133,7 +133,7 @@ DOCS: dict[str, dict[str, Any]] = {
     "get_block_cell_info": {
         "use": "当前封锁区域（禁行格）信息",
         "when": "问'有没有封锁区/为什么绕路/这块区域不能走'",
-        "note": "封锁区由实时数据按 UDP 周期采样，EXMQ 本身不含封锁区",
+        "note": "封锁区按地图分别缓存，只返回 blockType=1 的区域。由前端手动刷新时通过 RCS 监控 UDP 采样并缓存，EXMQ MQTT 本身不含封锁区",
         "core": True,
     },
     "get_charge_info": {

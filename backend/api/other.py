@@ -20,7 +20,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 
-from util.core.config import cfg, r
+from util.core.config import admin_allowed_hosts, cfg, r
 
 util_web_router = APIRouter(
     prefix="/util",
@@ -780,7 +780,7 @@ _RESTART_LOCAL = {"localhost", "127.0.0.1", "::1"}
 
 
 def _restart_access(request: Request) -> tuple[bool, str]:
-    """重启权限判定：本机或白名单 IP（config.toml [restart] allowed_hosts）。
+    """重启权限判定：本机或白名单 IP（config.toml [admin] allowed_hosts）。
 
     带 X-Forwarded-For / X-Real-IP / Forwarded 转发头的请求一律不按本机放行：
     同机反向代理会把所有外部来源都变成 127.0.0.1，直接信任等于闸门失效
@@ -792,7 +792,7 @@ def _restart_access(request: Request) -> tuple[bool, str]:
         or request.headers.get("x-real-ip")
         or request.headers.get("forwarded")
     )
-    whitelist = cfg.get("restart.allowed_hosts")
+    whitelist = admin_allowed_hosts()
     if isinstance(whitelist, list) and whitelist and client_host in whitelist:
         return True, f"白名单 {client_host}"
     if client_host in _RESTART_LOCAL and not forwarded:
@@ -804,7 +804,7 @@ def _restart_access(request: Request) -> tuple[bool, str]:
 async def restart_service(request: Request):
     """重启 AGVmon 服务：分离拉起新进程后本进程退出（先返回响应再退出）。
 
-    仅允许本机或白名单 IP（[restart] allowed_hosts）调用。
+    仅允许本机或白名单 IP（[admin] allowed_hosts，与修改配置共用）调用。
     """
     global _RESTART_LAST_TS
 

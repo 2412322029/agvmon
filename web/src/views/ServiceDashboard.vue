@@ -1,6 +1,6 @@
 <script setup>
 import RedisInfo from '@/components/redis.vue'
-import { NButton, NCard, NCheckbox, NResult, useMessage } from 'naive-ui'
+import { NButton, NCard, NResult, useMessage } from 'naive-ui'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 // Build from Cache
@@ -10,7 +10,6 @@ const cacheResult = ref(null)
 // Build from Raw
 const rawLoading = ref(false)
 const rawResult = ref(null)
-const useFakeData = ref(false)
 
 // SavePort
 const saveportLoading = ref(false)
@@ -101,7 +100,7 @@ const buildFromRaw = async () => {
   rawResult.value = null
 
   try {
-    const url = `/api/rcms/build_from_raw?fake=${useFakeData.value}`
+    const url = '/api/rcms/build_from_raw'
     const response = await fetch(url)
     const data = await response.json()
 
@@ -385,10 +384,6 @@ onBeforeUnmount(() => {
       <NCard title="从原始数据构建" :bordered="true" class="service-card">
         <div class="service-content">
           <p>从原始数据源构建 RCMS 数据。</p>
-
-          <div class="options">
-            <NCheckbox v-model:checked="useFakeData">使用假数据</NCheckbox>
-          </div>
 
           <NButton type="primary" @click="buildFromRaw" :loading="rawLoading" size="medium">
             从原始数据构建

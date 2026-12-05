@@ -1,12 +1,10 @@
 import json
 import logging
-import os
-import pathlib
 
 import httpx
 
 from util.core.config import cfg
-from util.core.paths import DATA_DIR
+from util.core.projects import cache_root
 from util.net.rcs4_api import Rcs4Api, build_sharemap_from_rcs4
 
 # 旧 3.x XML 解析（lxml）和地图图片生成（Pillow）只在对应功能使用时才导入，
@@ -15,19 +13,10 @@ from util.net.rcs4_api import Rcs4Api, build_sharemap_from_rcs4
 logger = logging.getLogger(__name__)
 
 
-fake_path = pathlib.Path(os.path.join(DATA_DIR, "fake"))
-if not fake_path.exists():
-    fake_path.mkdir()
-cache_path = pathlib.Path(os.path.join(DATA_DIR, "cache"))
-if not cache_path.exists():
-    cache_path.mkdir()
-
-
 class RcmsApi:
     def __init__(
         self,
         host: str = cfg.get("rcms.host") or cfg.get("rcms.rcms_rest_api"),
-        fake: bool = cfg.get("fake"),
     ):
         self.host = host
         # RCS 4.x 查询客户端（Portal 统一登录 + /rcs/rcms/web、/rcs/rtas/web）
@@ -41,7 +30,6 @@ class RcmsApi:
         self.client = httpx.Client(
             headers={"Content-Type": "application/json", "User-Agent": self.user_agent}, verify=False
         )
-        self.fake = fake
         self.rcsdata = {}
         self.rabbitmqdata = {}
         self.mapdata = {}
@@ -52,17 +40,11 @@ class RcmsApi:
         self.alarmtype = {}
         self.devicelist = {}
         self.displaytype = {}
-        self.current_cache_path = self._get_current_cache_path()
 
-    def _get_current_cache_path(self):
-        host_part = self.host.split("://", 1)[-1]
-        current_cache_path = cache_path / host_part.replace(".", "_").replace(
-            ":", "-"
-        )
-        if not current_cache_path.exists():
-            logger.info(f"创建缓存目录 {current_cache_path}")
-            current_cache_path.mkdir()
-        return current_cache_path
+    @property
+    def current_cache_path(self):
+        """当前项目的缓存目录（扁平结构，跟随项目切换）。"""
+        return cache_root()
 
     def cache_data(self):
         """
@@ -362,19 +344,6 @@ class RcmsApi:
 
                 self.sharemapdata_dict = safe_lxml_parse(xml_string=self.sharemapdata)
         return retmsg
-
-    def fake_data(self, method: str):
-        """
-        :param method: 方法名
-        :return: 模拟数据
-        """
-        with open(f"{fake_path}/{method}.xml", "r", encoding="utf-8") as f:
-            xml_content = f.read()
-        return xml_content
-
-    def make_fake_data(self):
-        """RCS 4.x 使用实时查询，不再生成 3.x 的 XML 模拟数据。"""
-        logger.warning("RCS 4.x 不支持生成 3.x 模拟数据，已跳过")
 
     def genmapimage(self):
         """

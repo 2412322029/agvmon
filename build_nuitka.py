@@ -337,8 +337,6 @@ def build_with_nuitka(
         *lupa_args,
         "--include-data-dir=web/dist=./web/dist",
         "--include-data-dir=static=./static",
-        "--include-data-dir=util/data/cache=./util/data/cache",
-        "--include-data-dir=util/data/fake=./util/data/fake",
         "--include-data-dir=util/data/map_img=./util/data/map_img",
         "--include-data-dir=util/data/robot_img=./util/data/robot_img",
         "--include-data-files=util/config.toml=./util/config.toml",

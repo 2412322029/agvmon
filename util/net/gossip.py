@@ -19,7 +19,7 @@ from pathlib import Path
 
 from util.core.__version__ import build_time, git_hash, version
 from util.core.config import cfg
-from util.core.paths import DATA_DIR
+from util.core.projects import project_data_dir
 
 logger = logging.getLogger("gossip")
 
@@ -302,7 +302,7 @@ class GossipNode:
         # BSSID 位置映射
         self._bssid_map: dict[str, dict] = {}
         self._bssid_map_lock = threading.Lock()
-        self._bssid_map_path = Path(DATA_DIR) / "bssid_map.json"
+        self._bssid_map_path = project_data_dir() / "bssid_map.json"
         self._load_bssid_map()
 
     # ---- 生命周期 ----

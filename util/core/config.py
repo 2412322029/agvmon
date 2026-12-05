@@ -36,6 +36,15 @@ def _ensure_config():
 _ensure_config()
 
 
+_SAVE_HOOKS = []
+
+
+def register_save_hook(callback) -> None:
+    """注册配置保存后的回调（项目级配置用它把活动配置同步到项目文件）。"""
+    if callback not in _SAVE_HOOKS:
+        _SAVE_HOOKS.append(callback)
+
+
 class Config:
     def __init__(self):
         self._load_config()
@@ -114,6 +123,12 @@ class Config:
         """
         with open(CFG_PATH, "w", encoding="utf-8") as f:
             toml.dump(self.data, f)
+        for hook in list(_SAVE_HOOKS):
+            try:
+                hook(self)
+            except Exception:
+                # 同步钩子（如项目配置备份）失败不能影响主配置已落盘这件事
+                pass
 
     def get_with_reload(self, key: str):
         """
@@ -127,3 +142,11 @@ class Config:
 
 cfg = Config()
 r = redis.Redis(**cfg.get("redis"))
+
+
+def admin_allowed_hosts() -> list[str]:
+    """远程管理操作白名单（[admin] allowed_hosts）：重启服务、修改配置共用。"""
+    hosts = cfg.get("admin.allowed_hosts")
+    if isinstance(hosts, list):
+        return [str(h).strip() for h in hosts if str(h).strip()]
+    return []

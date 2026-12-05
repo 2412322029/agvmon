@@ -1,3 +1,4 @@
+import asyncio
 import multiprocessing
 import socket
 from typing import Any, Dict
@@ -7,6 +8,7 @@ from fastapi import APIRouter, Body, Request
 from pydantic import BaseModel, Field
 
 # from backend.api.rcswebapi import refresh_rcs_api
+from util.core.access import can_manage
 from util.core.config import cfg, r
 from util.core.process import pid_is_running, terminate_pid
 
@@ -467,17 +469,39 @@ def get_charge_info_api():
 
 @rcms_router.get("/get_block_cell_info")
 def get_block_cell_info_api():
-    """获取封锁区域信息"""
+    """获取封锁区域信息（最近一次手动刷新/实时快照，Redis 为空时回退磁盘缓存）"""
     try:
-        data = r.get(get_redis_and_rdstag() + ":BLOCK_CELL")
+        from util.net.rcs_udp_monitor import get_block_cells, get_block_cells_all
+
+        by_map = get_block_cells_all()
+        data = get_block_cells()
+        if not data:
+            data = next(iter(by_map.values()), {})
         if not data:
             return {"message": "封锁区域信息不存在", "success": False}
-        data = orjson.loads(data)
+        return {
+            "data": data,
+            "byMap": by_map,
+            "success": True,
+        }
     except Exception as e:
         return {"message": "封锁区域信息获取失败", "errors": [str(e)], "success": False}
+
+
+@rcms_router.post("/refresh_block_cell")
+async def refresh_block_cell_api():
+    """手动刷新封锁区：立即通过 RCS 监控 UDP 采样一次并写入缓存。"""
+    try:
+        from util.net.rcs_udp_monitor import refresh_block_cells
+
+        result = await asyncio.to_thread(refresh_block_cells)
+    except Exception as e:
+        return {"message": str(e), "success": False, "data": {}}
     return {
-        "data": data,
-        "success": True,
+        "message": result.get("message", ""),
+        "success": bool(result.get("success")),
+        "data": result.get("data") or {},
+        "sampled": result.get("sampled", 0),
     }
 @rcms_router.get("/find_remove_agv")
 def find_remove_agv_api():
@@ -506,9 +530,8 @@ def build_rcms_from_cache_api():
 
 
 @rcms_router.get("/build_from_raw")
-def build_rcms_from_raw_api(request: Request):
+def build_rcms_from_raw_api():
     try:
-        rapi.fake = request.query_params.get("fake", default=False) == "true"
         rapi.build_from_raw()
         # 缓存已写入磁盘，Web 进程不再保留完整拓扑 JSON
         rapi.sharemapdata_dict = {}
@@ -879,9 +902,9 @@ def update_config(
     request: Request,
     config_data: Dict[str, Any] = Body([], description="配置项键值对"),
 ):
-    """动态更新配置项（仅允许本机访问）"""
-    if not _is_localhost(request):
-        return {"message": "error", "errors": ["仅允许本机访问"]}
+    """动态更新配置项（仅允许本机或白名单 IP 访问）"""
+    if not _can_manage_config(request):
+        return {"message": "error", "errors": ["仅允许本机或白名单 IP 修改配置"]}
 
     try:
         skipped = []
@@ -951,17 +974,16 @@ def _collect_secrets(data, prefix="", acc=None):
     return acc
 
 
-def _is_localhost(request: Request) -> bool:
-    """判断请求是否来自本机。
+def _can_manage_config(request: Request) -> bool:
+    """判断请求是否有权读写配置：本机，或 [admin] allowed_hosts 中的来源 IP。
 
-    带转发头（X-Forwarded-For / X-Real-IP / Forwarded）的请求按远程处理：反代
-    哪怕跑在本机，来源也是别的客户端，不能继承明文密码下发与改配置这两道闸门。
+    白名单与网页重启共用（见 util.core.config.admin_allowed_hosts）。带转发头
+    （X-Forwarded-For / X-Real-IP / Forwarded）的请求不按本机放行：反代哪怕跑在
+    本机，来源也是别的客户端，不能继承明文密码下发与改配置这两道闸门。
+    白名单来源按显式授权处理，即使带转发头也按客户端 IP 匹配。
     """
-    headers = request.headers
-    if headers.get("x-forwarded-for") or headers.get("x-real-ip") or headers.get("forwarded"):
-        return False
     client_host = request.client.host if request.client else None
-    return client_host in {"127.0.0.1", "::1", "localhost"}
+    return can_manage(client_host, request.headers)
 
 
 @rcms_router.get("/get_config")
@@ -970,36 +992,47 @@ def get_config(
     key: str | None = None,
     keys: str | None = None,
 ):
-    """获取配置项。敏感字段（密码/密钥）只在本机下发明文，远程连键都不给。"""
+    """获取配置项。敏感字段（密码/密钥）只在本机或白名单 IP 下发明文，其他远程连键都不给。"""
     try:
+        can_write = _can_manage_config(request)
         if keys:
             key_list = [k.strip() for k in keys.split(",") if k.strip()]
             config_data = {}
             for k in key_list:
                 config_data[k] = cfg.get(k)
-            # 非本机连键都不给（老行为）；本机原样返回，设置页直接显示明文
-            if not _is_localhost(request):
-                return {"message": "success", "data": _filter_sensitive(config_data)}
+            # 非本机/白名单连键都不给（老行为）
+            if not can_write:
+                return {
+                    "message": "success",
+                    "data": _filter_sensitive(config_data),
+                    "can_write": False,
+                }
             return {
                 "message": "success",
                 "data": config_data,
                 "secrets_set": _collect_secrets(config_data),
+                "can_write": True,
             }
 
         if key:
-            if _is_sensitive_key(key.split(".")[-1]) and not _is_localhost(request):
+            if _is_sensitive_key(key.split(".")[-1]) and not can_write:
                 return {"message": "error", "errors": ["无权限查看此配置项"]}
             value = cfg.get(key)
-            if not _is_localhost(request):
+            if not can_write:
                 value = _filter_sensitive(value)
-            return {"message": "success", "data": {key: value}}
+            return {"message": "success", "data": {key: value}, "can_write": can_write}
 
-        if not _is_localhost(request):
-            return {"message": "success", "data": _filter_sensitive(cfg.data)}
+        if not can_write:
+            return {
+                "message": "success",
+                "data": _filter_sensitive(cfg.data),
+                "can_write": False,
+            }
         return {
             "message": "success",
             "data": cfg.data,
             "secrets_set": _collect_secrets(cfg.data),
+            "can_write": True,
         }
     except Exception as e:
         return {"message": "error", "errors": [str(e)]}

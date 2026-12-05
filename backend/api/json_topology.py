@@ -2,7 +2,7 @@
 
 RCS 4.x 导出的拓扑地图是 JSON（``mapInfo`` / ``pointList`` / ``edgeList`` / ``areaList``），
 通过 ``GET /rcs/rcms/web/elcMap/exportContent?code=<mapCode>`` 获取，并缓存到
-``util/data/cache/<host>/<mapCode>/map.json``。缓存目录名只表示存放位置，
+``projects/<项目 id>/cache/<mapCode>/map.json``。缓存目录名只表示存放位置，
 真正的地图代码以 ``mapInfo.mapCode`` 为准。
 
 本模块只负责「列出 + 取原文」：
@@ -34,6 +34,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from util.core.config import cfg
+from util.core.projects import cache_root as project_cache_root
 from util.net.rcs4_api import Rcs4Api
 
 logger = logging.getLogger(__name__)
@@ -41,8 +42,7 @@ logger = logging.getLogger(__name__)
 json_topology_router = APIRouter(prefix="/json_topology", tags=["json_topology"])
 
 _BASE = pathlib.Path(__file__).parent.parent.parent
-# 地图缓存根目录：util/data/cache/<host>/<任意目录>/<任意名>.json
-_CACHE_ROOT = _BASE / "util" / "data" / "cache"
+# 缓存根目录：projects/<项目 id>/cache/<任意目录>/<任意名>.json
 # 单文件上限，避免误把超大文件当地图读取
 _MAX_SIZE = 128 * 1024 * 1024
 # 只读文件头做类型判断（mapInfo / pointList 都在文件开头）
@@ -102,14 +102,6 @@ def _get_api4() -> Rcs4Api:
     return _API4
 
 
-def _host_dir_name() -> str:
-    """``https://192.168.6.21`` → ``192_168_6_21``（与旧缓存目录保持一致）。"""
-    host = str(cfg.get("rcms.host") or cfg.get("rcms.rcms_rest_api") or "")
-    if "://" in host:
-        host = host.split("://", 1)[1]
-    return host.replace(".", "_").replace(":", "-")
-
-
 def _looks_like_json_topology(path: pathlib.Path) -> bool:
     """粗略判断是否为 RCS2000 拓扑地图 JSON（只读文件头）"""
     if path.suffix.lower() != ".json":
@@ -125,10 +117,11 @@ def _looks_like_json_topology(path: pathlib.Path) -> bool:
 
 def _iter_map_files() -> list[pathlib.Path]:
     """递归扫描缓存目录，按修改时间倒序返回 JSON 拓扑地图"""
-    if not _CACHE_ROOT.is_dir():
+    root = project_cache_root()
+    if not root.is_dir():
         return []
     found: list[pathlib.Path] = []
-    for path in _CACHE_ROOT.rglob("*.json"):
+    for path in root.rglob("*.json"):
         try:
             if (
                 not path.is_file()
@@ -157,33 +150,29 @@ def _extract_text(head: str, key: str) -> str:
     return match.group(1) if match else ""
 
 
-def _host_label(rel: pathlib.PurePosixPath) -> str:
-    """``192_168_6_21`` → ``192.168.6.21``；不是 IP 形态就原样返回"""
-    if len(rel.parts) < 2:
-        return ""
-    first = rel.parts[0]
-    ip_part = first.split("-", 1)[0]
-    parts = ip_part.split("_")
-    if len(parts) == 4 and all(part.isdigit() for part in parts):
-        return ".".join(parts)
-    return first
+def _display_path(path: pathlib.Path) -> str:
+    """相对仓库根的展示路径；项目目录在打包后可能不在代码根下。"""
+    try:
+        return path.relative_to(_BASE).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _describe(path: pathlib.Path) -> dict:
-    rel = path.relative_to(_CACHE_ROOT)
+    rel = path.relative_to(project_cache_root())
     rel_posix = rel.as_posix()
     head = _read_head(path)
     # 地图代码以 mapInfo.mapCode 为准；目录名只是缓存位置，不作为代码
     map_code = _extract_text(head, "mapCode")
     version = _extract_text(head, "version")
-    host = _host_label(rel)
+    host = _configured_host_label()
     # 地图代码缺失时用所在目录名兜底；目录名只是展示用，不影响地码
     display = map_code or path.parent.name or path.stem
     name = f"{display} · {host}" if host else display
     stat = path.stat()
     return {
         "id": rel_posix,
-        "path": path.relative_to(_BASE).as_posix(),
+        "path": _display_path(path),
         "name": name,
         "host": host,
         "mapCode": map_code,
@@ -202,8 +191,8 @@ def _resolve(map_id: str) -> pathlib.Path:
     if not raw.lower().endswith(".json"):
         raise HTTPException(status_code=400, detail="仅支持 .json 拓扑地图文件")
 
-    root = _CACHE_ROOT.resolve()
-    target = (_CACHE_ROOT / pure).resolve()
+    root = project_cache_root().resolve()
+    target = (project_cache_root() / pure).resolve()
     try:
         target.relative_to(root)
     except ValueError:
@@ -216,7 +205,10 @@ def _resolve(map_id: str) -> pathlib.Path:
 
 
 def _configured_host_label() -> str:
-    return _host_label(pathlib.PurePosixPath(f"{_host_dir_name()}/x"))
+    host = str(cfg.get("rcms.host") or cfg.get("rcms.rcms_rest_api") or "").strip()
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    return host.rstrip("/")
 
 
 def _live_map_entries() -> tuple[list[dict], str | None]:
@@ -253,14 +245,14 @@ def _live_map_entries() -> tuple[list[dict], str | None]:
 
 def _cached_map_path(map_code: str) -> pathlib.Path:
     safe_code = re.sub(r"[^A-Za-z0-9_.-]", "_", map_code) or "map"
-    return _CACHE_ROOT / _host_dir_name() / safe_code / "map.json"
+    return project_cache_root() / safe_code / "map.json"
 
 
 def _any_cached_map(map_code: str) -> pathlib.Path | None:
     """在任意缓存目录中查找同代码地图（切换过 RCS 地址后仍能离线使用）。"""
     safe_code = re.sub(r"[^A-Za-z0-9_.-]", "_", map_code) or "map"
     candidates: list[pathlib.Path] = []
-    for path in _CACHE_ROOT.glob(f"*/{safe_code}/map.json"):
+    for path in project_cache_root().glob(f"*/{safe_code}/map.json"):
         try:
             if path.is_file() and _looks_like_json_topology(path):
                 candidates.append(path)
@@ -450,7 +442,7 @@ def _write_devicelist_cache(items: list[dict]) -> int:
                 "amrCategory": item.get("amrCategory"),
             }
         )
-    path = _CACHE_ROOT / _host_dir_name() / "devicelist.json"
+    path = project_cache_root() / "devicelist.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name("devicelist.json.tmp")
     with tmp_path.open("w", encoding="utf-8") as fp:
@@ -502,7 +494,7 @@ def refresh_json_topology_map(
     return {
         "success": True,
         "mapCode": code,
-        "mapFile": path.relative_to(_BASE).as_posix(),
+        "mapFile": _display_path(path),
         "robots": robots,
         "robotError": robot_error,
     }

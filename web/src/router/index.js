@@ -219,6 +219,15 @@ const router = createRouter({
       meta: { disc: 'Web Shell' },
       component: () => import('../views/WebShellView.vue'),
     },
+    // Projects View Page — 一个项目一份 config.toml，切换项目替换活动配置
+    {
+      path: '/projects',
+      name: 'projects',
+      meta: {
+        disc: '项目配置',
+      },
+      component: () => import('../views/ProjectsView.vue'),
+    },
     // Setting View Page
     {
       path: '/setting',

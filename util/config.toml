@@ -1,8 +1,13 @@
-fake = false
 log_level = "INFO"
 zmq_auto_kill_timedelta = 5
 zmq_auto = false
 test = false
+
+# 项目标识：每个项目在 projects/<id>/config.toml 保存完整配置。
+# 切换项目会用目标项目的配置替换当前 config.toml；initialized 由首次引导写入。
+[project]
+name = ""
+initialized = false
 
 [rcms]
 host = "https://192.168.6.21"
@@ -14,8 +19,6 @@ map_code = "BB"
 monitor_udp_enabled = true
 monitor_udp_host = "192.168.6.24"
 monitor_udp_port = 8990
-# 采样间隔（秒）：EXMQ 模式下每次注册接收端后短暂采集；udp 模式不使用
-monitor_udp_interval = 15
 username = "twh"
 password = "Hik@123456"
 
@@ -102,10 +105,13 @@ update_url = "https://unrun.top/"
 [agvlog]
 parser = "python"
 
-# 网页重启服务（POST /api/util/restart）
+# 远程管理白名单（网页重启 POST /api/util/restart 与
+# GET/POST /api/rcms/get_config、/api/rcms/update_config 共用）
 #   本机（localhost / 127.0.0.1 / ::1）始终允许；远程来源必须在白名单内。
-#   反向代理场景下来源是代理的 IP，需要把代理 IP 加入白名单。
-[restart]
+#   加入白名单后与在本机操作等同：可重启服务，也可读写全部配置项（含明文密钥），
+#   只填可信管理端的 IP。反向代理场景来源是代理 IP，需把代理 IP 加入白名单
+#   （该代理后面的所有客户端都会获得同样权限，务必谨慎）。
+[admin]
 allowed_hosts = []
 
 # 实时数据源：exmq = RCS 4.x EXMQ(MQTT)；udp = RCS 监控 UDP RCS$ 流（无需

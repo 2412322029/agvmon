@@ -25,10 +25,6 @@ import paho.mqtt.client as mqtt
 from util.codec.dataparse import AlarmType, AmrStatusType
 from util.core.config import cfg, r
 from util.core.process import pid_is_running
-from util.net.rcs_udp_monitor import (
-    start_block_cell_poller,
-    stop_block_cell_poller,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -453,9 +449,8 @@ def Exmq_info_update(
         logger.error("EXMQ 配置不完整: %s", error)
         return
 
-    # 封锁区不在 MQTT 中：随 EXMQ 实时进程周期性通过 UDP 采样一次，
-    # 进程停止时采样一并停止，不再常驻监听 UDP。
-    start_block_cell_poller()
+    # 封锁区不在 MQTT 中：EXMQ 进程不再定时采样，由前端手动刷新时通过
+    # /api/rcms/refresh_block_cell 触发一次 UDP 采样并缓存。
 
     def update_program_info():
         while not stop_event.is_set():
@@ -518,6 +513,5 @@ def Exmq_info_update(
         logger.error(f"EXMQ 订阅者运行错误: {e}")
     finally:
         stop_event.set()
-        stop_block_cell_poller()
         info_thread.join(timeout=2)
         _cleanup_program_info(program_info_key, pid)

@@ -52,7 +52,7 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 │   │   ├── rabbitmq.py     # RabbitMQ 客户端
 │   │   ├── zeromq.py       # ZeroMQ 订阅
 │   │   ├── exmq.py         # EXMQ (MQTT) 订阅
-│   │   ├── rcs_udp_monitor.py # 封锁区 UDP 周期采样（配合 EXMQ）
+│   │   ├── rcs_udp_monitor.py # 封锁区 UDP 按需采样（配合 EXMQ）
 │   │   ├── tcp_client.py   # TCP 调试客户端（连接管理 / 收发记录）
 │   │   ├── gossip.py       # 设备发现
 │   │   └── showrobot.py    # 机器人状态展示
@@ -74,7 +74,7 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 │   │   ├── lua_http.py     # 外部 HTTP 桥接
 │   │   └── user_script_store.py # 脚本库与执行流水（lua_script/：.lua 文件 + SQLite 索引）
 │   ├── tool/               # 随包二进制（parsezlib_2_7_8.exe）
-│   └── data/               # 缓存/模拟数据/图像资源
+│   └── data/               # 内置资源与图像
 ├── lua_script/             # 用户自定义 Lua 脚本（运行期数据，不进仓库）
 │   ├── <script_id>.lua     # 脚本正文（真身，可直接用编辑器改）
 │   ├── user_scripts.db     # 元信息 + 执行流水（SQLite 索引/缓存）
@@ -126,12 +126,11 @@ rcms_url = "http://192.168.1.100:8080"
 mapcode = "your_map_code"
 
 # 封锁区不在 EXMQ/MQTT 中，由 RCS 监控服务的 UDP RCS$ 报文下发。
-# 使用 EXMQ 实时源时按间隔采样（不常驻监听；连续收不到报文时指数退避，
-# 最长 120 秒）；实时源选择 udp 时常驻接收，持续刷新机器人状态与封锁区。
+# 使用 EXMQ 实时源时不再定时采样：在地图监控页点“刷新封锁区”时采样一次，
+# 结果写入项目缓存；实时源选择 udp 时常驻接收，持续刷新机器人状态与封锁区。
 monitor_udp_enabled = true
 monitor_udp_host = "192.168.1.100"
 monitor_udp_port = 8990
-monitor_udp_interval = 15
 
 [redis]
 host = "127.0.0.1"

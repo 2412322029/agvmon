@@ -26,12 +26,11 @@ log_parser_router = APIRouter(
     tags=["log_parser"],
 )
 
-# ── 和 main.py tools clean 保持一致的固定目录 ──────────────────────────
-_BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "util", "data")
+# ── 和 main.py tools clean 保持一致的项目数据目录 ──────────────────────
 CLEAN_DIRS = {
-    "wcslog": os.path.join(_BASE, "wcslog"),
-    "logbak": os.path.join(_BASE, "wcslog", "logbak"),
-    "agvlog": os.path.join(_BASE, "agvlog"),
+    "wcslog": WCSLOG_DIR,
+    "logbak": os.path.join(WCSLOG_DIR, "logbak"),
+    "agvlog": agv_log_dir,
 }
 
 

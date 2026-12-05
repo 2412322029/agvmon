@@ -22,6 +22,7 @@ from backend.api.store_cache import store_cache_router
 from backend.api.log_parser import log_parser_router
 from backend.api.map_topology import map_topology_router
 from backend.api.other import get_ca_path, util_web_router, websocket_chat_endpoint
+from backend.api.projects import projects_router
 from backend.api.updater import update_router
 from backend.api.rcmsapi import rcms_router
 from backend.api.rcswebapi import rcs_web_router
@@ -217,6 +218,9 @@ app.include_router(user_script_router, prefix="/api")
 
 # 包含 AI 助手路由 — 默认仅本机可调用，工具目录复用上面的全部 /api 接口
 app.include_router(ai_router, prefix="/api")
+
+# 包含项目级配置路由 — 每个项目一份 config.toml，切换项目替换活动配置
+app.include_router(projects_router, prefix="/api")
 
 # 设置WebSocket路由
 @app.websocket("/ws/robot-status")

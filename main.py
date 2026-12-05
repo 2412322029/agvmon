@@ -348,7 +348,9 @@ def main():
             from util.logs.clean import interactive_clean
 
             target = getattr(args, "clean_target", None)
-            base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "util", "data")
+            from util.core.projects import project_data_dir
+
+            base = str(project_data_dir())
             dirs = {
                 "wcslog": os.path.join(base, "wcslog"),
                 "agvlog": os.path.join(base, "agvlog"),

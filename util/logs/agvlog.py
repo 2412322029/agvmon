@@ -10,13 +10,14 @@ from util.core.config import cfg
 
 # import time
 from util.core.logger import logger
-from util.core.paths import DATA_DIR, TOOL_DIR, UTIL_DIR
+from util.core.paths import TOOL_DIR, UTIL_DIR
+from util.core.projects import project_data_dir
 from util.logs.parse_agvlog import output_name_for, parse_file
 from util.net.rcs_web_api import RcsWebApi
 # SSHManager 依赖 asyncssh，只有下载 AGV 日志 / 远程列目录时才需要，
 # 延迟到对应函数内导入，避免仅打开日志分析页就加载整套 SSH 库。
 
-agv_log_dir = os.path.join(DATA_DIR, "agvlog")
+agv_log_dir = str(project_data_dir() / "agvlog")
 if not os.path.exists(agv_log_dir):
     os.makedirs(agv_log_dir)
 

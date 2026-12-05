@@ -6,9 +6,9 @@
         <h1 class="page-title">设置</h1>
         <p class="page-subtitle">管理本机偏好、界面外观与服务端运行参数</p>
       </div>
-      <span class="env-pill" :class="isLocalhost ? 'is-local' : 'is-remote'">
+      <span class="env-pill" :class="canEdit ? 'is-local' : 'is-remote'">
         <span class="env-dot" />
-        {{ isLocalhost ? '本机 · 可编辑' : '远程访问 · 只读' }}
+        {{ canEdit ? (isLoopbackClient ? '本机 · 可编辑' : '白名单 · 可编辑') : '远程访问 · 只读' }}
       </span>
     </header>
 
@@ -306,34 +306,34 @@
                   <div class="field-control">
                     <!-- 布尔 -->
                     <n-switch v-if="field.type === 'bool'" v-model:value="editData[field.key]" size="small"
-                      :disabled="!isLocalhost">
+                      :disabled="!canEdit">
                       <template #checked>on</template>
                       <template #unchecked>off</template>
                     </n-switch>
 
                     <!-- 整数 -->
                     <n-input-number v-else-if="field.type === 'int'" v-model:value="editData[field.key]" size="small"
-                      :disabled="!isLocalhost" />
+                      :disabled="!canEdit" />
 
                     <!-- 浮点数 -->
                     <n-input-number v-else-if="field.type === 'float'" v-model:value="editData[field.key]" size="small"
-                      :step="0.1" :disabled="!isLocalhost" />
+                      :step="0.1" :disabled="!canEdit" />
 
                     <!-- 列表 -->
                     <div v-else-if="field.type === 'list'" class="list-editor">
                       <div v-for="(item, idx) in editData[field.key]" :key="idx" class="list-row">
                         <n-input v-if="field.itemType === 'str'" v-model:value="editData[field.key][idx]" size="small"
-                          style="flex:1" :disabled="!isLocalhost" />
+                          style="flex:1" :disabled="!canEdit" />
                         <n-input-number v-else-if="field.itemType === 'number'" v-model:value="editData[field.key][idx]"
-                          size="small" style="flex:1" :disabled="!isLocalhost" />
+                          size="small" style="flex:1" :disabled="!canEdit" />
                         <n-input v-else v-model:value="editData[field.key][idx]" size="small" style="flex:1"
-                          :disabled="!isLocalhost" />
-                        <n-button v-if="isLocalhost" size="tiny" circle secondary
+                          :disabled="!canEdit" />
+                        <n-button v-if="canEdit" size="tiny" circle secondary
                           @click="removeListItem(field.key, idx)" :disabled="editData[field.key].length <= 1">
                           <template #icon><n-icon><RemoveOutline /></n-icon></template>
                         </n-button>
                       </div>
-                      <n-button v-if="isLocalhost" size="tiny" dashed @click="addListItem(field.key, field.itemType)">
+                      <n-button v-if="canEdit" size="tiny" dashed @click="addListItem(field.key, field.itemType)">
                         <template #icon><n-icon><AddOutline /></n-icon></template>
                         添加
                       </n-button>
@@ -341,17 +341,17 @@
 
                     <!-- 实时数据源 -->
                     <n-select v-else-if="field.key === 'realtime.source'" v-model:value="editData[field.key]"
-                      :options="realtimeSourceOptions" size="small" :disabled="!isLocalhost" />
+                      :options="realtimeSourceOptions" size="small" :disabled="!canEdit" />
 
-                    <!-- 字符串（本机明文可见；远程只读且后端不下发值） -->
+                    <!-- 字符串（本机/白名单明文可见；其他远程只读且后端不下发值） -->
                     <n-input v-else-if="field.type === 'str'" v-model:value="editData[field.key]" size="small"
-                      :type="isSecretKey(field.key) && !isLocalhost ? 'password' : 'text'"
+                      :type="isSecretKey(field.key) && !canEdit ? 'password' : 'text'"
                       :placeholder="isSecretKey(field.key) ? secretPlaceholder(field.key) : ''"
-                      :disabled="!isLocalhost" />
+                      :disabled="!canEdit" />
 
                     <!-- 对象 / 其他 → JSON textarea -->
                     <n-input v-else v-model:value="editData[field.key]" type="textarea" size="small"
-                      :autosize="{ minRows: 2, maxRows: 4 }" style="font-family: monospace;" :disabled="!isLocalhost" />
+                      :autosize="{ minRows: 2, maxRows: 4 }" style="font-family: monospace;" :disabled="!canEdit" />
                   </div>
                 </div>
               </div>
@@ -448,13 +448,13 @@ import {
 import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import UpdateNotification from '../components/UpdateNotification.vue'
 import { applyBodyBg, resetBodyBg } from '../composables/bg'
-import { useScrollCat } from '../composables/scrollCat'
-import { scanEngine, setScanEngine } from '../composables/scanEngine'
 import { playScanBeep, unlockScanAudio } from '../composables/scanAudio'
+import { scanEngine, setScanEngine } from '../composables/scanEngine'
 import {
   scanSoundEnabled, scanVibrateEnabled,
   setScanSoundEnabled, setScanVibrateEnabled,
 } from '../composables/scanFeedback'
+import { useScrollCat } from '../composables/scrollCat'
 import { useAccentColor } from '../composables/theme'
 import { useTimeOffset } from '../composables/timeOffset'
 import { useUpdate } from '../composables/useUpdate'
@@ -594,8 +594,10 @@ const expandedSubNames = reactive({})
 // 配置搜索
 const searchQuery = ref('')
 
-// ── 本机检测 ──
-const isLocalhost = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
+// ── 编辑权限 ──
+// 是否可改由后端判定：本机，或来源 IP 在 config.toml [admin] allowed_hosts 中。
+const isLoopbackClient = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname)
+const canEdit = ref(false)
 
 // ── 主题 ──
 const darkMode = inject('darkMode', ref(localStorage.getItem('dark_mode') === 'true'))
@@ -781,10 +783,9 @@ const FIELD_META = {
   'rcms.wcs_rest_api': { label: 'WCS REST API', desc: '旧 WCS 仓储控制系统接口地址（扩展工具使用）', hint: 'http(s)://host:port' },
   'rcms.wcs_log_base': { label: 'WCS 日志服务', desc: '旧 WCS 日志查询服务地址（扩展工具使用）', hint: 'http(s)://host:port' },
   'rcms.map_code': { label: '默认地图代码', desc: '首页/地图监控默认加载的地图，如 BB' },
-  'rcms.monitor_udp_enabled': { label: '封锁区 UDP 采样', desc: 'EXMQ 实时数据不含封锁区，启用后由 EXMQ 实时进程周期性通过 UDP 采集；数据源选择 udp 时则由常驻 UDP 源持续接收（无需采样）' },
-  'rcms.monitor_udp_host': { label: 'UDP 监控服务地址', desc: '留空时自动从 RCS「服务器」页解析所有地图对应 RCS 实例的业务 IP，多地图同时监控；填写后只监控该地址', hint: '可留空，如 192.168.6.24' },
+  'rcms.monitor_udp_enabled': { label: '封锁区 UDP 刷新', desc: 'EXMQ 实时数据不含封锁区。启用后可在「地图监控」页手动刷新封锁区：点击时通过 RCS 监控 UDP 采样一次并缓存；数据源选择 udp 时由常驻 UDP 源持续接收' },
+  'rcms.monitor_udp_host': { label: 'UDP 监控服务地址', desc: '手动刷新封锁区时使用。留空时自动从 RCS「服务器」页解析所有地图对应 RCS 实例的业务 IP；填写后只使用该地址', hint: '可留空，如 192.168.6.24' },
   'rcms.monitor_udp_port': { label: 'UDP 监控服务端口', desc: '留空时使用 RCS 服务器配置的监控端口（pubMonitorMsgPort）；也可手工覆盖', hint: '可留空，默认 8990' },
-  'rcms.monitor_udp_interval': { label: '封锁区采样间隔', desc: '使用 EXMQ 实时数据时，每隔多少秒通过 UDP 采样一次封锁区；连续收不到报文时按指数退避，最长 120 秒。数据源选择 udp 时常驻接收，不使用该间隔', hint: '单位：秒，默认 15' },
   'rcms.username': { label: 'RCS 4.x 用户名', desc: '登录 RCS Portal 的账号' },
   'rcms.password': { label: 'RCS 4.x 密码', desc: '登录 RCS Portal 的密码，本机明文可见，远程隐藏' },
 
@@ -801,7 +802,8 @@ const FIELD_META = {
 
   'agvlog.parser': { label: 'AGV 日志解析器', desc: '默认Python的解析实现、跨平台；exe: 备选实现，调用原 parsezlib_2_7_8.exe（仅 Windows 携带，Linux 包不含该文件且自动回退 Python 实现）', hint: 'python / exe' },
 
-  'restart.allowed_hosts': { label: '重启白名单 IP', desc: '允许远程重启服务的来源 IP 列表；为空时仅本机可重启，本机始终允许。反向代理场景来源是代理 IP，需把代理 IP 加入白名单', hint: '如 192.168.1.100' },
+  'admin.allowed_hosts': { label: '远程管理白名单 IP', desc: '允许远程重启服务、读写 config.toml 的来源 IP 列表；为空时仅本机可操作，本机始终允许。加入白名单的来源在设置页与本机一样可编辑，并能看到明文密钥，请只填可信管理端。反向代理场景需把代理 IP 加入白名单', hint: '如 192.168.1.100' },
+  'project.name': { label: '项目名称', desc: '当前项目名，随 config.toml 保存；一个项目一份配置文件，切换项目请到「项目配置」页', hint: '如 xx项目' },
 
   'webshell.enabled': { label: '启用 Web Shell', desc: '关闭后隐藏前端菜单并拒绝所有连接' },
   'webshell.allowed_hosts': { label: '允许访问的 IP', desc: 'Web Shell 访问白名单' },
@@ -878,10 +880,10 @@ const FIELD_META = {
 
 // 旧 RCS 3.x / 重复配置不在设置页展示（仍保留在 config.toml，避免误改）
 const HIDDEN_CONFIG_KEYS = new Set([
-  'fake',               // 旧 3.x 模拟数据开关
   'test',               // 旧 WCS 联调开关
   'rcms.hash',          // 4.x Portal 登录固定使用 SHA-256 / SHA-512
   'rcms.rcms_rest_api', // 与 rcms.host 重复，4.x 统一走 Portal 地址
+  'project.initialized',   // 初始化引导标记，不手动编辑
 ])
 
 // ── 分类 ──────────────────────────────────────────────────
@@ -892,7 +894,8 @@ const SECTION_CATEGORY = {
   EXMQ: 'RCS 4.x 连接',
   web: '服务与运行',
   redis: '服务与运行',
-  restart: '服务与运行',
+  admin: '服务与运行',
+  project: '服务与运行',
   update: '服务与运行',
   agvlog: '服务与运行',
   '': '服务与运行',
@@ -929,7 +932,7 @@ function categoryColor(name) {
   return CATEGORY_COLORS[name] || '#18a058'
 }
 
-// 密钥类字段：后端在非本机访问时会过滤掉，本机访问仍然拿得到明文，
+// 密钥类字段：后端对不在白名单的远程访问会过滤掉，本机/白名单访问仍然拿得到明文，
 // 所以这里默认打码显示，避免设置页一投屏/一截图就把 key 漏出去。
 const SECRET_KEY_RE = /(password|passwd|pwd|secret|token|api_?key|access_key|private_key|credential|authorization)/i
 function isSecretKey(key) {
@@ -960,7 +963,8 @@ const SECTION_SUBCATEGORY = {
   user_script: 'Lua 用户脚本',
   update: '更新检查',
   agvlog: '日志与解析',
-  restart: '服务重启',
+  admin: '管理白名单',
+  project: '项目信息',
   chat: '聊天记录',
   ai: 'AI 助手',
 }
@@ -970,7 +974,6 @@ const KEY_SUBCATEGORY = {
   'rcms.monitor_udp_enabled': '监控数据UDP',
   'rcms.monitor_udp_host': '监控数据UDP',
   'rcms.monitor_udp_port': '监控数据UDP',
-  'rcms.monitor_udp_interval': '监控数据UDP',
   'zmq_auto': '实时数据',
   'zmq_auto_kill_timedelta': '实时数据',
 }
@@ -985,7 +988,8 @@ const SUBCATEGORY_META = {
   '服务运行': { order: 12, desc: '日志级别等基础运行参数' },
   '日志与解析': { order: 13, desc: 'AGV 日志解析方式' },
   '更新检查': { order: 14, desc: '版本更新服务器与检查策略' },
-  '服务重启': { order: 15, desc: '允许远程重启的来源白名单' },
+  '管理白名单': { order: 16, desc: '允许远程重启与修改配置的来源白名单' },
+  '项目信息': { order: 9, desc: '当前项目名称与配置归属' },
 
   'AGV 连接': { order: 20, desc: 'SSH 登录 AGV 时依次尝试的账号密码' },
   'Web Shell': { order: 21, desc: '浏览器终端访问与会话限制' },
@@ -1014,7 +1018,6 @@ const FIELD_ORDER = {
   'rcms.monitor_udp_enabled': 4,
   'rcms.monitor_udp_host': 5,
   'rcms.monitor_udp_port': 6,
-  'rcms.monitor_udp_interval': 7,
 
   'realtime.source': 10,
   'zmq_auto': 11,
@@ -1042,7 +1045,8 @@ const FIELD_ORDER = {
   'update.auto_check': 72,
   'update.check_interval_hours': 73,
 
-  'restart.allowed_hosts': 80,
+  'admin.allowed_hosts': 80,
+  'project.name': 81,
 
   'agv.usernames': 90,
   'agv.passwords': 91,
@@ -1270,6 +1274,7 @@ function removeListItem(key, idx) {
 // ── 加载 ──
 async function loadConfig() {
   loading.value = true
+  canEdit.value = false
   try {
     const res = await fetch('/api/rcms/get_config')
     const data = await res.json()
@@ -1278,8 +1283,10 @@ async function loadConfig() {
       for (const k of Object.keys(editData)) delete editData[k]
       Object.assign(editData, flat)
       originalData.value = JSON.parse(JSON.stringify(flat))
-      // 敏感字段本机直接返回明文；secrets_set 只在未配置时用于占位提示
+      // 敏感字段对 本机/白名单 直接返回明文；secrets_set 只在未配置时用于占位提示
       secretKeys.value = new Set(data.secrets_set || [])
+      // 后端按是否本机 / 是否在 [admin] allowed_hosts 白名单内决定能否编辑
+      canEdit.value = data.can_write === true
     } else {
       message.error('加载配置失败')
     }

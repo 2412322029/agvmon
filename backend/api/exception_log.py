@@ -4,6 +4,8 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from util.core.projects import project_data_dir
+
 
 class ExceptionLogDB:
     """
@@ -14,11 +16,11 @@ class ExceptionLogDB:
     def __init__(self, db_path=None):
         """
         初始化数据库连接
-        :param db_path: 数据库文件路径，默认保存在util/data目录下
+        :param db_path: 数据库文件路径，默认保存在当前项目数据目录下
         """
         if db_path is None:
-            # 确保util/data目录存在
-            data_dir = Path(__file__).parent.parent.parent / "util" / "data"
+            # 异常记录跟随项目，切换项目后使用各自的数据
+            data_dir = project_data_dir()
             data_dir.mkdir(parents=True, exist_ok=True)
             self.db_path = data_dir / "exception_log.db"
         else:

@@ -10,22 +10,20 @@ wheels/
 .venv
 .venv-linux
 
-util/data/download/*
-util/data/exception_log.db
+# 旧缓存打包备份（含现场数据，不进仓库）
+util/data/cache.zip
 log/*
 util/data/upload/*
 node_modules/*
 patches/*
 util/rabbitmq.log
-util/data/cache/
-util/data/agvlog/*
 .github/skills/alist-cli/SKILL.md
-util/data/wcslog/*
 util/data/git_history.json
-util/data/bssid_map.json
 .env
 updates/*
 config.toml
+# 项目级配置（运行时数据，每项目一份 config.toml）
+/projects/
 # 局域网 HTTPS 自签证书（含私钥，不进仓库）
 certs/
 
@@ -34,8 +32,5 @@ certs/
 /lua_script/
 util/data/bg-custom.jpg
 util/data/bg-settings.json
-util/data/wcs_device_local.jsonc
-util/data/wcs_protocol_message.jsonc
-util/data/1.csv
 script/version_result.csv
 .vscode/settings.json
