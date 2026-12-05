@@ -219,15 +219,46 @@ const exceptionForm = ref({
 
 // 解析 User-Agent
 const parseUA = (uaString) => {
-  if (!uaString) return { browser: '未知', os: '未知', device: '未知' }
+  if (!uaString) return '未知客户端'
+  // APK 客户端 UA：应用名/版本 + Chrome/内核版本
+  const app = /^(\S+)\/(\S+)\s+Chrome\/(\d+)/i.exec(uaString)
+  if (app) {
+    return `安卓客户端 · ${app[1]} v${app[2]} · Chrome ${app[3]}`
+  }
   const parser = new UAParser(uaString)
   const browser = parser.getBrowser()
   const os = parser.getOS()
   const device = parser.getDevice()
-  let browser_str = browser.name ? `${browser.name} ${browser.version}` : '未知'
-  let os_str = os.name ? `${os.name} ${os.version}` : '未知'
-  return `${os_str} | ${browser_str}`
+  const parts = []
+  const deviceName = [device.vendor, device.model].filter(Boolean).join(' ')
+  if (deviceName) parts.push(deviceName)
+  if (os.name) parts.push(`${os.name}${os.version ? ' ' + os.version : ''}`)
+  if (browser.name) parts.push(`${browser.name}${browser.version ? ' ' + browser.version : ''}`)
+  return parts.join(' · ') || '未知客户端'
 }
+
+// 本机连接标识：随 WebSocket 地址带给后端，用于在连接详情里认出自己
+const wsClientId = (() => {
+  try {
+    let id = sessionStorage.getItem('agvmon.ws.client')
+    if (!id) {
+      id = (crypto.randomUUID?.() || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`)
+      sessionStorage.setItem('agvmon.ws.client', id)
+    }
+    return id
+  } catch {
+    return ''
+  }
+})()
+
+const isSelfConnection = (conn) => !!wsClientId && conn?.client_id === wsClientId
+
+// 本机连接排在前面，打开详情先看到自己
+const sortedConnections = computed(() =>
+  [...active_connections_detail.value].sort(
+    (a, b) => Number(isSelfConnection(b)) - Number(isSelfConnection(a)),
+  ),
+)
 
 const moredetail = (agv_status, main_name, sub_name) => {
   if (agv_status.includes("机器人异常") || agv_status.includes("任务异常")) {
@@ -525,7 +556,7 @@ const connectWebSocket = () => {
   try {
     // 创建WebSocket连接（使用相对路径）
     const wsUrl = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsPath = `${wsUrl}//${window.location.host}/ws/robot-status`
+    const wsPath = `${wsUrl}//${window.location.host}/ws/robot-status${wsClientId ? `?client=${encodeURIComponent(wsClientId)}` : ''}`
     console.log('正在连接WebSocket:', wsPath)
     ws.value = new WebSocket(wsPath)
 
@@ -1387,24 +1418,27 @@ const confirmFreeagv = () => {
 
     <!-- 连接详情模态框 -->
     <n-modal v-model:show="showConnectionDetailModal" preset="card" title="WebSocket 连接详情" :mask-closable="true"
-      style="width: 600px; max-width: 90vw;max-height: 80vh;">
+      class="conn-modal" style="width: 560px; max-width: 92vw;max-height: 80vh;">
 
       <n-scrollbar style="max-height: 70vh" trigger="none">
-        <n-space vertical>
-          <n-text>当前连接数: {{ active_connections }}</n-text>
-          <div v-if="active_connections_detail.length > 0">
-            <n-space vertical :size="12">
-              <n-card v-for="(conn, index) in active_connections_detail" :key="index" size="small">
-                <n-space vertical>
-
-                  <n-flex align="center" :size="[8, 0]"><n-text strong>{{ conn['host:port'] }}</n-text>
-                    <n-tag :type="conn.client_state === 'CONNECTED' ? 'success' : 'warning'" size="small">
-                      {{ conn.client_state === 'CONNECTED' ? '已连接' : conn.client_state }}
-                    </n-tag>
-                    <n-text depth="3">{{ conn.connect_time }}</n-text>
-                  </n-flex>
-                  <n-text depth="3" style="font-size: 12px;" :title="conn.ua">{{ parseUA(conn.ua) }}</n-text>
-                </n-space>
+        <n-space vertical :size="12">
+          <n-flex align="center" :size="[8, 0]" class="conn-summary">
+            <n-tag size="small" type="success" :bordered="false" round>当前连接 {{ active_connections }}</n-tag>
+            <n-text depth="3" style="font-size: 12px;">标有「本机」的是当前设备</n-text>
+          </n-flex>
+          <div v-if="sortedConnections.length > 0">
+            <n-space vertical :size="10">
+              <n-card v-for="conn in sortedConnections" :key="conn.conn_id" size="small" class="conn-card"
+                :class="{ 'is-self': isSelfConnection(conn) }">
+                <div class="conn-row">
+                  <span class="conn-host">{{ conn['host:port'] }}</span>
+                  <n-tag :type="conn.client_state === 'CONNECTED' ? 'success' : 'warning'" size="small">
+                    {{ conn.client_state === 'CONNECTED' ? '已连接' : conn.client_state }}
+                  </n-tag>
+                  <n-tag v-if="isSelfConnection(conn)" size="small" type="info" :bordered="false">本机</n-tag>
+                  <span class="conn-time">{{ conn.connect_time }}</span>
+                </div>
+                <div class="conn-desc" :title="conn.ua">{{ parseUA(conn.ua) }}</div>
               </n-card>
             </n-space>
           </div>
@@ -1795,6 +1829,53 @@ input[aria-hidden="true"] {
     flex: 1 1 150px;
     width: auto;
     min-width: 0;
+  }
+}
+
+/* 连接详情 */
+.conn-summary {
+  padding-bottom: 2px;
+}
+
+.conn-card {
+  border-radius: 10px;
+  transition: border-color 0.2s ease;
+}
+
+.conn-card.is-self {
+  box-shadow: inset 3px 0 0 #18a058;
+}
+
+.conn-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.conn-host {
+  font-weight: 600;
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.conn-time {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--n-text-color-3, #999);
+}
+
+.conn-desc {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--n-text-color-3, #999);
+  word-break: break-all;
+}
+
+@media (max-width: 480px) {
+  .conn-time {
+    margin-left: 0;
+    flex-basis: 100%;
   }
 }
 

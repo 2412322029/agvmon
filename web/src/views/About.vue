@@ -1,5 +1,21 @@
 <template>
   <div id="top" class="about-page" :style="{ '--accent': accentColor || '#18a058' }">
+    <!-- ═══════════════ 当前设备 ═══════════════ -->
+    <section class="client-panel panel" aria-label="当前设备信息">
+      <div class="client-head">
+        <span class="client-badge" :class="{ 'is-app': !!clientInfo }">
+          {{ clientInfo ? '客户端' : '浏览器' }}
+        </span>
+        <span class="client-title">{{ clientInfo ? '当前设备（安卓客户端）' : '当前浏览器' }}</span>
+      </div>
+      <div v-if="clientRows.length" class="client-grid">
+        <div v-for="row in clientRows" :key="row.label" class="client-cell">
+          <span>{{ row.label }}</span>
+          <b>{{ row.value }}</b>
+        </div>
+      </div>
+    </section>
+
     <!-- ═══════════════ Hero ═══════════════ -->
     <header class="hero panel">
       <div class="hero-inner">
@@ -17,7 +33,7 @@
           <h2 class="hero-title">打开一个网页工具合集。</h2>
           <p class="hero-desc">
             AGVmon 把 RCS2000 / RCMS 的数据、AGV 地图与机器人状态、任务、日志和远程诊断工具，
-            收进同一个浏览器工作台。可用范围取决于现场接入的 RCS、WCS 与车型；打开网页即可操作。
+            收进同一个客户端工作台。可用范围取决于现场接入的 RCS、WCS 与车型；打开网页即可操作。
           </p>
 
           <div class="hero-actions">
@@ -214,7 +230,7 @@
     <section id="flow" class="section">
       <header class="section-head">
         <p class="section-eyebrow">03 · 工作原理</p>
-        <h2>数据是怎么到浏览器里的</h2>
+        <h2>数据是怎么到客户端里的</h2>
         <p>AGVmon 不替代 RCMS，而是站在它和现场之间，把分散的数据实时汇到一个页面。</p>
       </header>
 
@@ -424,8 +440,8 @@ import {
 } from '@vicons/antd'
 import { NButton, NIcon } from 'naive-ui'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useAccentColor } from '../composables/theme'
 import { useBackendVersion } from '../composables/backendVersion'
+import { useAccentColor } from '../composables/theme'
 
 const REPO = 'https://github.com/2412322029/agvmon'
 const HISTORY_PREVIEW = 8
@@ -440,6 +456,102 @@ const sysFetchedAt = ref(0)
 const sysState = ref('loading') // loading | online | error
 const sysLoading = ref(false)
 const nowTick = ref(Date.now())
+
+// ── 当前设备 / 客户端信息 ─────────────────────────────────────────────
+const clientInfo = ref(null)
+const browserInfo = ref(null)
+
+function detectBrowser() {
+  const ua = navigator.userAgent || ''
+  const pick = (re) => {
+    const m = ua.match(re)
+    return m ? m[1] : ''
+  }
+  let name = '浏览器'
+  let version = ''
+  if (/Edg\//.test(ua)) {
+    name = 'Edge'
+    version = pick(/Edg\/([\d.]+)/)
+  } else if (/OPR\//.test(ua)) {
+    name = 'Opera'
+    version = pick(/OPR\/([\d.]+)/)
+  } else if (/Firefox\//.test(ua)) {
+    name = 'Firefox'
+    version = pick(/Firefox\/([\d.]+)/)
+  } else if (/Chrome\//.test(ua)) {
+    name = 'Chrome'
+    version = pick(/Chrome\/([\d.]+)/)
+  } else if (/Version\/[\d.]+.*Safari/.test(ua)) {
+    name = 'Safari'
+    version = pick(/Version\/([\d.]+)/)
+  }
+
+  let system = navigator.platform || '—'
+  if (/Android\s([\d.]+)/.test(ua)) {
+    system = 'Android ' + pick(/Android\s([\d.]+)/)
+  } else if (/iPhone|iPad|iPod/.test(ua)) {
+    system = 'iOS ' + pick(/OS (\d+[_.]\d+)/).replace('_', '.')
+  } else if (/Windows NT 10/.test(ua)) {
+    system = 'Windows 10/11'
+  } else if (/Windows NT/.test(ua)) {
+    system = 'Windows'
+  } else if (/Mac OS X/.test(ua)) {
+    system = 'macOS'
+  } else if (/Linux/.test(ua)) {
+    system = 'Linux'
+  }
+
+  return {
+    name: version ? `${name} ${version}` : name,
+    system,
+    screen: `${screen.width}×${screen.height} · ${devicePixelRatio || 1}x`,
+    language: navigator.language || '—',
+    ua,
+  }
+}
+
+function loadClientInfo() {
+  try {
+    const shell = window.AndroidShell
+    if (shell && typeof shell.getDeviceInfo === 'function') {
+      const parsed = JSON.parse(shell.getDeviceInfo() || '{}')
+      if (parsed && parsed.isApp) {
+        clientInfo.value = parsed
+        return
+      }
+    }
+  } catch {
+    /* 桥接异常时按浏览器处理 */
+  }
+  browserInfo.value = detectBrowser()
+}
+
+const clientRows = computed(() => {
+  const app = clientInfo.value
+  if (app) {
+    return [
+      { label: '客户端版本', value: `v${app.versionName || '—'} (${app.versionCode || '—'})` },
+      { label: '前端版本', value: app.webVersion || '—' },
+      { label: '设备', value: [app.manufacturer, app.model].filter(Boolean).join(' ') || '—' },
+      { label: '系统', value: `Android ${app.androidVersion || '—'} · SDK ${app.sdkInt ?? '—'}` },
+      { label: 'WebView', value: app.webViewVersion || '—' },
+      { label: '屏幕', value: `${app.screenWidth || '—'}×${app.screenHeight || '—'} · ${app.density || 1}x` },
+      { label: '架构', value: app.abi || '—' },
+      { label: '当前服务器', value: app.server || '—' },
+    ]
+  }
+  const b = browserInfo.value
+  if (!b) return []
+  return [
+    { label: '运行环境', value: '浏览器' },
+    { label: '浏览器', value: b.name },
+    { label: '系统', value: b.system },
+    { label: '屏幕', value: b.screen },
+    { label: '语言', value: b.language },
+    { label: '地址', value: typeof location !== 'undefined' ? location.origin : '—' },
+    // { label: 'User-Agent', value: b.ua },
+  ]
+})
 
 const statusLabel = computed(() => {
   if (sysState.value === 'online') return '服务运行中'
@@ -629,7 +741,7 @@ const moduleGroups = [
     items: [
       { name: 'SSH 连接', to: '/ssh', desc: '机器人开放 SSH 且网络可达时，浏览文件、预览文本，YUV 图像可直接转 PNG。', tag: '需 SSH' },
       { name: 'SSH 管理', to: '/ssh-mgr', desc: '查看已建立的 AGV SSH 连接，统一管理会话与连接参数。' },
-      { name: 'Web Shell', to: '/shell', desc: '浏览器内的多终端管理，按 IP 白名单限制访问；需在服务端启用。', tag: '需开启' },
+      { name: 'Web Shell', to: '/shell', desc: '客户端内的多终端管理，按 IP 白名单限制访问；需在服务端启用。', tag: '需开启' },
       { name: '文件上传', to: '/file-upload', desc: '上传文件到 Redis 并集中管理，支持 TTL 自动过期。' },
     ],
   },
@@ -667,7 +779,7 @@ const flowNodes = [
   { title: '设备', icon: ClusterOutlined, desc: '机器人、电梯、WCS 与仓储设备', items: 'RCS2000 · RCMS · AGV · WCS' },
   { title: '数据通道', icon: ApiOutlined, desc: '订阅推送，或按需从 RCMS 拉取', items: 'ZeroMQ · MQTT · RabbitMQ · HTTP' },
   { title: 'AGVmon 服务', icon: CloudServerOutlined, desc: '聚合、缓存并实时转发', items: 'FastAPI · WebSocket · Redis · SQLite' },
-  { title: '浏览器', icon: MonitorOutlined, desc: '巡检、查询、诊断与操作', items: 'Vue 3 · 无需客户端' },
+  { title: '客户端', icon: MonitorOutlined, desc: '巡检、查询、诊断与操作', items: 'Vue 3 · 无需安装' },
 ]
 
 // ── 技术栈 ────────────────────────────────────────────────────────────
@@ -740,6 +852,7 @@ function shortTime(time) {
 
 // ── 生命周期 ──────────────────────────────────────────────────────────
 onMounted(async () => {
+  loadClientInfo()
   loadBackendVersion().catch(() => {})
   try {
     const historyRes = await fetch('/api/util/changelog')
@@ -807,6 +920,70 @@ onUnmounted(() => {
   border: 1px solid var(--n-border-color);
   border-radius: 16px;
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 18px 40px -34px rgba(16, 24, 40, 0.55);
+}
+
+/* ═══════════════ 当前设备 ═══════════════ */
+.client-panel {
+  margin-bottom: 18px;
+  padding: 16px 20px;
+  animation: rise-in 0.32s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.client-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.client-badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(32, 128, 240, 0.12);
+  color: #2080f0;
+}
+
+.client-badge.is-app {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.client-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--n-text-color-1);
+}
+
+.client-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 2px 20px;
+}
+
+.client-cell {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px 0;
+  font-size: 12.5px;
+  border-bottom: 1px dashed var(--n-border-color);
+}
+
+.client-cell span {
+  flex: none;
+  color: var(--n-text-color-3);
+  white-space: nowrap;
+}
+
+.client-cell b {
+  min-width: 0;
+  font-weight: 500;
+  text-align: right;
+  word-break: break-all;
 }
 
 /* ═══════════════ Hero ═══════════════ */

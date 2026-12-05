@@ -44,6 +44,7 @@ import {
 import { computed, h, onMounted, onUnmounted, provide, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import GossipNotifToast from './components/GossipNotifToast.vue';
+import NativeMessageBridge from './components/NativeMessageBridge.vue';
 import ShellPanel from './components/ShellPanel.vue';
 import AiFab from './components/AiFab.vue';
 import ProjectSetupWizard from './components/ProjectSetupWizard.vue';
@@ -84,6 +85,8 @@ const backendGitHash = computed(() => versionInfo.value.git_hash || '');
 loadBackendVersion().catch(() => {});
 const router = useRouter();
 const route = useRoute();
+// 服务器选择页是独立布局：不显示导航、页脚和全局浮层
+const isServerPage = computed(() => route.path === '/servers');
 // 必须早于下方带 immediate 的路由 watcher 声明，否则回调里访问会触发 TDZ
 const mobileMenuOpen = ref(false);
 const clicktimes = ref(Number(localStorage.getItem('clicktimes')) || 3);
@@ -425,10 +428,11 @@ onUnmounted(() => {
   <n-config-provider :locale="zhCN" :date-locale="dateZhCN" :theme="theme" :theme-overrides="themeOverrides">
     <n-notification-provider>
     <n-message-provider>
+      <NativeMessageBridge>
       <n-dialog-provider>
         <GossipNotifToast />
         <!-- 顶部导航 -->
-        <div class="top-nav">
+        <div class="top-nav" v-show="!isServerPage">
           <!-- 桌面端显示完整菜单 -->
           <div v-if="!isMobile" class="desktop-menu">
             <NMenu mode="horizontal" :options="menuOptions" :value="currentRoute" @update:value="handleUpdateValue"
@@ -490,10 +494,11 @@ onUnmounted(() => {
         </NDrawer>
 
         <!-- 主要内容区域 -->
-        <main id="main-content">
+        <main id="main-content" :class="{ 'is-server-page': isServerPage }">
           <router-view />
           <div v-show="showScrollCat" class="back-to-top cd-top faa-float animated cd-is-visible" style="top: -900px;"></div>
           <footer
+            v-show="!isServerPage"
             class="app-footer"
             :class="{ 'footer-hidden-chat': route.path === '/chat' || route.path === '/assistant' || route.path === '/topology-3d' }"
             :style="{ '--accent': accentColor || '#18a058' }"
@@ -526,13 +531,14 @@ onUnmounted(() => {
           </canvas>
         </main>
 
-        <!-- 全局终端面板 — 所有页面共享 -->
-        <ShellPanel ref="shellPanelRef" v-if="shellStore.enabled.value" />
-        <!-- 项目首次配置引导（未初始化时自动弹出，也可从项目页手动打开） -->
-        <ProjectSetupWizard />
-        <!-- 全局悬浮 AI 对话（AI 助手页面自身不重复显示） -->
-        <AiFab />
+        <!-- 全局终端 / 引导 / AI 浮层（服务器选择页隐藏） -->
+        <div v-show="!isServerPage">
+          <ShellPanel ref="shellPanelRef" v-if="shellStore.enabled.value" />
+          <ProjectSetupWizard />
+          <AiFab />
+        </div>
       </n-dialog-provider>
+      </NativeMessageBridge>
     </n-message-provider>
     </n-notification-provider>
     <n-global-style />
@@ -550,6 +556,11 @@ a {
   padding: 3px;
   max-width: 1400px;
   margin: 0 auto;
+}
+
+#main-content.is-server-page {
+  margin-top: 0;
+  max-width: none;
 }
 
 /* ── 全站页脚 ── */

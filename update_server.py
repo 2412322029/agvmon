@@ -44,7 +44,7 @@ HOST = os.environ.get("UPDATE_HOST", "0.0.0.0")
 UPLOAD_DIR = Path(os.environ.get("UPDATE_DIR", Path(__file__).parent / "updates"))
 MANIFEST_FILE = "latest.json"
 BETA_MANIFEST_FILE = "latest-beta.json"
-PLATFORMS = ("win64", "linux64")
+PLATFORMS = ("win64", "linux64", "android")
 
 
 def manifest_names(platform: str, channel: str) -> list:
@@ -221,9 +221,14 @@ def download_file(filename: str):
     file_path = UPLOAD_DIR / safe_name
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="文件不存在")
+    media_type = (
+        "application/vnd.android.package-archive"
+        if file_path.suffix.lower() == ".apk"
+        else "application/zip"
+    )
     return FileResponse(
         file_path,
-        media_type="application/zip",
+        media_type=media_type,
         filename=safe_name,
     )
 
@@ -235,6 +240,7 @@ def download_file(filename: str):
 async def upload_update(
     file: UploadFile = File(...),
     version: str = "0.0.0",
+    version_code: str = Form(""),
     build_time: str = "",
     git_hash: str = "",
     channel: str = "stable",
@@ -245,24 +251,25 @@ async def upload_update(
     上传更新包 + 自动更新版本清单。
 
     multipart/form-data:
-        file:       ZIP 文件
-        version:    版本号 (e.g. "0.1.0.89")
-        build_time: 构建时间
-        git_hash:   Git 短哈希
-        channel:    stable | beta
-        platform:   win64 | linux64（缺省时从文件名 _win64/_linux64 后缀推断）
+        file:         ZIP（桌面）或 APK（Android）
+        version:      版本号 (e.g. "0.1.0.89")
+        version_code: Android versionCode（可选）
+        build_time:   构建时间
+        git_hash:     Git 短哈希
+        channel:      stable | beta
+        platform:     win64 | linux64 | android（缺省时从文件名后缀推断）
     """
     import re
 
     verify_api_key(x_api_key)
 
-    if not file.filename or not file.filename.endswith(".zip"):
-        raise HTTPException(status_code=400, detail="仅支持 .zip 文件")
+    filename = file.filename or ""
+    suffix = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
     # 从文件名自动解析版本信息: agvmon_v0.1.0.89_2265893_20260710_120000_win64.zip
     parsed = re.match(
-        r"agvmon_v([\d.]+)_(\w+)_(\d{8}_\d{6})(?:_(win64|linux64))?\.zip",
-        file.filename,
+        r"agvmon_v([\w.]+)_(\w+)_(\d{8}_\d{6})(?:_(win64|linux64|android))?\.(zip|apk)",
+        filename,
     )
     if parsed:
         if version == "0.0.0":
@@ -271,10 +278,25 @@ async def upload_update(
             git_hash = parsed.group(2)
         if not platform:
             platform = parsed.group(4) or ""
+        suffix = parsed.group(5)
 
     platform = (platform or "").strip().lower()
-    if platform and platform not in PLATFORMS:
+    if not platform and suffix == "apk":
+        platform = "android"
+    if platform not in PLATFORMS:
         raise HTTPException(status_code=400, detail=f"platform 仅支持 {PLATFORMS}")
+    if platform == "android":
+        if suffix != "apk":
+            raise HTTPException(status_code=400, detail="Android 更新包必须是 .apk")
+    elif suffix != "zip":
+        raise HTTPException(status_code=400, detail="桌面更新包必须是 .zip")
+
+    parsed_version_code = None
+    if version_code.strip():
+        try:
+            parsed_version_code = int(version_code.strip())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="version_code 必须是整数")
 
     safe_name = Path(file.filename).name
     dest = UPLOAD_DIR / safe_name
@@ -304,6 +326,8 @@ async def upload_update(
     }
     if platform:
         manifest["platform"] = platform
+    if parsed_version_code is not None:
+        manifest["version_code"] = parsed_version_code
 
     for name in manifest_names_list:
         (UPLOAD_DIR / name).write_text(

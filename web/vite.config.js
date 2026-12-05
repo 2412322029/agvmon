@@ -1,8 +1,33 @@
+import { spawnSync } from "node:child_process";
 import { fileURLToPath, URL } from "node:url";
 
 import vue from "@vitejs/plugin-vue";
 import { defineConfig } from "vite";
 import vueDevTools from "vite-plugin-vue-devtools";
+
+// 任何方式触发的前端构建（npm run build / npx vite build / IDE）结束后，
+// 自动生成 web/dist/version.json 和 agvmon-web.zip，无需手动执行 pack_web.py。
+const packWebPlugin = {
+  name: "pack-web-bundle",
+  apply: "build",
+  closeBundle() {
+    const script = fileURLToPath(new URL("../mobile/pack_web.py", import.meta.url));
+    const candidates = process.env.PYTHON
+      ? [process.env.PYTHON]
+      : process.platform === "win32"
+        ? ["python", "py"]
+        : ["python3", "python"];
+    for (const python of candidates) {
+      const result = spawnSync(python, [script], { stdio: "inherit" });
+      if (result.error && result.error.code === "ENOENT") continue;
+      if (result.status !== 0) {
+        throw new Error(`pack_web.py 执行失败（${python}，exit ${result.status}）`);
+      }
+      return;
+    }
+    throw new Error("未找到 Python，无法生成前端更新包（可在环境变量 PYTHON 中指定解释器）");
+  },
+};
 
 const buildTimePlugin = {
   name: "build-time",
@@ -23,6 +48,7 @@ const buildTimePlugin = {
 export default defineConfig({
   plugins: [
     buildTimePlugin,
+    packWebPlugin,
     vue({
       template: {
         compilerOptions: {

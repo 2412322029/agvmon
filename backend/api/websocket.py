@@ -29,6 +29,8 @@ def ws_add_connection(ws: WebSocket) -> str:
         "client_host": ws.client.host if ws.client else "",
         "client_port": ws.client.port if ws.client else 0,
         "user_agent": ws.headers.get("user-agent", ""),
+        # 前端随机生成的本机标识，用于在连接详情里认出“自己”
+        "client_id": (ws.query_params.get("client", "") or "")[:64],
     }
     r.hset(WEBSOCKET_CONNECTIONS_KEY, conn_id, orjson.dumps(conn_data))
     r.expire(WEBSOCKET_CONNECTIONS_KEY, 60)
@@ -73,6 +75,7 @@ def ws_detail_gen():
                 "client_state": "CONNECTED",
                 "host:port": f"{data.get('client_host', '')}:{data.get('client_port', '')}",
                 "ua": data.get("user_agent", ""),
+                "client_id": data.get("client_id", ""),
                 "connect_time": connect_time,
             }
         )

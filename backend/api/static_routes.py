@@ -1,6 +1,6 @@
 import os
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -23,6 +23,21 @@ def setup_static_files(app: FastAPI):
     map_img_dir = os.path.join(data_dir, "map_img")
     if os.path.exists(map_img_dir):
         app.mount("/api/map_img", StaticFiles(directory=map_img_dir), name="map_img")
+
+    # 前端热更新包（由 mobile/pack_web.py 生成到 web/dist）
+    @app.get("/api/web/version.json")
+    async def web_version_manifest():
+        version_path = os.path.join(frontend_dist_dir, "version.json")
+        if not os.path.exists(version_path):
+            raise HTTPException(status_code=404, detail="Not found")
+        return FileResponse(version_path, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/web/agvmon-web.zip")
+    async def web_bundle():
+        bundle_path = os.path.join(frontend_dist_dir, "agvmon-web.zip")
+        if not os.path.exists(bundle_path):
+            raise HTTPException(status_code=404, detail="Not found")
+        return FileResponse(bundle_path, media_type="application/zip", filename="agvmon-web.zip")
 
 # 根路径路由，提供SPA入口文件
 def setup_root_route(app: FastAPI):

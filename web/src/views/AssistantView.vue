@@ -85,7 +85,7 @@ function openKeyBox() {
 function saveKey() {
   ai.setRemoteKey(keyDraft.value)
   showKeyBox.value = false
-  message.success(ai.remoteKey.value ? '已保存，本浏览器后续请求都会带上' : '已清除本浏览器的 Key')
+  message.success(ai.remoteKey.value ? '已保存，本客户端后续请求都会带上' : '已清除本客户端的 Key')
   ai.loadConfig().then(syncForm)
 }
 
@@ -327,7 +327,7 @@ onMounted(async () => {
       <n-input v-model:value="keyDraft" type="password" show-password-on="click"
         placeholder="服务端设置的 api_key_remote" @keyup.enter="saveKey" />
       <n-space justify="space-between" align="center" style="margin-top: 12px;">
-        <n-text depth="3" style="font-size: 12px;">只存在本浏览器的 localStorage，随每次请求发出</n-text>
+        <n-text depth="3" style="font-size: 12px;">只存在本客户端的 localStorage，随每次请求发出</n-text>
         <n-space :size="8">
           <n-button size="small" tertiary @click="keyDraft = ''">清除</n-button>
           <n-button size="small" type="primary" @click="saveKey">保存</n-button>
@@ -338,7 +338,7 @@ onMounted(async () => {
     <n-modal v-model:show="showConfig" preset="card" title="AI 助手配置" style="width: 620px; max-width: 94vw;"
       :bordered="false" size="small">
       <n-alert v-if="!isLocalhost" type="warning" :bordered="false" size="small" style="margin-bottom: 12px;">
-        当前浏览器不是本机，配置只能由运行 agvmon 的那台电脑修改。
+        当前客户端不是本机，配置只能由运行 agvmon 的那台电脑修改。
       </n-alert>
       <n-form label-placement="left" label-width="112" size="small" :disabled="!isLocalhost">
         <n-form-item label="接口地址">
@@ -415,7 +415,7 @@ onMounted(async () => {
       </n-space>
     </n-modal>
 
-    <n-alert v-if="notLocal" type="warning" :bordered="false" class="gate-alert" title="当前浏览器不在本机">
+    <n-alert v-if="notLocal" type="warning" :bordered="false" class="gate-alert" title="当前客户端不在本机">
       AI 接口默认只允许本机调用。远程使用时需要在 config.toml 的 [ai] 里设
       <code>allow_remote = true</code> 并配 <code>api_key_remote</code>，
       然后点右上角「调用 Key」把那把 Key 填进来。

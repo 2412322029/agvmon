@@ -15,6 +15,11 @@ util/data/cache.zip
 log/*
 util/data/upload/*
 node_modules/*
+/mobile/node_modules/
+/mobile/build/
+/mobile/.android-sdk/
+/mobile/debug.keystore
+/mobile/assets/app/
 patches/*
 util/rabbitmq.log
 .github/skills/alist-cli/SKILL.md

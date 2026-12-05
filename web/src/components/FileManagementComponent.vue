@@ -104,7 +104,7 @@
         <!-- 视频预览 -->
         <div v-else-if="isVideoFile(selectedFile.content_type)" class="file-preview">
           <video :src="`/api/util/download/${selectedFile.stored_filename}`" controls class="preview-video">
-            您的浏览器不支持视频播放
+            当前客户端不支持视频播放
           </video>
         </div>
 

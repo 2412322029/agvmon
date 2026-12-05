@@ -2,7 +2,7 @@
 /**
  * RCS 4.x 地图监控
  *
- * - 地图：优先使用浏览器缓存（IndexedDB）立即渲染，后台只用 /api/json_topology/version 对比版本，版本变化才重新下载
+ * - 地图：优先使用客户端缓存（IndexedDB）立即渲染，后台只用 /api/json_topology/version 对比版本，版本变化才重新下载
  * - 机器人：/ws/robot-status 实时位置 + 规划路径（paths）
  * - 操作：先在右侧选择机器人，再点击地图目标点 -> 确认后通过 /api/rcs_web/move_robot 下发 MOVE_AMR
  *
@@ -2004,7 +2004,7 @@ async function loadServerMap(id, options) {
   const label = file?.name || id
   const cacheKey = mapCacheKey(id)
 
-  // 先尝试浏览器缓存：命中后立即渲染，版本有变化时再后台替换
+  // 先尝试客户端缓存：命中后立即渲染，版本有变化时再后台替换
   let cached = null
   if (!fresh) {
     cached = await readCachedMap(cacheKey).catch(() => null)
@@ -2015,7 +2015,7 @@ async function loadServerMap(id, options) {
       const parsed = applyMap(cached.data, label)
       currentMapId.value = id
       loading.value = false
-      if (!silent) message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}（浏览器缓存）`)
+      if (!silent) message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}（客户端缓存）`)
       checkMapVersion(id, cacheKey, label, seq, cached.version || mapVersion(cached.data))
       return parsed
     } catch {
@@ -2053,7 +2053,7 @@ async function checkMapVersion(id, cacheKey, label, seq, cachedVersion) {
     const versionText = parsed.meta.version ? `（版本 ${parsed.meta.version}）` : ''
     message.success(`地图 ${parsed.meta.mapCode || parsed.meta.name} 已更新${versionText}`)
   } catch {
-    /* 版本查询失败时继续使用浏览器缓存 */
+    /* 版本查询失败时继续使用客户端缓存 */
   }
 }
 
@@ -2146,14 +2146,14 @@ function clearMapCache() {
   if (clearingCache.value) return
   dialog.warning({
     title: '清除本地缓存',
-    content: '将删除本浏览器保存的所有拓扑地图，下次打开或切换地图时重新从服务器下载。当前已显示的地图不受影响。',
+    content: '将删除本客户端保存的所有拓扑地图，下次打开或切换地图时重新从服务器下载。当前已显示的地图不受影响。',
     positiveText: '清除',
     negativeText: '取消',
     onPositiveClick: async () => {
       clearingCache.value = true
       try {
         await clearCachedMaps()
-        message.success('已清除浏览器地图缓存')
+        message.success('已清除客户端地图缓存')
       } catch {
         message.error('清除缓存失败')
       } finally {
@@ -2338,7 +2338,6 @@ onBeforeUnmount(() => {
         <div class="tool-group view-group">
           <NButton size="small" @click="fitView">适应视图</NButton>
           <NButton class="mobile-inline" size="small" @click="fitRobots">定位机器人</NButton>
-          <NButton size="small" :loading="refreshingBlockCells" @click="refreshBlockCells">刷新封锁区</NButton>
           <NButton size="small" @click="settingsShow = true">设置</NButton>
         </div>
         <div class="tool-group robot-group mobile-only">
@@ -2767,8 +2766,23 @@ onBeforeUnmount(() => {
       </div>
       <div class="settings-item">
         <div class="settings-text">
+          <div class="settings-name">刷新封锁区</div>
+          <div class="settings-desc">立即通过 RCS 监控 UDP 采样一次封锁区并写入缓存</div>
+        </div>
+        <NButton
+          size="small"
+          type="warning"
+          secondary
+          :loading="refreshingBlockCells"
+          @click="refreshBlockCells"
+        >
+          刷新
+        </NButton>
+      </div>
+      <div class="settings-item">
+        <div class="settings-text">
           <div class="settings-name">清除本地缓存</div>
-          <div class="settings-desc">删除浏览器保存的地图缓存，下次打开时重新下载</div>
+          <div class="settings-desc">删除客户端保存的地图缓存，下次打开时重新下载</div>
         </div>
         <NButton
           size="small"

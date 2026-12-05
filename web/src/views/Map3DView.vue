@@ -1009,7 +1009,7 @@ async function loadMap(id) {
   try {
     const cached = await readCachedMap(id)
     if (cached?.data) {
-      applyTopology(cached.data, '浏览器缓存')
+      applyTopology(cached.data, '客户端缓存')
       rendered = true
       // 有缓存先用缓存；版本一致就不再下载整份地图
       let versionMatched = false
@@ -1023,7 +1023,7 @@ async function loadMap(id) {
         versionMatched = true
       }
       if (versionMatched) {
-        mapSource.value = '浏览器缓存'
+        mapSource.value = '客户端缓存'
         return
       }
     }

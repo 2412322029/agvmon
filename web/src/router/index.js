@@ -255,6 +255,15 @@ const router = createRouter({
       },
       component: () => import('../views/GossipView.vue'),
     },
+    // 服务器选择（安卓客户端未连接时的首页；也可从这里切换服务器）
+    {
+      path: '/servers',
+      name: 'servers',
+      meta: {
+        disc: '服务器',
+      },
+      component: () => import('../views/ServerConnect.vue'),
+    },
     // About Page
     {
       path: '/about',
@@ -282,6 +291,20 @@ const router = createRouter({
       component: () => import('../views/404.vue'),
     }
   ],
+})
+
+// 安卓壳内：还没选服务器时，只允许停留在 /servers，避免其它页面请求打进空代理。
+router.beforeEach((to) => {
+  const shell = typeof window !== 'undefined' ? window.AndroidShell : null
+  if (!shell || typeof shell.getServer !== 'function') return true
+  let connected = true
+  try {
+    connected = !!shell.getServer()
+  } catch {
+    return true
+  }
+  if (connected || to.path === '/servers') return true
+  return { path: '/servers', replace: true }
 })
 
 export default router

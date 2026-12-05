@@ -533,6 +533,12 @@ function showNotification(data) {
     return;
   }
 
+  // 安卓壳：直接发系统通知，不依赖 Web Notification 权限
+  if (window.AndroidShell && typeof window.AndroidShell.notify === 'function') {
+    createNotification(data);
+    return;
+  }
+
   // Check if browser supports notifications
   if (!('Notification' in window)) {
     console.log('This browser does not support desktop notification');
@@ -572,6 +578,10 @@ function createNotification(data) {
   }
 
   // Create notification with fallback options
+  if (window.AndroidShell && typeof window.AndroidShell.notify === 'function') {
+    window.AndroidShell.notify(title, body);
+    return;
+  }
   const notificationOptions = {
     body: body,
     icon: '/favicon.ico', // Use the app's favicon

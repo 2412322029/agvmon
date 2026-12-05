@@ -872,7 +872,7 @@ async function copyCurl() {
     await navigator.clipboard.writeText(curlSample.value)
     message.success('已复制 curl 示例')
   } catch {
-    message.warning('浏览器不允许复制，请手动选中文本')
+    message.warning('客户端不允许复制，请手动选中文本')
   }
 }
 
@@ -881,7 +881,7 @@ async function copyRemoteCurl() {
     await navigator.clipboard.writeText(remoteCurlSample.value)
     message.success('已复制跨机调用示例')
   } catch {
-    message.warning('浏览器不允许复制，请手动选中文本')
+    message.warning('客户端不允许复制，请手动选中文本')
   }
 }
 

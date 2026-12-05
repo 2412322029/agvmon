@@ -477,7 +477,7 @@ async function start() {
   } catch (e) {
     stopMedia()
     const name = e?.name || ''
-    if (name === 'NotAllowedError') error.value = '相机权限被拒绝，请在浏览器设置里允许使用相机。'
+    if (name === 'NotAllowedError') error.value = '相机权限被拒绝，请在客户端设置里允许使用相机。'
     else if (name === 'NotFoundError') error.value = '没有找到可用的摄像头。'
     else if (name === 'NotReadableError') error.value = '相机被其他程序占用，请关闭后重试。'
     else error.value = `无法打开相机：${e?.message || name || e}`
@@ -731,7 +731,7 @@ ssl_keyfile = "certs/agvmon-key.pem"</pre>
 
           <template v-else>
             <p>
-              当前是 HTTP 访问，手机浏览器禁止网页调用摄像头。手机安装下面的 CA 证书并信任后，
+              当前是 HTTP 访问，非 HTTPS 环境下客户端禁止调用摄像头。手机安装下面的 CA 证书并信任后，
               改用 HTTPS 地址打开即可扫码。
             </p>
             <div class="https-actions">

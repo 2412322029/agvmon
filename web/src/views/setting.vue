@@ -18,117 +18,239 @@
         <span class="panel-icon"><n-icon :component="LaptopOutline" /></span>
         <div class="panel-heading">
           <h2>客户端</h2>
-          <p>仅作用于当前浏览器</p>
+          <p>仅作用于当前客户端</p>
         </div>
       </header>
 
-      <div class="row-list">
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="row-title">主题</span>
-            <span class="row-desc">深色 / 浅色外观，仅保存在本机</span>
-          </div>
-          <div class="row-control">
-            <n-radio-group :value="darkMode" size="small" @update:value="onThemeChange">
-              <n-radio-button :value="false">
-                <span class="seg-option"><n-icon :component="SunnyOutline" />亮色</span>
-              </n-radio-button>
-              <n-radio-button :value="true">
-                <span class="seg-option"><n-icon :component="MoonOutline" />暗色</span>
-              </n-radio-button>
-            </n-radio-group>
-          </div>
-        </div>
+      <n-collapse class="client-collapse" arrow-placement="right" :default-expanded-names="[]">
+        <n-collapse-item name="appearance">
+          <template #header>
+            <div class="client-group-head">
+              <span class="client-group-title">外观与显示</span>
+              <span class="client-group-desc">主题、背景与滚动效果</span>
+            </div>
+          </template>
+          <div class="row-list">
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">主题</span>
+                <span class="row-desc">深色 / 浅色外观，仅保存在本机</span>
+              </div>
+              <div class="row-control">
+                <n-radio-group :value="darkMode" size="small" @update:value="onThemeChange">
+                  <n-radio-button :value="false">
+                    <span class="seg-option"><n-icon :component="SunnyOutline" />亮色</span>
+                  </n-radio-button>
+                  <n-radio-button :value="true">
+                    <span class="seg-option"><n-icon :component="MoonOutline" />暗色</span>
+                  </n-radio-button>
+                </n-radio-group>
+              </div>
+            </div>
 
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="row-title">背景图片</span>
-            <span class="row-desc">关闭不影响其他客户端</span>
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">背景图片</span>
+                <span class="row-desc">关闭不影响其他客户端</span>
+              </div>
+              <div class="row-control">
+                <n-tooltip :disabled="bgExists" trigger="hover">
+                  <template #trigger>
+                    <span class="switch-wrap">
+                      <n-switch v-model:value="hasCustomBg" size="small" :disabled="!bgExists" />
+                    </span>
+                  </template>
+                  请先在下方「外观」中上传背景图片
+                </n-tooltip>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">滚动小猫</span>
+                <span class="row-desc">宽屏下滚动页面时，从右侧垂下的小猫回到顶部入口</span>
+              </div>
+              <div class="row-control">
+                <n-switch :value="showScrollCat" size="small" @update:value="setShowScrollCat" />
+              </div>
+            </div>
           </div>
-          <div class="row-control">
-            <n-tooltip :disabled="bgExists" trigger="hover">
-              <template #trigger>
-                <span class="switch-wrap">
-                  <n-switch v-model:value="hasCustomBg" size="small" :disabled="!bgExists" />
+        </n-collapse-item>
+
+        <n-collapse-item name="scan">
+          <template #header>
+            <div class="client-group-head">
+              <span class="client-group-title">扫码</span>
+              <span class="client-group-desc">识别方式与成功反馈</span>
+            </div>
+          </template>
+          <div class="row-list">
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">扫码识别方式</span>
+                <span class="row-desc">默认「自动」：优先使用本机识别，只有前端引擎不可用时才改用后端</span>
+              </div>
+              <div class="row-control">
+                <n-radio-group :value="scanEngine" size="small" @update:value="setScanEngine">
+                  <n-radio-button value="auto">自动</n-radio-button>
+                  <n-radio-button value="frontend">前端</n-radio-button>
+                  <n-radio-button value="backend">后端</n-radio-button>
+                </n-radio-group>
+              </div>
+            </div>
+
+            <div class="scan-engine-note">
+              <div class="scan-engine-line">
+                <span class="scan-engine-name">自动（推荐）</span>
+                <span>先在本机解码，速度快、画面不出本机；只有客户端不支持前端引擎（如 WebAssembly 不可用）时，才自动切换到后端。</span>
+              </div>
+              <div class="scan-engine-line">
+                <span class="scan-engine-name">前端</span>
+                <span>始终在本机解码，完全不请求后端；如果客户端不支持，会提示切换模式，不会自行上传。</span>
+              </div>
+              <div class="scan-engine-line">
+                <span class="scan-engine-name">后端</span>
+                <span>始终把相机画面发给服务器解码，适合低端设备或前端解不出的复杂地码；会持续占用局域网带宽。</span>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">扫码提示音</span>
+                <span class="row-desc">识别成功时播放一声类似微信的「滴」</span>
+              </div>
+              <div class="row-control">
+                <n-switch :value="scanSoundEnabled" size="small" @update:value="onScanSoundChange" />
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">扫码震动</span>
+                <span class="row-desc">识别成功时短震一下（设备支持时）</span>
+              </div>
+              <div class="row-control">
+                <n-switch :value="scanVibrateEnabled" size="small" @update:value="onScanVibrateChange" />
+              </div>
+            </div>
+          </div>
+        </n-collapse-item>
+
+        <n-collapse-item v-if="inAndroidShell" name="update">
+          <template #header>
+            <div class="client-group-head">
+              <span class="client-group-title">客户端与更新</span>
+              <span class="client-group-desc">切换服务器、检查前端与客户端更新</span>
+            </div>
+          </template>
+          <div class="row-list">
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">服务器地址</span>
+                <span class="row-desc">切换监控服务器或修改 IP</span>
+              </div>
+              <div class="row-control">
+                <n-button size="small" @click="switchServer">切换服务器</n-button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">前端版本</span>
+                <span class="row-desc">
+                  {{ webVersionLabel ? 'v' + webVersionLabel : '内置网页包' }} · 从当前服务器更新
                 </span>
-              </template>
-              请先在下方「外观」中上传背景图片
-            </n-tooltip>
-          </div>
-        </div>
+              </div>
+              <div class="row-control">
+                <n-button
+                  v-if="webCheckState === 'newer'"
+                  size="small"
+                  type="primary"
+                  @click="applyWebUpdate"
+                >
+                  下载更新
+                </n-button>
+                <n-button
+                  v-else
+                  size="small"
+                  :loading="webCheckState === 'checking' || webCheckState === 'downloading'"
+                  :disabled="webCheckState === 'downloading'"
+                  @click="checkWebUpdate"
+                >
+                  {{ webCheckState === 'downloading' ? '下载中…' : '检查更新' }}
+                </n-button>
+              </div>
+            </div>
+            <div v-if="webStatus" class="update-status-line" :class="{ 'is-error': webCheckState === 'error' }">
+              {{ webStatus }}
+            </div>
 
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="row-title">滚动小猫</span>
-            <span class="row-desc">宽屏下滚动页面时，从右侧垂下的小猫回到顶部入口</span>
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">客户端版本</span>
+                <span class="row-desc">
+                  {{ appVersionName ? 'v' + appVersionName : '—' }}<template v-if="appVersionCode"> ({{ appVersionCode }})</template> · APK 安装包
+                </span>
+              </div>
+              <div class="row-control">
+                <n-button
+                  v-if="appCheckState === 'newer'"
+                  size="small"
+                  type="primary"
+                  @click="applyAppUpdate"
+                >
+                  前往下载
+                </n-button>
+                <n-button
+                  v-else
+                  size="small"
+                  :loading="appCheckState === 'checking' || appCheckState === 'downloading'"
+                  :disabled="appCheckState === 'downloading'"
+                  @click="checkAppUpdate"
+                >
+                  {{ appCheckState === 'downloading' ? '下载中…' : '检查更新' }}
+                </n-button>
+              </div>
+            </div>
+            <div v-if="appStatus" class="update-status-line" :class="{ 'is-error': appCheckState === 'error' }">
+              {{ appStatus }}
+            </div>
           </div>
-          <div class="row-control">
-            <n-switch :value="showScrollCat" size="small" @update:value="setShowScrollCat" />
-          </div>
-        </div>
+        </n-collapse-item>
 
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="row-title">扫码识别方式</span>
-            <span class="row-desc">默认「自动」：优先使用本机识别，只有前端引擎不可用时才改用后端</span>
-          </div>
-          <div class="row-control">
-            <n-radio-group :value="scanEngine" size="small" @update:value="setScanEngine">
-              <n-radio-button value="auto">自动</n-radio-button>
-              <n-radio-button value="frontend">前端</n-radio-button>
-              <n-radio-button value="backend">后端</n-radio-button>
-            </n-radio-group>
-          </div>
-        </div>
+        <n-collapse-item name="system">
+          <template #header>
+            <div class="client-group-head">
+              <span class="client-group-title">系统</span>
+              <span class="client-group-desc">后台保活与时间校正</span>
+            </div>
+          </template>
+          <div class="row-list">
+            <div v-if="inAndroidShell" class="setting-row">
+              <div class="row-text">
+                <span class="row-title">后台保活</span>
+                <span class="row-desc">允许忽略电池优化，减少后台监控被系统休眠</span>
+              </div>
+              <div class="row-control">
+                <n-button size="small" @click="openBatterySettings">去设置</n-button>
+              </div>
+            </div>
 
-        <div class="scan-engine-note">
-          <div class="scan-engine-line">
-            <span class="scan-engine-name">自动（推荐）</span>
-            <span>先在本机解码，速度快、画面不出本机；只有浏览器不支持前端引擎（如 WebAssembly 不可用）时，才自动切换到后端。</span>
+            <div class="setting-row">
+              <div class="row-text">
+                <span class="row-title">时间偏移</span>
+                <span class="row-desc">服务器时间 − 本地时间（秒）；服务器比本地快填正数，用于修正掉线时间判断</span>
+              </div>
+              <div class="row-control">
+                <n-input-number v-model:value="timeOffsetSeconds" size="small" :step="1" class="time-offset-input"
+                  @update:value="saveTimeOffset">
+                  <template #suffix>秒</template>
+                </n-input-number>
+              </div>
+            </div>
           </div>
-          <div class="scan-engine-line">
-            <span class="scan-engine-name">前端</span>
-            <span>始终在本机解码，完全不请求后端；如果浏览器不支持，会提示切换模式，不会自行上传。</span>
-          </div>
-          <div class="scan-engine-line">
-            <span class="scan-engine-name">后端</span>
-            <span>始终把相机画面发给服务器解码，适合低端设备或前端解不出的复杂地码；会持续占用局域网带宽。</span>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="row-title">扫码提示音</span>
-            <span class="row-desc">识别成功时播放一声类似微信的「滴」</span>
-          </div>
-          <div class="row-control">
-            <n-switch :value="scanSoundEnabled" size="small" @update:value="onScanSoundChange" />
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="row-title">扫码震动</span>
-            <span class="row-desc">识别成功时短震一下（设备支持时）</span>
-          </div>
-          <div class="row-control">
-            <n-switch :value="scanVibrateEnabled" size="small" @update:value="onScanVibrateChange" />
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="row-text">
-            <span class="row-title">时间偏移</span>
-            <span class="row-desc">服务器时间 − 本地时间（秒）；服务器比本地快填正数，用于修正掉线时间判断</span>
-          </div>
-          <div class="row-control">
-            <n-input-number v-model:value="timeOffsetSeconds" size="small" :step="1" class="time-offset-input"
-              @update:value="saveTimeOffset">
-              <template #suffix>秒</template>
-            </n-input-number>
-          </div>
-        </div>
-      </div>
+        </n-collapse-item>
+      </n-collapse>
     </section>
 
     <!-- ── 外观设置 ── -->
@@ -592,6 +714,219 @@ const searchQuery = ref('')
 const isLoopbackClient = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname)
 const canEdit = ref(false)
 
+// 仅在原生 App 壳内显示“切换服务器”入口
+const inAndroidShell = !!(
+  window.AndroidShell &&
+  (typeof window.AndroidShell.showServers === 'function' ||
+    typeof window.AndroidShell.showLauncher === 'function')
+)
+function switchServer() {
+  try {
+    const open = window.AndroidShell.showServers || window.AndroidShell.showLauncher
+    open.call(window.AndroidShell)
+  } catch (e) { /* ignore */ }
+}
+
+function openBatterySettings() {
+  try {
+    window.AndroidShell.openBatterySettings()
+  } catch (e) { /* ignore */ }
+}
+
+// ── 客户端 / 前端更新（仅安卓壳） ──
+const webVersionLabel = ref('')
+const appVersionName = ref('')
+const appVersionCode = ref(0)
+const webCheckState = ref('idle') // idle | checking | newer | latest | noupdate | downloading | error
+const webStatus = ref('')
+const webInfo = ref(null)
+const appCheckState = ref('idle')
+const appStatus = ref('')
+const appInfo = ref(null)
+
+function loadClientVersions() {
+  if (!inAndroidShell) return
+  try {
+    webVersionLabel.value = window.AndroidShell.getWebVersion?.() || ''
+    appVersionName.value = window.AndroidShell.getAppVersionName?.() || ''
+    appVersionCode.value = Number(window.AndroidShell.getAppVersionCode?.()) || 0
+  } catch (e) { /* ignore */ }
+}
+
+async function checkWebUpdate() {
+  if (!inAndroidShell) return
+  if (webCheckState.value === 'checking' || webCheckState.value === 'downloading') return
+  webCheckState.value = 'checking'
+  webStatus.value = ''
+  try {
+    const res = await fetch('/api/web/version.json', { cache: 'no-store' })
+    if (res.status === 404) {
+      webCheckState.value = 'noupdate'
+      webStatus.value = '服务端未提供前端更新'
+      return
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const info = await res.json()
+    const current = window.AndroidShell.getWebVersion() || ''
+    webVersionLabel.value = current
+    if (info.version && info.version !== current) {
+      webInfo.value = info
+      webCheckState.value = 'newer'
+      webStatus.value = '发现新前端 ' + info.version
+    } else {
+      webInfo.value = null
+      webCheckState.value = 'latest'
+      webStatus.value = '已是最新版本'
+    }
+  } catch (e) {
+    webCheckState.value = 'error'
+    webStatus.value = '检查失败：' + e.message
+  }
+}
+
+function applyWebUpdate() {
+  const info = webInfo.value
+  if (!info) return
+  const zip = info.zip || 'agvmon-web.zip'
+  const url = /^https?:\/\//i.test(zip) ? zip : '/api/web/' + zip
+  try {
+    window.AndroidShell.applyWebUpdate(info.version, url, info.sha256 || '')
+  } catch (e) {
+    webCheckState.value = 'error'
+    webStatus.value = '更新失败：' + e.message
+    return
+  }
+  webCheckState.value = 'downloading'
+  webStatus.value = '准备下载…'
+  const timer = setInterval(() => {
+    let status = ''
+    try {
+      status = window.AndroidShell.getUpdateStatus()
+    } catch (e) {
+      clearInterval(timer)
+      return
+    }
+    if (status.indexOf('done:') === 0) {
+      clearInterval(timer)
+      webStatus.value = '更新完成，正在重新加载'
+      setTimeout(() => window.location.reload(), 600)
+    } else if (status.indexOf('error:') === 0) {
+      clearInterval(timer)
+      webCheckState.value = 'error'
+      webStatus.value = '更新失败：' + status.slice(6)
+    } else if (status.indexOf('downloading:') === 0) {
+      webStatus.value = '正在下载前端 ' + status.slice(12)
+    }
+  }, 500)
+}
+
+function checkAppUpdate() {
+  if (!inAndroidShell) return
+  if (appCheckState.value === 'checking' || appCheckState.value === 'downloading') return
+  appCheckState.value = 'checking'
+  appStatus.value = '正在连接云端检查…'
+  try {
+    window.AndroidShell.checkApkUpdate()
+  } catch (e) {
+    appCheckState.value = 'error'
+    appStatus.value = '检查失败：' + e.message
+    return
+  }
+  let tries = 0
+  const timer = setInterval(() => {
+    tries += 1
+    let status = ''
+    try {
+      status = window.AndroidShell.getApkCheckStatus()
+    } catch (e) {
+      clearInterval(timer)
+      return
+    }
+    if (status === 'checking' && tries < 40) return
+    clearInterval(timer)
+    if (status === 'done') {
+      let info = null
+      try {
+        info = JSON.parse(window.AndroidShell.getApkManifest() || '{}')
+      } catch (e) {
+        info = null
+      }
+      const remoteCode = Number((info && (info.version_code || info.versionCode)) || 0)
+      const newer = remoteCode
+        ? remoteCode > appVersionCode.value
+        : !!(info && info.version && info.version > appVersionName.value)
+      if (newer) {
+        appInfo.value = info
+        appCheckState.value = 'newer'
+        appStatus.value = '发现新版本 ' + (info.version || remoteCode)
+      } else {
+        appInfo.value = null
+        appCheckState.value = 'latest'
+        appStatus.value = '已是最新版本'
+      }
+    } else if (status === 'none') {
+      appCheckState.value = 'noupdate'
+      appStatus.value = '云端暂无客户端版本'
+    } else if (status === 'checking') {
+      appCheckState.value = 'error'
+      appStatus.value = '检查超时，请重试'
+    } else {
+      appCheckState.value = 'error'
+      appStatus.value = '检查失败：' + String(status).replace(/^error:/, '')
+    }
+  }, 300)
+}
+
+function applyAppUpdate() {
+  const info = appInfo.value
+  if (!info) return
+  let base = ''
+  try {
+    base = window.AndroidShell.getApkUpdateBase?.() || ''
+  } catch (e) {
+    base = ''
+  }
+  const name = info.url || info.apk || ''
+  const url = /^https?:\/\//i.test(name)
+    ? name
+    : base.replace(/\/+$/, '') + '/agvmon/api/update/download/' + name
+  const code = Number(info.version_code || info.versionCode || 0)
+  try {
+    window.AndroidShell.applyApkUpdate(code, url, info.sha256 || '')
+  } catch (e) {
+    appCheckState.value = 'error'
+    appStatus.value = '更新失败：' + e.message
+    return
+  }
+  appCheckState.value = 'downloading'
+  appStatus.value = '准备下载…'
+  const timer = setInterval(() => {
+    let status = ''
+    try {
+      status = window.AndroidShell.getApkUpdateStatus()
+    } catch (e) {
+      clearInterval(timer)
+      return
+    }
+    if (status.indexOf('downloading:') === 0) {
+      appStatus.value = '正在下载客户端 ' + status.slice(12)
+    } else if (status === 'ready') {
+      clearInterval(timer)
+      appCheckState.value = 'idle'
+      appStatus.value = '安装程序已打开，请按提示完成安装'
+      appInfo.value = null
+    } else if (status === 'need_permission') {
+      clearInterval(timer)
+      appCheckState.value = 'error'
+      appStatus.value = '请允许安装未知应用后重试'
+    } else if (status.indexOf('error:') === 0) {
+      clearInterval(timer)
+      appCheckState.value = 'error'
+      appStatus.value = '更新失败：' + status.slice(6)
+    }
+  }, 500)
+}
+
 // ── 主题 ──
 const darkMode = inject('darkMode', ref(localStorage.getItem('dark_mode') === 'true'))
 function saveDarkMode(v) { localStorage.setItem('dark_mode', v) }
@@ -847,7 +1182,7 @@ const FIELD_META = {
   'ai.api_key': { label: 'API Key', desc: '调用模型服务的密钥，保存在 config.toml；本机设置页明文可见，远程不下发' },
   'ai.allow_write': { label: '允许 AI 下发指令', desc: '默认只读：AI 只能查询车辆、任务、日志、地图。开启后才可以派单、取消任务、改配置（危险接口仍需逐次确认）' },
   'ai.require_confirm': { label: '危险操作需确认', desc: '动车、取消任务、清日志、改配置这类接口，AI 发起后会在对话页弹出确认，你点"确认执行"才真的下发' },
-  'ai.allow_remote': { label: '允许远程调用 AI 接口', desc: '默认仅本机浏览器可用。从别的电脑打开本页要用 AI，需要开启并设置远程 API Key' },
+  'ai.allow_remote': { label: '允许远程调用 AI 接口', desc: '默认仅本机客户端可用。从别的电脑打开本页要用 AI，需要开启并设置远程 API Key' },
   'ai.api_key_remote': { label: '远程调用 Key', desc: 'allow_remote 开启后，非本机调用 /api/ai/* 需带请求头 X-API-Key' },
   'ai.max_tool_rounds': { label: '最多查询轮次', desc: '一个问题允许 AI 往返几轮（每轮都会重发整段上下文，越大越费 token）', hint: '1 - 20，默认 8' },
   'ai.result_budget_bytes': { label: '单次返回预算(字节)', desc: '一个接口返回给模型的最大体积，超出会继续裁行、裁字段。调小更省 token，调大看得更全', hint: '2000 - 30000，默认 6000' },
@@ -987,7 +1322,7 @@ const SUBCATEGORY_META = {
   '项目信息': { order: 9, desc: '当前项目名称与配置归属' },
 
   'AGV 连接': { order: 20, desc: 'SSH 登录 AGV 时依次尝试的账号密码' },
-  'Web Shell': { order: 21, desc: '浏览器终端访问与会话限制' },
+  'Web Shell': { order: 21, desc: '客户端终端访问与会话限制' },
   'TCP 调试': { order: 22, desc: '通用 TCP 客户端会话与记录限制' },
   'Lua 用户脚本': { order: 23, desc: '脚本沙箱、资源与并发限制' },
   '脚本 HTTP': { order: 24, desc: '脚本访问外部 HTTP 的权限与限额' },
@@ -1378,6 +1713,7 @@ function formatValue(v) {
 }
 
 onMounted(async () => {
+  loadClientVersions()
   loadConfig()
   loadBackendVersion().catch(() => {})
 
@@ -1574,6 +1910,56 @@ onMounted(async () => {
 /* ── 客户端行 ── */
 .row-list {
   padding: 6px 10px;
+}
+
+/* ── 客户端分组折叠 ── */
+.client-collapse {
+  margin: 2px 0 4px;
+}
+
+.client-collapse :deep(.n-collapse-item) {
+  border-top: 1px solid var(--n-border-color, rgba(125, 125, 125, 0.16));
+}
+
+.client-collapse :deep(.n-collapse-item:first-child) {
+  border-top: none;
+}
+
+.client-collapse :deep(.n-collapse-item__header) {
+  padding: 12px 16px;
+}
+
+.client-collapse :deep(.n-collapse-item__content-inner) {
+  padding: 0 6px 8px;
+}
+
+.client-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.client-group-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.client-group-desc {
+  font-size: 12px;
+  color: var(--n-text-color-3, rgb(118, 124, 130));
+}
+
+.update-status-line {
+  padding: 0 18px 8px;
+  font-size: 12px;
+  color: var(--n-text-color-3, rgb(118, 124, 130));
+  word-break: break-all;
+}
+
+.update-status-line.is-error {
+  color: #d03050;
 }
 
 .setting-row {
@@ -2446,10 +2832,29 @@ onMounted(async () => {
   }
 
   .page-head {
-    flex-direction: column;
+    flex-direction: row;
     align-items: flex-start;
-    gap: 10px;
-    padding-bottom: 14px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding-bottom: 12px;
+  }
+
+  .page-head-text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .page-title {
+    font-size: 21px;
+  }
+
+  .page-subtitle {
+    display: none;
+  }
+
+  .env-pill {
+    flex: none;
   }
 
   .panel-head {
@@ -2476,9 +2881,31 @@ onMounted(async () => {
     padding: 10px 8px;
   }
 
+  .row-text {
+    flex: 1 1 190px;
+    min-width: 0;
+  }
+
   .row-control {
-    width: 100%;
-    justify-content: flex-start;
+    width: auto;
+    margin-left: auto;
+    justify-content: flex-end;
+  }
+
+  .client-collapse :deep(.n-collapse-item__header) {
+    padding: 11px 12px;
+  }
+
+  .client-collapse :deep(.n-collapse-item__content-inner) {
+    padding: 0 2px 6px;
+  }
+
+  .client-group-head {
+    gap: 6px;
+  }
+
+  .update-status-line {
+    padding: 0 12px 8px;
   }
 
   .scan-engine-note {
