@@ -32,7 +32,9 @@ from util.core.paths import DATA_DIR, UTIL_DIR
 PROJECTS_DIR = Path(APP_ROOT) / "projects"
 INDEX_PATH = PROJECTS_DIR / "index.json"
 DEFAULT_PROJECT_NAME = "默认项目"
-_TEMPLATE_PATH = Path(UTIL_DIR) / "config.toml"
+_TEMPLATE_PATH = Path(UTIL_DIR) / "config.example.toml"
+if not _TEMPLATE_PATH.exists():
+    _TEMPLATE_PATH = Path(UTIL_DIR) / "config.toml"
 
 CACHE_DIR_NAME = "cache"
 DATA_DIR_NAME = "data"

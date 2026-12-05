@@ -339,7 +339,7 @@ def build_with_nuitka(
         "--include-data-dir=static=./static",
         "--include-data-dir=util/data/map_img=./util/data/map_img",
         "--include-data-dir=util/data/robot_img=./util/data/robot_img",
-        "--include-data-files=util/config.toml=./util/config.toml",
+        "--include-data-files=util/config.example.toml=./util/config.example.toml",
         "--include-data-files=util/data/Alarminfo.json=./util/data/Alarminfo.json",
         "--include-data-files=util/data/AmrStatusInfo.json=./util/data/AmrStatusInfo.json",
         "--include-data-files=util/data/git_history.json=./util/data/git_history.json",

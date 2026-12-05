@@ -19,8 +19,8 @@ map_code = "BB"
 monitor_udp_enabled = true
 monitor_udp_host = "192.168.6.24"
 monitor_udp_port = 8990
-username = "twh"
-password = "Hik@123456"
+username = "admin"
+password = ""
 
 [redis]
 host = "127.0.0.1"
@@ -39,7 +39,7 @@ workers = 1
 
 [agv]
 usernames = [ "root", "root",]
-passwords = [ "hiklinux", "Hik@12345",]
+passwords = []
 
 [webshell]
 enabled = true
@@ -125,7 +125,7 @@ source = "exmq"
 host = "192.168.6.21"
 port = 32106
 username = "robot_client"
-password = "robot_client321++"
+password = ""
 topic = "pubmsg/amr/#"
 
 # AI 助手（对话式运维 + 让 AI 调用本系统接口）
