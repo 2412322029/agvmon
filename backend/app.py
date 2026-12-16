@@ -14,6 +14,7 @@ from fastapi.openapi.docs import (
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.api.agv_control import agv_control_router, websocket_agv_control_endpoint
 from backend.api.agvssh import agv_web_router
 from backend.api.assistant import ai_router
 from backend.api.gossip import gossip_router, websocket_gossip_endpoint
@@ -211,6 +212,9 @@ app.include_router(update_router, prefix="/api")
 # 包含WebShell REST路由
 app.include_router(shell_router)
 
+# 包含AGV直连控制（RoboLink 协议）REST路由 — 页面位于 工具 → AGV 控制
+app.include_router(agv_control_router, prefix="/api")
+
 # 包含TCP客户端（调试工具）REST路由 — 页面位于 管理 → TCP 客户端
 app.include_router(tcp_client_router, prefix="/api")
 
@@ -253,6 +257,12 @@ async def websocket_shell(websocket: WebSocket, session_id: str):
 async def websocket_shell_monitor_ws(websocket: WebSocket):
     """会话列表实时推送"""
     await websocket_shell_monitor(websocket)
+
+
+@app.websocket("/ws/agv-control/{session_id}")
+async def websocket_agv_control(websocket: WebSocket, session_id: str):
+    """AGV 直连控制实时通道 — 指定会话（状态/日志/遥测/指令反馈）"""
+    await websocket_agv_control_endpoint(websocket, session_id)
 
 
 @app.websocket("/ws/tcp-client/{session_id}")

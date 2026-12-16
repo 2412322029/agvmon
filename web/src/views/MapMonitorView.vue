@@ -17,8 +17,8 @@ import {
   distanceToPolyline, formatMeters, makeGroundCode, RCS4_GROUND_PAD,
 } from '../composables/agvTopology.js'
 import { robotCargoInfo, robotCargoText } from '../composables/cargo.js'
-import { isLmrRobot, robotCategoryLabel } from '../composables/robotType.js'
 import { clearCachedMaps, mapVersion, readCachedMap, removeCachedMap, saveCachedMap } from '../composables/mapCache.js'
+import { isLmrRobot, robotCategoryLabel } from '../composables/robotType.js'
 import { parseTopologyJson } from '../composables/topologyJson.js'
 
 const message = useMessage()
@@ -1985,6 +1985,27 @@ async function fetchMapVersion(id) {
   return String(data?.version ?? '').trim()
 }
 
+/** 记住上次打开的地图代码（如 AA / BB），刷新或重新进入时优先加载。 */
+const MAP_PREF_KEY = 'monitor_map_code'
+
+function savedMapCode() {
+  try {
+    return String(localStorage.getItem(MAP_PREF_KEY) || '').trim().toUpperCase()
+  } catch {
+    return ''
+  }
+}
+
+function rememberMapCode(id) {
+  const code = mapCacheKey(id)
+  if (!code) return
+  try {
+    localStorage.setItem(MAP_PREF_KEY, code)
+  } catch {
+    /* 隐私模式下写入失败时忽略 */
+  }
+}
+
 /** 缓存键只用地图代码（如 AA / BB）。 */
 function mapCacheKey(id) {
   const file = mapFiles.value.find((item) => item.id === id)
@@ -2014,6 +2035,7 @@ async function loadServerMap(id, options) {
     try {
       const parsed = applyMap(cached.data, label)
       currentMapId.value = id
+      rememberMapCode(id)
       loading.value = false
       if (!silent) message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}（客户端缓存）`)
       checkMapVersion(id, cacheKey, label, seq, cached.version || mapVersion(cached.data))
@@ -2029,6 +2051,7 @@ async function loadServerMap(id, options) {
     if (seq !== mapLoadSeq) return null
     const parsed = applyMap(data, label)
     currentMapId.value = id
+    rememberMapCode(id)
     saveCachedMap(cacheKey, data).catch(() => {})
     if (!silent) message.success(`已加载 ${parsed.meta.mapCode || parsed.meta.name}`)
     return parsed
@@ -2198,7 +2221,14 @@ async function initMaps() {
     ? files.filter((file) => !file.host || file.host.toLowerCase() === configuredHost.toLowerCase())
     : files
   const candidates = sameHost.length ? sameHost : files
+  // 上次打开的地图优先，其次才是配置里的默认地图
+  const rememberedCode = savedMapCode()
+  const findCode = (list) => list.find(
+    (file) => String(file.mapCode || '').trim().toUpperCase() === rememberedCode,
+  )
+  const remembered = rememberedCode ? findCode(candidates) || findCode(files) : null
   const preferred =
+    remembered ||
     (configuredCode &&
       candidates.find((file) => String(file.mapCode).trim().toUpperCase() === configuredCode)) ||
     candidates[0] ||
@@ -2304,18 +2334,18 @@ onBeforeUnmount(() => {
     <NCard :bordered="false" size="small">
       <template #header>
         <div class="header-row">
-          <span class="title">RCS 4.x 地图监控</span>
-          <NTag v-if="meta" class="map-meta-tag" size="small" :bordered="false" type="info">
-            地图代码 {{ meta.mapCode || '-' }} · 版本 {{ meta.version || '-' }}
+          <!-- <span class="title">地图监控</span> -->
+          <NTag v-if="meta" size="small" :bordered="false" type="info">
+             {{ meta.mapCode || '-' }} · Ver  {{ meta.version || '-' }}
           </NTag>
           <NTag v-if="mapSource === 'cache'" size="small" :bordered="false" type="warning">
             离线缓存地图
           </NTag>
           <NTag size="small" :bordered="false" :type="wsConnected ? 'success' : 'error'">
-            {{ wsConnected ? '实时连接' : '未连接' }}
+            {{ wsConnected ? '已连接' : '未连接' }}
           </NTag>
           <NTag size="small" :bordered="false">
-            机器人 {{ visibleRobots.length }}<template v-if="robots.length !== visibleRobots.length"> / {{ robots.length }}</template>
+            R {{ visibleRobots.length }}<template v-if="robots.length !== visibleRobots.length"> / {{ robots.length }}</template>
           </NTag>
           <NTag v-if="visibleBlockCells.length" size="small" :bordered="false" type="error">
             封锁区 {{ visibleBlockCells.length }}

@@ -15,6 +15,7 @@ import { UAParser } from 'ua-parser-js'
 import { computed, h, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { robotCargoInfo, robotCargoText } from '@/composables/cargo'
 import { isLmrRobot, robotCategoryLabel } from '@/composables/robotType'
+import { homeRobotRegistry, openAgvControlModal } from '@/composables/agvControlModal'
 import { useTimeOffset } from '@/composables/timeOffset'
 const robotImgUrl = computed(() => location.origin + '/api/robot_img/online.png')
 const robotoffImgUrl = computed(() => location.origin + '/api/robot_img/offline.png')
@@ -205,6 +206,23 @@ const closeDetailModal = () => {
   showDetailDrawer.value = false
   showSSHPanel.value = false  // 关闭SSH面板，这将导致断开连接
 
+}
+
+// 打开 AGV 控制弹窗：使用小车 IP + 车号作为连接名称；离线/无 IP 时仍可打开并手动填写 IP
+const openAgvControlForRobot = (robot) => {
+  if (!robot) return
+  const host = String(robot.ip || '').trim()
+  const name = String(robot.RobotId ?? robot.id ?? robot.agv_id ?? '').trim()
+  if (showDetailDrawer.value) closeDetailModal()
+  if (!host) {
+    message.info(`小车 ${name || ''} 当前无 IP 信息，已打开控制面板，请手动填写 IP`)
+  }
+  openAgvControlModal({
+    host,
+    name,
+    title: name ? `AGV 控制 · ${name}` : 'AGV 控制',
+    autoConnect: Boolean(host),
+  })
 }
 
 // 异常记录模态框相关
@@ -528,11 +546,19 @@ const columns = [
     title: '操作',
     key: 'actions',
     render(row) {
-      return h(NButton, {
-        size: 'tiny',
-        secondary: true,
-        onClick: () => openRobotModal(row),
-      }, { default: () => 'AMR 信息' })
+      return h('div', { style: 'display: flex; gap: 6px; align-items: center;' }, [
+        h(NButton, {
+          size: 'tiny',
+          secondary: true,
+          onClick: () => openRobotModal(row),
+        }, { default: () => 'AMR 信息' }),
+        h(NButton, {
+          size: 'tiny',
+          secondary: true,
+          type: 'primary',
+          onClick: () => openAgvControlForRobot(row),
+        }, { default: () => 'AGV 控制' }),
+      ])
     },
   },
   // {
@@ -709,6 +735,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disconnectWebSocket()
+  homeRobotRegistry.robots = []
+  homeRobotRegistry.selected = null
 })
 const robotcount = reactive({
   all: 0,
@@ -876,6 +904,34 @@ const mapFilteredData = computed(() => {
     return !itemMap || itemMap === code
   })
 })
+
+// 供移动端侧边栏选择车辆使用
+watch(
+  mapFilteredData,
+  (list) => {
+    homeRobotRegistry.robots = (list || []).map((robot) => ({
+      id: String(robot.RobotId ?? robot.id ?? '').trim(),
+      ip: String(robot.ip || '').trim(),
+      status: robot.display_status || robot.status || '',
+      online: robot.online,
+      map_code: robot.map_code || '',
+    }))
+  },
+  { immediate: true }
+)
+watch(
+  selectedRobot,
+  (robot) => {
+    homeRobotRegistry.selected = robot
+      ? {
+          id: String(robot.RobotId ?? robot.id ?? '').trim(),
+          ip: String(robot.ip || '').trim(),
+          online: robot.online,
+        }
+      : null
+  },
+  { immediate: true }
+)
 const saveHomeMapCode = (value) => {
   localStorage.setItem('home_map_code', value ?? '')
 }
@@ -1180,7 +1236,12 @@ const confirmFreeagv = () => {
                 <h4>基本信息</h4>
                 <div class="detail-item">
                   <span class="label">机器人名称:</span>
-                  <span class="value">{{ selectedRobot.amr_name || selectedRobot.RobotId || '未知' }}</span>
+                  <span class="value" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span>{{ selectedRobot.amr_name || selectedRobot.RobotId || '未知' }}</span>
+                    <NButton type="primary" secondary size="tiny" @click="openAgvControlForRobot(selectedRobot)">
+                      AGV 控制
+                    </NButton>
+                  </span>
                 </div>
                 <div class="detail-item">
                   <span class="label">机型:</span>

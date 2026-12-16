@@ -6,20 +6,20 @@
  * 只有前端引擎不可用（WebAssembly 缺失、wasm 加载失败等）时才自动改用后端
  * /api/agv/decode_dmdtx_file。设置页也可以强制只用前端或只用后端。
  */
-import { CloseOutlined, PictureOutlined, ThunderboltOutlined } from '@vicons/antd'
+import { AimOutlined, CloseOutlined, PictureOutlined, SyncOutlined, ThunderboltOutlined } from '@vicons/antd'
 import { CameraReverseOutline } from '@vicons/ionicons5'
 import { NIcon, NSpin } from 'naive-ui'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { playScanBeep, unlockScanAudio } from '../composables/scanAudio'
 import { scanEngine } from '../composables/scanEngine'
-import { scanSoundEnabled, scanVibrateEnabled } from '../composables/scanFeedback'
+import { scanSoundEnabled, scanVibrateEnabled, vibrateScan } from '../composables/scanFeedback'
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader'
 import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
   title: { type: String, default: '扫码识别' },
-  formats: { type: Array, default: () => ['DATA_MATRIX'] },
+  formats: { type: Array, default: () => ['DATA_MATRIX', 'QR_CODE'] },
   autoClose: { type: Boolean, default: true },
 })
 const emit = defineEmits(['update:show', 'detected'])
@@ -35,6 +35,16 @@ const MAX_FRAME = 1440
 const MAX_ROI = 1600
 const TICK_MS = 200
 const BACKEND_INTERVAL_MS = 600
+const ROTATE_KEY = 'dm_scan_rotation'
+
+function loadManualRotation() {
+  try {
+    const value = Number(localStorage.getItem(ROTATE_KEY))
+    return [0, 90, 180, 270].includes(value) ? value : null
+  } catch {
+    return null
+  }
+}
 
 const READER_OPTIONS = {
   formats: props.formats.map((name) => FORMAT_MAP[name]).filter(Boolean),
@@ -45,6 +55,10 @@ const READER_OPTIONS = {
   maxNumberOfSymbols: 1,
   binarizer: 'LocalAverage',
 }
+
+const wantsQr = props.formats.includes('QR_CODE')
+const HINT_TARGET = wantsQr ? '二维码或地码' : '地码'
+const NOT_FOUND_TEXT = `未识别到${wantsQr ? '二维码或 DM 码' : ' DM 码'}，请靠近一些、对准后重试`
 
 // wasm 文件随构建产物一起发布，避免依赖外网 CDN（现场通常是离线局域网）
 prepareZXingModule({
@@ -62,6 +76,16 @@ const hitFlash = ref(false)
 const fileBusy = ref(false)
 const torchSupported = ref(false)
 const torchOn = ref(false)
+const focusSupported = ref(false)
+const zoomSupported = ref(false)
+const zoomMin = ref(1)
+const zoomMax = ref(1)
+const zoomValue = ref(1)
+const zoomBadgeVisible = ref(false)
+const videoInfo = ref('')
+const fitCover = ref(false)
+const rotationDeg = ref(0)
+const videoStyle = ref({})
 const engineFailed = ref(false)
 const engineMode = ref('frontend')
 const facingMode = ref('environment')
@@ -78,6 +102,15 @@ let stream = null
 let videoTrack = null
 let timer = null
 let hitTimer = null
+let focusTimer = null
+let zoomBadgeTimer = null
+let tapTimer = null
+let lastTapAt = 0
+let pinchStartDistance = 0
+let pinchStartZoom = 1
+let multiTouch = false
+let manualRotation = loadManualRotation()
+const gesturePointers = new Map()
 let running = false
 let frameBusy = false
 let serverBusy = false
@@ -91,16 +124,77 @@ const workCanvas = document.createElement('canvas')
 const roiCanvas = document.createElement('canvas')
 const snapCanvas = document.createElement('canvas')
 
+function updateVideoInfo() {
+  const video = videoRef.value
+  const vw = video?.videoWidth || 0
+  const vh = video?.videoHeight || 0
+  if (!vw || !vh) {
+    videoInfo.value = ''
+    fitCover.value = false
+    rotationDeg.value = 0
+    videoStyle.value = {}
+    return
+  }
+  videoInfo.value = `画面 ${vw}×${vh} · 屏幕 ${window.innerWidth}×${window.innerHeight}`
+
+  const screenPortrait = window.innerHeight > window.innerWidth
+  const streamPortrait = vh > vw
+  // 浏览器没按手机方向旋转相机流时默认转 90°，用户可用「旋转画面」按钮覆盖
+  const auto = screenPortrait !== streamPortrait ? 90 : 0
+  const deg = manualRotation ?? auto
+  rotationDeg.value = deg
+
+  const swap = deg % 180 !== 0
+  videoStyle.value = deg
+    ? {
+        inset: 'auto',
+        left: '50%',
+        top: '50%',
+        width: `${swap ? window.innerHeight : window.innerWidth}px`,
+        height: `${swap ? window.innerWidth : window.innerHeight}px`,
+        transform: `translate(-50%, -50%) rotate(${deg}deg)`,
+      }
+    : {}
+
+  const displayAspect = swap ? vh / vw : vw / vh
+  const screenAspect = window.innerWidth / window.innerHeight
+  // 比例接近屏幕时铺满（只需裁掉很少），差距大时完整显示，避免明显裁切
+  fitCover.value = Math.abs(displayAspect - screenAspect) / screenAspect <= 0.15
+}
+
+function rotatePreview() {
+  manualRotation = (rotationDeg.value + 90) % 360
+  try {
+    localStorage.setItem(ROTATE_KEY, String(manualRotation))
+  } catch {}
+  updateVideoInfo()
+}
+
 function stopMedia() {
   if (stream) {
     stream.getTracks().forEach((track) => track.stop())
     stream = null
   }
+  videoInfo.value = ''
   if (videoRef.value) videoRef.value.srcObject = null
   videoTrack = null
   streaming.value = false
   torchSupported.value = false
   torchOn.value = false
+  zoomSupported.value = false
+  focusSupported.value = false
+  zoomBadgeVisible.value = false
+  clearTimeout(zoomBadgeTimer)
+  zoomBadgeTimer = null
+  clearTimeout(tapTimer)
+  tapTimer = null
+  lastTapAt = 0
+  gesturePointers.clear()
+  multiTouch = false
+  pinchStartDistance = 0
+  rotationDeg.value = 0
+  videoStyle.value = {}
+  stopFocusLoop()
 }
 
 function stop() {
@@ -232,11 +326,7 @@ function finish(text, results, image, width, height, source) {
 
   const payload = { text, results, image, width, height, source }
   if (scanSoundEnabled.value) playScanBeep()
-  if (scanVibrateEnabled.value && navigator.vibrate) {
-    try {
-      navigator.vibrate(50)
-    } catch {}
-  }
+  if (scanVibrateEnabled.value) vibrateScan(50)
   status.value = '识别成功'
   hitFlash.value = true
   hitTimer = setTimeout(() => {
@@ -368,7 +458,7 @@ async function tick() {
     const prefix = facingMode.value === 'user' ? '前置摄像头 · ' : ''
     status.value = engineFailed.value
       ? '前端识别不可用，请在设置中改为「自动」或「后端」'
-      : `${prefix}正在识别…请将地码放入取景框`
+      : `${prefix}正在识别…请将${HINT_TARGET}放入取景框`
   } finally {
     frameBusy = false
     if (running && !hit) schedule(TICK_MS)
@@ -409,11 +499,13 @@ async function openCamera() {
   torchSupported.value = false
   torchOn.value = false
 
+  const portrait = window.innerHeight > window.innerWidth
   const next = await navigator.mediaDevices.getUserMedia({
     video: {
       facingMode: { ideal: facingMode.value },
-      width: { ideal: 1920 },
-      height: { ideal: 1080 },
+      // 9:16 最接近手机竖屏比例，铺满时只需裁掉很少两侧
+      width: { ideal: portrait ? 1080 : 1920 },
+      height: { ideal: portrait ? 1920 : 1080 },
     },
     audio: false,
   })
@@ -429,12 +521,161 @@ async function openCamera() {
   video.muted = true
   await video.play()
   streaming.value = true
+  updateVideoInfo()
 
   videoTrack = next.getVideoTracks()[0] || null
   const capabilities = videoTrack?.getCapabilities?.() || {}
   torchSupported.value = !!capabilities.torch
   torchOn.value = false
+  await initZoom(capabilities.zoom)
+  await initFocus(capabilities.focusMode)
   return true
+}
+
+async function initZoom(capability) {
+  zoomSupported.value = false
+  if (!capability || !Number.isFinite(capability.max)) return
+  const min = Number.isFinite(capability.min) ? capability.min : 1
+  if (!(capability.max > min)) return
+  zoomMin.value = min
+  zoomMax.value = capability.max
+  zoomSupported.value = true
+  // 部分机型打开相机后默认处于裁切/放大状态，统一复位到最广视野
+  await applyZoom(min)
+}
+
+async function applyZoom(value) {
+  if (!videoTrack) return
+  const next = Math.min(zoomMax.value, Math.max(zoomMin.value, Number(value) || zoomMin.value))
+  zoomValue.value = next
+  try {
+    await videoTrack.applyConstraints({ advanced: [{ zoom: next }] })
+  } catch {
+    zoomSupported.value = false
+  }
+}
+
+function showZoomBadge() {
+  zoomBadgeVisible.value = true
+  clearTimeout(zoomBadgeTimer)
+  zoomBadgeTimer = setTimeout(() => {
+    zoomBadgeTimer = null
+    zoomBadgeVisible.value = false
+  }, 1200)
+}
+
+function toggleZoom() {
+  if (!zoomSupported.value) return
+  const zoomedIn = zoomValue.value > zoomMin.value * 1.05
+  const target = zoomedIn ? zoomMin.value : Math.min(zoomMax.value, zoomMin.value * 2)
+  applyZoom(target)
+  showZoomBadge()
+}
+
+function onPointerDown(event) {
+  if (!streaming.value || hit) return
+  try {
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  } catch {}
+  gesturePointers.set(event.pointerId, {
+    x: event.clientX,
+    y: event.clientY,
+    moved: 0,
+  })
+  if (gesturePointers.size >= 2) {
+    multiTouch = true
+    clearTimeout(tapTimer)
+    tapTimer = null
+    if (zoomSupported.value) {
+      const [a, b] = [...gesturePointers.values()]
+      pinchStartDistance = Math.hypot(a.x - b.x, a.y - b.y) || 1
+      pinchStartZoom = zoomValue.value
+    }
+  }
+}
+
+function onPointerMove(event) {
+  const point = gesturePointers.get(event.pointerId)
+  if (!point) return
+  point.moved += Math.hypot(event.clientX - point.x, event.clientY - point.y)
+  point.x = event.clientX
+  point.y = event.clientY
+  if (gesturePointers.size >= 2 && zoomSupported.value && pinchStartDistance > 0) {
+    const [a, b] = [...gesturePointers.values()]
+    const distance = Math.hypot(a.x - b.x, a.y - b.y)
+    if (distance > 0) {
+      applyZoom(pinchStartZoom * (distance / pinchStartDistance))
+      showZoomBadge()
+    }
+  }
+}
+
+function onPointerUp(event) {
+  const point = gesturePointers.get(event.pointerId)
+  if (!point) return
+  gesturePointers.delete(event.pointerId)
+  if (gesturePointers.size < 2) pinchStartDistance = 0
+  if (gesturePointers.size > 0) return
+  const wasMulti = multiTouch
+  multiTouch = false
+  if (wasMulti || point.moved >= 12) return
+  const now = Date.now()
+  if (now - lastTapAt < 320) {
+    lastTapAt = 0
+    clearTimeout(tapTimer)
+    tapTimer = null
+    toggleZoom()
+  } else {
+    lastTapAt = now
+    clearTimeout(tapTimer)
+    tapTimer = setTimeout(() => {
+      tapTimer = null
+      refocus()
+    }, 320)
+  }
+}
+
+function stopFocusLoop() {
+  if (focusTimer) {
+    clearInterval(focusTimer)
+    focusTimer = null
+  }
+}
+
+async function initFocus(capability) {
+  stopFocusLoop()
+  const modes = Array.isArray(capability) ? capability : capability ? [capability] : []
+  focusSupported.value = modes.length > 0
+  if (!modes.length || !videoTrack) return
+  if (modes.includes('continuous')) {
+    try {
+      await videoTrack.applyConstraints({ advanced: [{ focusMode: 'continuous' }] })
+      return
+    } catch {
+      // WebView 有时列了能力却拒绝应用，退到下面的单次对焦
+    }
+  }
+  if (modes.includes('single-shot')) {
+    // 没有连续对焦能力时定期触发单次对焦，否则凑近扫码容易糊
+    const shoot = () => {
+      const track = videoTrack
+      if (!track) return
+      track.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] }).catch(() => {})
+    }
+    shoot()
+    focusTimer = setInterval(shoot, 2000)
+  }
+}
+
+async function refocus() {
+  if (!videoTrack) return
+  try {
+    await videoTrack.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] })
+  } catch {
+    try {
+      await videoTrack.applyConstraints({ advanced: [{ focusMode: 'continuous' }] })
+    } catch {}
+  }
 }
 
 async function start() {
@@ -472,7 +713,7 @@ async function start() {
       engineMode.value === 'backend' || (engineMode.value === 'auto' && engineFailed.value)
     status.value = backendNow
       ? '正在使用后端识别…请将地码放入取景框'
-      : '正在识别…请将地码放入取景框'
+      : `正在识别…请将${HINT_TARGET}放入取景框`
     schedule(200)
   } catch (e) {
     stopMedia()
@@ -496,7 +737,7 @@ async function switchCamera() {
       engineMode.value === 'backend' || (engineMode.value === 'auto' && engineFailed.value)
     status.value = backendNow
       ? `${front ? '前置摄像头 · ' : ''}正在使用后端识别…请将地码放入取景框`
-      : `${front ? '前置摄像头 · ' : ''}正在识别…请将地码放入取景框`
+      : `${front ? '前置摄像头 · ' : ''}正在识别…请将${HINT_TARGET}放入取景框`
   } catch (e) {
     facingMode.value = previous
     try {
@@ -565,7 +806,7 @@ async function decodeFile(file) {
         const found = await readBarcodes(file, READER_OPTIONS)
         const matches = found.filter((result) => result?.isValid && result.text)
         if (!matches.length) {
-          error.value = '未识别到 DM 码，请靠近一些、对准后重试'
+          error.value = NOT_FOUND_TEXT
           return
         }
         const dataUrl = await fileToDataUrl(file)
@@ -606,7 +847,7 @@ async function decodeFile(file) {
       .map((item) => ({ data: String(item?.data || ''), rect: item?.rect || null }))
       .filter((item) => item.data)
     if (!results.length) {
-      error.value = '未识别到 DM 码，请靠近一些、对准后重试'
+      error.value = NOT_FOUND_TEXT
       return
     }
     const dataUrl = await fileToDataUrl(file)
@@ -662,12 +903,14 @@ watch(
 onMounted(() => {
   window.addEventListener('pointerdown', unlockScanAudio, true)
   window.addEventListener('touchstart', unlockScanAudio, { capture: true, passive: true })
+  window.addEventListener('resize', updateVideoInfo)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointerdown', unlockScanAudio, true)
   window.removeEventListener('touchstart', unlockScanAudio, { capture: true })
+  window.removeEventListener('resize', updateVideoInfo)
   unlockBody()
   stopAll()
 })
@@ -680,9 +923,16 @@ onBeforeUnmount(() => {
         v-show="streaming"
         ref="videoRef"
         class="scanner-video"
+        :class="{ 'is-cover': fitCover }"
+        :style="videoStyle"
         playsinline
         muted
         autoplay
+        @loadedmetadata="updateVideoInfo"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
       />
 
       <div class="scanner-top">
@@ -699,6 +949,10 @@ onBeforeUnmount(() => {
         <span class="corner br" />
         <span v-if="!hitFlash" class="scan-line" />
         <span v-else class="scan-ok">✓ 已识别</span>
+      </div>
+
+      <div v-if="streaming && zoomSupported && zoomBadgeVisible" class="scan-zoom-badge">
+        {{ zoomValue.toFixed(1) }}×
       </div>
 
       <div v-if="!streaming && insecure" class="scanner-https">
@@ -774,7 +1028,25 @@ ssl_keyfile = "certs/agvmon-key.pem"</pre>
 
       <div class="scanner-bottom">
         <div v-if="streaming" class="scanner-status">{{ status }}</div>
+        <div v-if="streaming && videoInfo" class="scanner-meta">{{ videoInfo }}</div>
         <div v-if="streaming" class="scanner-tools">
+          <button
+            v-if="focusSupported"
+            class="float-btn icon-btn"
+            type="button"
+            aria-label="重新对焦"
+            @click="refocus"
+          >
+            <NIcon :component="AimOutlined" :size="20" />
+          </button>
+          <button
+            class="float-btn icon-btn"
+            type="button"
+            aria-label="旋转画面"
+            @click="rotatePreview"
+          >
+            <NIcon :component="SyncOutlined" :size="20" />
+          </button>
           <button
             v-if="torchSupported"
             class="float-btn icon-btn"
@@ -832,8 +1104,15 @@ ssl_keyfile = "certs/agvmon-key.pem"</pre>
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   background: #000;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.scanner-video.is-cover {
+  object-fit: cover;
 }
 
 .scanner-body::before,
@@ -849,12 +1128,12 @@ ssl_keyfile = "certs/agvmon-key.pem"</pre>
 
 .scanner-body::before {
   top: 0;
-  background: linear-gradient(rgba(0, 0, 0, 0.55), transparent);
+  background: linear-gradient(rgba(0, 0, 0, 0.42), transparent);
 }
 
 .scanner-body::after {
   bottom: 0;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.68));
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.52));
 }
 
 .scanner-top {
@@ -941,16 +1220,17 @@ ssl_keyfile = "certs/agvmon-key.pem"</pre>
   position: absolute;
   inset: 0;
   z-index: 2;
-  width: min(70%, 360px);
+  width: min(78%, 400px);
   height: auto;
   aspect-ratio: 1;
   margin: auto;
   pointer-events: none;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.16);
   transition: box-shadow 0.18s ease;
 }
 
 .scan-frame.is-hit {
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.18), 0 0 26px rgba(24, 160, 88, 0.85);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.1), 0 0 26px rgba(24, 160, 88, 0.85);
 }
 
 .corner {
@@ -1049,6 +1329,30 @@ ssl_keyfile = "certs/agvmon-key.pem"</pre>
   font-size: 12.5px;
   color: rgba(255, 255, 255, 0.9);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+.scanner-meta {
+  padding: 0 8px;
+  text-align: center;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+.scan-zoom-badge {
+  position: absolute;
+  left: 50%;
+  bottom: calc(160px + env(safe-area-inset-bottom));
+  z-index: 4;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
 

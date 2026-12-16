@@ -3,6 +3,7 @@ import { create, NLoadingBarProvider } from 'naive-ui'
 import { createApp, h } from 'vue'
 import App from './App.vue'
 import './composables/view-json.js'
+import { installPullToRefresh } from './composables/pullToRefresh.js'
 
 import router from './router'
 
@@ -36,6 +37,9 @@ app.use(naive)
 
 // 挂载应用
 app.mount('#app')
+
+// 安卓壳：下拉刷新当前页面
+installPullToRefresh()
 
 // 把 App 自己的明暗主题同步给原生壳，状态栏/导航栏颜色跟着页面走
 function syncShellTheme() {

@@ -41,6 +41,38 @@ workers = 1
 usernames = [ "root", "root",]
 passwords = []
 
+# 工具 → AGV 控制（RoboLink 直连控制）。注意：这里的账号密码是 AGV 控制登录账号，
+# 与上面 SSH 登录使用的 [agv] 不同。
+[agv_control]
+username = "admin"
+password = "Hik@456++"
+protocol = "auto"
+probe_port = 9000
+tls_port = 9002
+legacy_port = 8060
+bind_port = 8060
+connect_timeout = 5.0
+accept_timeout = 10.0
+heartbeat_timeout = 8.0
+status_interval = 3.0
+motion_lease_ms = 900
+max_linear_speed = 1000
+max_rot_speed = 200
+max_move_duration = 5.0
+reconnect_enabled = true
+reconnect_base_delay = 1.0
+reconnect_max_delay = 15.0
+reconnect_max_attempts = 3
+auto_reconnect_default = true
+lan_type = "0"
+client_info = ""
+local_ip = ""
+cert_dir = "certs/agv"
+tls_verify = false
+max_sessions = 4
+max_log_entries = 400
+max_preview_bytes = 2048
+
 [webshell]
 enabled = true
 allowed_hosts = [ "127.0.0.1", "::1", "localhost",]

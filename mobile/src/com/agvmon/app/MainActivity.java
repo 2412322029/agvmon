@@ -25,6 +25,8 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
@@ -877,6 +879,15 @@ public class MainActivity extends Activity {
         return getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
     }
 
+    /** 旧前端可能传相对路径：补成绝对地址（WebUpdater 只接受 http/https）。 */
+    private String absoluteUrl(String url) {
+        if (url == null || url.startsWith("http://") || url.startsWith("https://")) return url;
+        if (!url.startsWith("/")) return url;
+        String base = server != null ? server.getTarget() : null;
+        if (base == null) base = origin;
+        return base == null ? url : base + url;
+    }
+
     public class ShellBridge {
 
         @JavascriptInterface
@@ -906,6 +917,16 @@ public class MainActivity extends Activity {
             if (url == null) return;
             if (!url.startsWith("http://") && !url.startsWith("https://")) return;
             runOnUiThread(() -> webView.loadUrl(url));
+        }
+
+        /** 下拉刷新：重新加载当前页面（保留当前路由）。 */
+        @JavascriptInterface
+        public void refreshPage() {
+            runOnUiThread(() -> {
+                if (webView == null) return;
+                showLoading();
+                webView.reload();
+            });
         }
 
         @JavascriptInterface
@@ -947,7 +968,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void applyWebUpdate(String version, String zipUrl, String sha256) {
-            WebUpdater.apply(MainActivity.this, version, zipUrl, sha256);
+            WebUpdater.apply(MainActivity.this, version, absoluteUrl(zipUrl), sha256);
         }
 
         @JavascriptInterface
@@ -1042,6 +1063,22 @@ public class MainActivity extends Activity {
             final int length = durationMs > 2500 ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT;
             runOnUiThread(() ->
                 Toast.makeText(getApplicationContext(), message, length).show());
+        }
+
+        @JavascriptInterface
+        public void vibrate(int durationMs) {
+            final int ms = durationMs > 0 ? durationMs : 50;
+            try {
+                Vibrator vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                if (vibrator == null || !vibrator.hasVibrator()) return;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    vibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+                } else {
+                    //noinspection deprecation
+                    vibrator.vibrate(ms);
+                }
+            } catch (Exception ignored) {
+            }
         }
 
         @JavascriptInterface

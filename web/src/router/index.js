@@ -176,6 +176,15 @@ const router = createRouter({
       },
       component: () => import('../views/UserScriptView.vue'),
     },
+    // AGV 直连控制（RoboLink 协议：新 TLS 9002 / 旧 8060）
+    {
+      path: '/agv-control',
+      name: 'agv-control',
+      meta: {
+        disc: 'AGV 控制',
+      },
+      component: () => import('../views/AgvControlView.vue'),
+    },
     // Lua 脚本编写指南（LUA_SCRIPT_GUIDE.md 随 Vite 打包进前端）
     {
       path: '/lua-help',

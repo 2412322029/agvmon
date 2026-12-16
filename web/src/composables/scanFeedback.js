@@ -30,3 +30,18 @@ export function setScanVibrateEnabled(value) {
   scanVibrateEnabled.value = !!value
   writeFlag(VIBRATE_KEY, scanVibrateEnabled.value)
 }
+
+// WebView 里 navigator.vibrate 受 VIBRATE 权限和用户激活限制，
+// 优先走原生桥，普通浏览器再退回 Vibration API
+export function vibrateScan(duration = 50) {
+  const bridge = window.AndroidShell
+  if (bridge?.vibrate) {
+    try {
+      bridge.vibrate(duration)
+      return
+    } catch {}
+  }
+  try {
+    navigator.vibrate?.(duration)
+  } catch {}
+}

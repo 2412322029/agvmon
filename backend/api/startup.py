@@ -176,6 +176,15 @@ def setup_startup_event(app: FastAPI):
         except Exception:
             logging.getLogger("agvmon.startup").exception("补全 [ai] 配置失败，AI 助手仍按内置默认值工作")
 
+        # 老安装补全 [agv_control] 段，设置页才能看到分组并修改默认控制账号
+        try:
+            from util.net.agv_control import ensure_agv_control_section
+
+            if ensure_agv_control_section():
+                logging.getLogger("agvmon.startup").info("已为 config.toml 补全 [agv_control] 默认配置")
+        except Exception:
+            logging.getLogger("agvmon.startup").exception("补全 [agv_control] 配置失败，AGV 控制仍按内置默认值工作")
+
         # 旧版本实时数据按 RCS 地址做前缀；升级后停掉旧进程并清掉旧快照，
         # 避免新前缀下又起一个进程、MQTT/UDP 双份写入。
         _cleanup_legacy_realtime()

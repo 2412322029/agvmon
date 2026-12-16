@@ -590,7 +590,7 @@ async function submitTask(routes, extra) {
                 <NText depth="3" class="field-label">指定 AMR（可选）</NText>
                 <NInput
                   v-model:value="taskForm.robotCode"
-                  placeholder="多个用逗号分隔，留空由系统分配"
+                  placeholder="多个用逗号分隔（最多 4 个），留空由系统分配"
                   clearable
                 />
               </div>

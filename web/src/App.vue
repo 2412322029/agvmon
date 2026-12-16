@@ -5,6 +5,7 @@ import {
   AppstoreOutlined,
   CodeOutlined,
   ControlFilled,
+  ControlOutlined,
   ExceptionOutlined,
   FileTextOutlined,
   FunctionOutlined,
@@ -47,6 +48,7 @@ import GossipNotifToast from './components/GossipNotifToast.vue';
 import NativeMessageBridge from './components/NativeMessageBridge.vue';
 import ShellPanel from './components/ShellPanel.vue';
 import AiFab from './components/AiFab.vue';
+import AgvControlModal from './components/AgvControlModal.vue';
 import ProjectSetupWizard from './components/ProjectSetupWizard.vue';
 import { currentProjectName, openSetupWizard } from './composables/projectSetup';
 import { loadProjectStatus } from './composables/projectStatus';
@@ -195,6 +197,12 @@ const menuOptions = computed(() => [
         key: '/tcp-client',
         icon: renderIcon(SwapOutlined),
         onClick: () => router.push('/tcp-client')
+      },
+      {
+        label: 'AGV 控制',
+        key: '/agv-control',
+        icon: renderIcon(ControlOutlined),
+        onClick: () => router.push('/agv-control')
       },
       {
         label: '用户脚本',
@@ -537,6 +545,8 @@ onUnmounted(() => {
           <ProjectSetupWizard />
           <AiFab />
         </div>
+        <!-- AGV 控制弹窗（首页侧边栏/详情栏打开；点击空白不关闭，需主动关闭） -->
+        <AgvControlModal />
       </n-dialog-provider>
       </NativeMessageBridge>
     </n-message-provider>

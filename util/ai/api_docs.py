@@ -95,7 +95,7 @@ DOCS: dict[str, dict[str, Any]] = {
         "use": "向 RCS 生成运输任务（schedule/submit）：任务类型 + 目标路线，站点编号用 6 位毫米地码",
         "when": "用户明确要求派单/生成 RCS 任务，且已确认任务类型、目标站点和车辆",
         "avoid": "只是让某台车去某个坐标用 move_robot；查已有任务用 find_tasks_detail",
-        "needs": "先 task_processes 选任务类型；target_routes 的 SITE 编号为地码（{x_mm}{地图代码}{y_mm}）",
+        "needs": "先 task_processes 选任务类型；target_routes 的 SITE 编号为地码（{x_mm}{地图代码}{y_mm}）；指定 AMR 时 robot_code 传编号数组（最多 4 个），robot_type 自动取 ROBOTS",
         "risk": "直接创建现场运输任务，会占用车辆和站点资源",
         "pair": ["task_processes", "find_tasks_detail"],
     },

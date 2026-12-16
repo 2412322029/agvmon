@@ -574,7 +574,7 @@ import { playScanBeep, unlockScanAudio } from '../composables/scanAudio'
 import { scanEngine, setScanEngine } from '../composables/scanEngine'
 import {
   scanSoundEnabled, scanVibrateEnabled,
-  setScanSoundEnabled, setScanVibrateEnabled,
+  setScanSoundEnabled, setScanVibrateEnabled, vibrateScan,
 } from '../composables/scanFeedback'
 import { useScrollCat } from '../composables/scrollCat'
 import { useAccentColor } from '../composables/theme'
@@ -599,11 +599,7 @@ function onScanSoundChange(value) {
 
 function onScanVibrateChange(value) {
   setScanVibrateEnabled(value)
-  if (value && navigator.vibrate) {
-    try {
-      navigator.vibrate(50)
-    } catch {}
-  }
+  if (value) vibrateScan(50)
 }
 
 async function handleCheckUpdate() {
@@ -788,7 +784,11 @@ function applyWebUpdate() {
   const info = webInfo.value
   if (!info) return
   const zip = info.zip || 'agvmon-web.zip'
-  const url = /^https?:\/\//i.test(zip) ? zip : '/api/web/' + zip
+  // 原生桥只接受绝对地址；相对路径补上当前页面的 origin（APK 里是本地回环地址，
+  // 由 LocalServer 把 /api 转发到已连接服务器）
+  const url = /^https?:\/\//i.test(zip)
+    ? zip
+    : new URL('/api/web/' + zip.replace(/^\/+/, ''), window.location.origin).href
   try {
     window.AndroidShell.applyWebUpdate(info.version, url, info.sha256 || '')
   } catch (e) {
@@ -1132,6 +1132,35 @@ const FIELD_META = {
 
   'agvlog.parser': { label: 'AGV 日志解析器', desc: '默认Python的解析实现、跨平台；exe: 备选实现，调用原 parsezlib_2_7_8.exe（仅 Windows 携带，Linux 包不含该文件且自动回退 Python 实现）', hint: 'python / exe' },
 
+  'agv_control.username': { label: 'AGV 控制用户名', desc: '「AGV 控制」页面直连小车时使用的登录账号（与 SSH 登录的 AGV 账号不同）', hint: '默认 admin' },
+  'agv_control.password': { label: 'AGV 控制密码', desc: '「AGV 控制」页面直连小车时使用的登录密码，本机明文可见，远程隐藏；默认 Hik@456++', hint: '与 SSH 登录密码不同' },
+  'agv_control.protocol': { label: '协议选择', desc: '连接前探测 9000 端口挑战包并自动选择；也可强制指定', hint: 'auto / new / old' },
+  'agv_control.probe_port': { label: '探测端口', desc: 'TCP 探测与旧协议登录端口', hint: '默认 9000' },
+  'agv_control.tls_port': { label: '新协议 TLS 端口', desc: '新协议登录与控制使用的 TLS 端口', hint: '默认 9002' },
+  'agv_control.legacy_port': { label: '旧协议控制端口', desc: '旧协议客户端连接 AGV 的控制端口', hint: '默认 8060' },
+  'agv_control.bind_port': { label: '旧协议回调端口', desc: '旧协议本机监听、等待 AGV 回连的端口（被占用时自动改用临时端口）；防火墙需放行', hint: '默认 8060' },
+  'agv_control.connect_timeout': { label: '连接超时(秒)', desc: '探测/TCP/TLS 建连与指令等待应答的超时时间' },
+  'agv_control.accept_timeout': { label: '等待回连超时(秒)', desc: '旧协议等待 AGV 回连本机端口的超时时间' },
+  'agv_control.heartbeat_timeout': { label: '心跳超时(秒)', desc: '超过该时间未收到设备任何数据即判定断线并触发自动重连' },
+  'agv_control.status_interval': { label: '状态轮询间隔(秒)', desc: '新协议每间隔发送 msgType 7 请求状态，同时作为连接保活' },
+  'agv_control.motion_lease_ms': { label: '运动租约(ms)', desc: '前端按住期间需在租约内续发运动指令；松开或网络中断后后端自动发送停止帧' },
+  'agv_control.max_linear_speed': { label: '最大线速度(mm/s)', desc: '平移速度上限，超过将被拒绝' },
+  'agv_control.max_rot_speed': { label: '最大旋转速度', desc: '旋转速度上限，超过将被拒绝' },
+  'agv_control.max_move_duration': { label: '单次运动最大时长(秒)', desc: '显式 duration 运动单次允许的最长持续时间' },
+  'agv_control.reconnect_enabled': { label: '启用自动重连', desc: '断线后按指数退避自动重连（关闭后所有会话都不会自动重连）' },
+  'agv_control.reconnect_base_delay': { label: '重连基础间隔(秒)', desc: '首次自动重连等待时间，之后逐次翻倍' },
+  'agv_control.reconnect_max_delay': { label: '重连最大间隔(秒)', desc: '自动重连等待时间上限' },
+  'agv_control.reconnect_max_attempts': { label: '自动重连最大次数', desc: '断线后最多自动重连的次数，达到上限后停止重试，可手动重新连接' },
+  'agv_control.auto_reconnect_default': { label: '新会话默认自动重连', desc: '新建连接时「自动重连」开关的默认状态' },
+  'agv_control.lan_type': { label: '新协议 lan_type', desc: '中文系统填 0，其他语言系统填 1', hint: '0 / 1' },
+  'agv_control.client_info': { label: '作业员编号', desc: '新协议 CtrlLoginInfo.client_info，可留空' },
+  'agv_control.local_ip': { label: '本机 IP 覆盖', desc: '登录/旧协议长连接上报的本机 IP，留空自动探测' },
+  'agv_control.cert_dir': { label: 'TLS 客户端证书目录', desc: '存放 kclient.key.pem / kclient.cert.pem / tclient.cert.pem 的目录', hint: '默认 certs/agv' },
+  'agv_control.tls_verify': { label: '校验服务端证书', desc: '开启后使用 tclient.cert.pem 校验证书（与 App 一致默认不校验）' },
+  'agv_control.max_sessions': { label: '最大会话数', desc: 'AGV 控制页面同时保留的会话上限' },
+  'agv_control.max_log_entries': { label: '日志条数上限', desc: '每个会话保留的事件日志条数' },
+  'agv_control.max_preview_bytes': { label: '单条日志最大字符', desc: '单条事件日志文本最多展示的字符数' },
+
   'admin.allowed_hosts': { label: '远程管理白名单 IP', desc: '允许远程重启服务、读写 config.toml 的来源 IP 列表；为空时仅本机可操作，本机始终允许。加入白名单的来源在设置页与本机一样可编辑，并能看到明文密钥，请只填可信管理端。反向代理场景需把代理 IP 加入白名单', hint: '如 192.168.1.100' },
   'project.name': { label: '项目名称', desc: '当前项目名，随 config.toml 保存；一个项目一份配置文件，切换项目请到「项目配置」页', hint: '如 xx项目' },
 
@@ -1230,6 +1259,7 @@ const SECTION_CATEGORY = {
   agvlog: '服务与运行',
   '': '服务与运行',
   agv: '工具与扩展',
+  agv_control: '工具与扩展',
   webshell: '工具与扩展',
   tcp_client: '工具与扩展',
   user_script: '工具与扩展',
@@ -1288,6 +1318,7 @@ const SECTION_SUBCATEGORY = {
   web: 'Web 服务',
   redis: 'Redis',
   agv: 'AGV 连接',
+  agv_control: 'AGV 控制',
   webshell: 'Web Shell',
   tcp_client: 'TCP 调试',
   user_script: 'Lua 用户脚本',
@@ -1322,6 +1353,7 @@ const SUBCATEGORY_META = {
   '项目信息': { order: 9, desc: '当前项目名称与配置归属' },
 
   'AGV 连接': { order: 20, desc: 'SSH 登录 AGV 时依次尝试的账号密码' },
+  'AGV 控制': { order: 20.5, desc: 'RoboLink 直连控制：登录账号（默认 admin / Hik@456++）、端口、心跳、重连与安全限速' },
   'Web Shell': { order: 21, desc: '客户端终端访问与会话限制' },
   'TCP 调试': { order: 22, desc: '通用 TCP 客户端会话与记录限制' },
   'Lua 用户脚本': { order: 23, desc: '脚本沙箱、资源与并发限制' },
@@ -1380,6 +1412,35 @@ const FIELD_ORDER = {
 
   'agv.usernames': 90,
   'agv.passwords': 91,
+
+  'agv_control.username': 92.1,
+  'agv_control.password': 92.2,
+  'agv_control.protocol': 92.3,
+  'agv_control.probe_port': 92.4,
+  'agv_control.tls_port': 92.5,
+  'agv_control.legacy_port': 92.6,
+  'agv_control.bind_port': 92.7,
+  'agv_control.connect_timeout': 92.8,
+  'agv_control.accept_timeout': 92.9,
+  'agv_control.heartbeat_timeout': 93.0,
+  'agv_control.status_interval': 93.1,
+  'agv_control.motion_lease_ms': 93.2,
+  'agv_control.max_linear_speed': 93.3,
+  'agv_control.max_rot_speed': 93.4,
+  'agv_control.max_move_duration': 93.5,
+  'agv_control.reconnect_enabled': 93.6,
+  'agv_control.reconnect_base_delay': 93.7,
+  'agv_control.reconnect_max_delay': 93.8,
+  'agv_control.reconnect_max_attempts': 93.85,
+  'agv_control.auto_reconnect_default': 93.9,
+  'agv_control.lan_type': 94.0,
+  'agv_control.client_info': 94.1,
+  'agv_control.local_ip': 94.2,
+  'agv_control.cert_dir': 94.3,
+  'agv_control.tls_verify': 94.4,
+  'agv_control.max_sessions': 94.5,
+  'agv_control.max_log_entries': 94.6,
+  'agv_control.max_preview_bytes': 94.7,
 
   'webshell.enabled': 100,
   'webshell.allowed_hosts': 101,

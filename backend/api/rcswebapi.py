@@ -1001,7 +1001,11 @@ async def generate_task_api(
     interrupt: int = Body(0, embed=True, description="能否打断：1 是 / 0 否"),
     lift_code: str = Body("", embed=True, description="电梯编号"),
     group_code: str = Body("", embed=True, description="任务组编号"),
-    robot_type: str = Body("", embed=True, description="AMR 类型"),
+    robot_type: str = Body(
+        "",
+        embed=True,
+        description="AMR 枚举类型：ROBOTS（指定单台 AMR，默认）/ GROUPS（AMR 组）",
+    ),
     deadline: str = Body("", embed=True, description="任务截止时间"),
     extra: dict = Body({}, embed=True, description="任务扩展参数"),
 ):
@@ -1052,11 +1056,16 @@ async def generate_task_api(
         "interrupt": 1 if int(interrupt or 0) else 0,
         "liftCode": str(lift_code or "").strip(),
         "groupCode": str(group_code or "").strip(),
-        "robotType": str(robot_type or "").strip(),
+        "robotType": str(robot_type or "").strip().upper(),
     }
     codes = [str(code).strip() for code in robot_code if str(code).strip()]
+    if len(codes) > 4:
+        return {"success": False, "message": "指定 AMR 最多 4 个"}
     if codes:
         payload["robotCode"] = codes
+        # RCS 要求 robotCode 与 robotType 配套，指定单台 AMR 时固定为 ROBOTS
+        if not payload["robotType"]:
+            payload["robotType"] = "ROBOTS"
     if init_priority is not None:
         payload["initPriority"] = int(init_priority)
     if str(deadline or "").strip():
