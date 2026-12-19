@@ -95,6 +95,7 @@ __all__ = [
     "ParseResult",
     "zlib_uncompress",
     "iter_chunks",
+    "iter_chunks_detailed",
     "decompress_bytes",
     "decompress_file",
     "codec_for",
@@ -261,6 +262,65 @@ def iter_chunks(
             continue
 
         return                          # 未知标记，干净结束
+
+
+def iter_chunks_detailed(
+    fh: BinaryIO,
+    *,
+    plain: bool = True,
+    dst_cap: int = DST_CAP,
+) -> Iterator[Tuple[bytes, bool]]:
+    """与 :func:`iter_chunks` 类似，但尾部被截断的数据块也会尽量解压输出。
+
+    逐块产出 ``(chunk, truncated)``；``truncated=True`` 表示这是文件末尾不完整
+    的数据块，之后迭代结束。RCD / hiklog 导出中断时末尾常出现这种情况。
+    """
+    while True:
+        magic = fh.read(4)
+        if len(magic) < 4:
+            return
+
+        if plain and magic == MAGIC_PLAIN:
+            head = fh.read(4)
+            if len(head) < 4:
+                return
+            size = int.from_bytes(head, "big")
+            blob = _read_exact(fh, size)
+            if len(blob) != size:
+                yield blob, True
+                return
+            yield blob, False
+            continue
+
+        if magic == MAGIC_COMPRESSED:
+            head = fh.read(8)
+            if len(head) < 8:
+                return
+            csize = int.from_bytes(head[4:8], "little")
+            src = _read_exact(fh, csize)
+            truncated = len(src) != csize
+            if truncated:
+                try:
+                    out = zlib.decompressobj().decompress(src)
+                except zlib.error:
+                    out = b""
+                if out:
+                    yield out, True
+                return
+            err, out = zlib_uncompress(src, dst_cap)
+            if err != 0:
+                # 退回应答式解压（与 hiklog 参考实现一致），尽量恢复数据
+                try:
+                    out = zlib.decompressobj().decompress(src)
+                except zlib.error:
+                    raise ParseError(
+                        "zlib 解压失败：uncompress 返回 %d（dst_len 上限 %d，src_len %d）"
+                        % (err, dst_cap, csize)
+                    )
+            yield out, False
+            continue
+
+        return
 
 
 def decompress_bytes(data: bytes, *, plain: bool = True, dst_cap: int = DST_CAP) -> bytes:

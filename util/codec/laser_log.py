@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import struct
@@ -17,9 +16,16 @@ from pathlib import Path
 
 import numpy as np
 
+from util.codec.hiklog_core import (
+    HIK_MAGIC,
+    ChunkStream,
+    HiklogError,
+    Schema,
+    decode_json_bytes,
+    read_schema_record,
+)
 from util.logs import parse_agvlog
 
-HIK_MAGIC = b"\xa5\x5a"
 SLM_MARK = b"### DATA ###"
 INVALID_DIST_MM = 50000
 
@@ -69,60 +75,11 @@ def detect_type(path: str | Path) -> str:
     raise LaserLogError("无法识别的激光日志格式（支持 .hiklog 与 SLM_*）")
 
 
-class _ChunkStream:
-    """顺序读取解压块拼接成的字节流。"""
-
-    def __init__(self, fh):
-        self._it = parse_agvlog.iter_chunks(fh)
-        self._buf = bytearray()
-        self._off = 0
-        self._eof = False
-
-    def _avail(self) -> int:
-        return len(self._buf) - self._off
-
-    def _pull(self) -> bool:
-        if self._eof:
-            return False
-        try:
-            self._buf.extend(next(self._it))
-        except StopIteration:
-            self._eof = True
-            return False
-        return True
-
-    def read(self, n: int) -> bytes | None:
-        while self._avail() < n and not self._eof:
-            self._pull()
-        if self._avail() < n:
-            return None
-        out = bytes(self._buf[self._off:self._off + n])
-        self._off += n
-        if self._off > (1 << 20):
-            del self._buf[:self._off]
-            self._off = 0
-        return out
-
-
-def _read_nul_string(stream: _ChunkStream, limit: int = 1 << 20) -> bytes:
-    out = bytearray()
-    while len(out) < limit:
-        b = stream.read(1)
-        if b is None or b == b"\x00":
-            break
-        out.extend(b)
-    return bytes(out)
-
-
 def _decode_json(raw: bytes) -> dict:
-    text = raw.rstrip(b"\x00\r\n\t ")
     try:
-        return json.loads(text.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        try:
-            return json.loads(text.decode("gb18030"))
-        except Exception:
-            raise LaserLogError(f"解析 JSON 头失败：{e}")
+        return decode_json_bytes(raw)
+    except HiklogError as e:
+        raise LaserLogError(str(e))
 
 
 def _parse_dt_epoch_ms(text: str, fmt: str) -> float | None:
@@ -238,11 +195,11 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
     nb = 0
 
     with open(path, "rb") as fh:
-        stream = _ChunkStream(fh)
+        stream = ChunkStream(fh)
         header = stream.read(16)
         if header is None:
             raise LaserLogError("hiklog 文件为空")
-        raw_json = _read_nul_string(stream)
+        raw_json = stream.read_nul_string()
         meta_json = _decode_json(raw_json)
         sensor_list = (meta_json.get("info") or {}).get("sensor_info") or []
         if not sensor_list:
@@ -252,7 +209,7 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
         if nb <= 0:
             raise LaserLogError("hiklog sensor_info 缺少 sample")
 
-        schemas: dict[int, dict] = {}
+        schemas: dict[int, Schema] = {}
         hdr = stream.read(2)
         first_kind: int | None = None
         while hdr == HIK_MAGIC:
@@ -263,17 +220,11 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
             if kind != 1:
                 first_kind = kind
                 break
-            raw = stream.read(20)
-            if raw is None:
-                raise LaserLogError("hiklog schema 记录截断")
-            rid, size, l1, l2, l3 = struct.unpack("<5I", raw)
-            strings = stream.read(l1 + l2 + l3)
-            if strings is None:
-                raise LaserLogError("hiklog schema 字符串截断")
-            name = strings[:l1].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            fmt = strings[l1:l1 + l2].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            fields = strings[l1 + l2:].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            schemas[rid] = {"size": int(size), "name": name, "fmt": fmt, "fields": fields}
+            try:
+                sch = read_schema_record(stream)
+            except HiklogError as e:
+                raise LaserLogError(str(e))
+            schemas[sch.id] = sch
             hdr = stream.read(2)
 
         kind = first_kind
@@ -281,7 +232,7 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
             sch = schemas.get(kind)
             if sch is None:
                 break
-            payload = stream.read(sch["size"])
+            payload = stream.read(sch.size)
             if payload is None:
                 break
             if kind == _KIND_DATE:

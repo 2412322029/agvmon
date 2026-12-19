@@ -16,6 +16,7 @@ log/*
 util/data/upload/*
 util/data/hk/
 util/data/hk_laser/
+util/data/rcd_log/
 node_modules/*
 /mobile/node_modules/
 /mobile/build/

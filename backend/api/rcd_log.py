@@ -1,0 +1,339 @@
+"""海康 AGV RCD 日志(.hiklog)查看接口。
+
+支持上传/管理日志、文件概览、topic 列表、诊断摘要，以及按 topic 分页查看与
+导出 CSV。解析逻辑见 ``util.codec.rcd_log``。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import threading
+import uuid
+from collections import OrderedDict
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi.responses import StreamingResponse
+
+from util.codec import rcd_log
+
+rcd_router = APIRouter(prefix="/rcd", tags=["rcd"])
+
+DATA_DIR = Path(__file__).parent.parent.parent / "util" / "data" / "rcd_log"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+_upload_lock = threading.Lock()
+_hash_cache: dict[Path, tuple[int, int, str]] = {}
+
+
+class _RcdHandle:
+    def __init__(self, file_id: str, path: Path):
+        self.id = file_id
+        self.path = path
+        self.name = path.name.split("__", 1)[1] if "__" in path.name else path.name
+        self.lock = threading.RLock()
+        self._log: rcd_log.RcdLog | None = None
+
+    def get_log(self) -> rcd_log.RcdLog:
+        if self._log is None:
+            with self.lock:
+                if self._log is None:
+                    self._log = rcd_log.load(self.path)
+        return self._log
+
+
+_handles: "OrderedDict[str, _RcdHandle]" = OrderedDict()
+_MAX_HANDLES = 2
+
+
+def _find_file(file_id: str) -> Path | None:
+    if not _ID_RE.fullmatch(file_id or ""):
+        return None
+    matches = sorted(DATA_DIR.glob(f"{file_id}__*"))
+    matches = [m for m in matches if not m.name.endswith(".part")]
+    return matches[0] if matches else None
+
+
+def _get_handle(file_id: str) -> _RcdHandle:
+    if file_id in _handles:
+        _handles.move_to_end(file_id)
+        return _handles[file_id]
+    path = _find_file(file_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="RCD 日志不存在或已被删除，请重新上传")
+    while len(_handles) >= _MAX_HANDLES:
+        _, old = _handles.popitem(last=False)
+    handle = _RcdHandle(file_id, path)
+    _handles[file_id] = handle
+    return handle
+
+
+def _safe_filename(name: str) -> str:
+    name = Path(name or "rcd.hiklog").name
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip(" .")
+    if not name:
+        name = "rcd.hiklog"
+    if len(name) > 100:
+        name = name[-100:]
+    return name
+
+
+def _file_sha256(path: Path) -> str:
+    st = path.stat()
+    cached = _hash_cache.get(path)
+    if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    digest = h.hexdigest()
+    if len(_hash_cache) > 512:
+        _hash_cache.clear()
+    _hash_cache[path] = (st.st_mtime_ns, st.st_size, digest)
+    return digest
+
+
+def _find_duplicate(directory: Path, digest: str, size: int) -> dict | None:
+    matches = []
+    for f in directory.glob("*__*"):
+        if f.name.endswith(".part"):
+            continue
+        file_id, _, name = f.name.partition("__")
+        if not _ID_RE.fullmatch(file_id):
+            continue
+        try:
+            st = f.stat()
+            if st.st_size != size or _file_sha256(f) != digest:
+                continue
+        except OSError:
+            continue
+        matches.append((st.st_mtime_ns, file_id, f, name, st))
+    if not matches:
+        return None
+    matches.sort(key=lambda x: (x[0], x[1]))
+    _, file_id, _, name, st = matches[0]
+    return {"id": file_id, "name": name, "size": st.st_size, "mtime": st.st_mtime}
+
+
+def _dedupe_dir(directory: Path, handles: dict) -> None:
+    with _upload_lock:
+        files = []
+        for f in directory.glob("*__*"):
+            if f.name.endswith(".part"):
+                continue
+            file_id = f.name.split("__", 1)[0]
+            if not _ID_RE.fullmatch(file_id):
+                continue
+            try:
+                files.append((f.stat().st_mtime_ns, file_id, f))
+            except OSError:
+                continue
+        files.sort(key=lambda x: (x[0], x[1]))
+        seen: dict[tuple[int, str], Path] = {}
+        for _, file_id, f in files:
+            try:
+                st = f.stat()
+                key = (st.st_size, _file_sha256(f))
+            except OSError:
+                continue
+            if key in seen:
+                handles.pop(file_id, None)
+                f.unlink(missing_ok=True)
+                _hash_cache.pop(f, None)
+            else:
+                seen[key] = f
+
+
+def _resolve_topic(log: rcd_log.RcdLog, spec: str) -> rcd_log.Schema:
+    try:
+        sid = int(spec, 0)
+    except ValueError:
+        sid = None
+    if sid is not None:
+        if sid not in log.schemas:
+            raise HTTPException(status_code=404, detail=f"未知 topic id: {spec}")
+        return log.schemas[sid]
+    matches = log.schemas_by_name(spec)
+    if not matches:
+        matches = [s for s in log.schemas.values() if spec.lower() in s.name.lower()]
+    if not matches:
+        raise HTTPException(status_code=404, detail=f"找不到 topic: {spec}")
+    if len(matches) > 1:
+        lst = ", ".join(f"0x{s.id:04x}({s.name}, {s.size}B)" for s in matches[:12])
+        raise HTTPException(status_code=400, detail=f"topic 名不唯一: {spec} -> {lst}，请改用 topic id")
+    return matches[0]
+
+
+def _load_log(file_id: str) -> tuple[_RcdHandle, rcd_log.RcdLog]:
+    handle = _get_handle(file_id)
+    try:
+        return handle, handle.get_log()
+    except rcd_log.RcdLogError as e:
+        raise HTTPException(status_code=400, detail=f"解析 RCD 日志失败：{e}")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"解析 RCD 日志失败：{e}")
+
+
+# --------------------------------------------------------------------------- #
+# 文件管理
+# --------------------------------------------------------------------------- #
+
+@rcd_router.post("/upload")
+async def rcd_upload(file: UploadFile = File(...)):
+    """上传 .hiklog 格式的 RCD 日志，自动校验与去重，返回文件 id。"""
+    original = Path(file.filename or "rcd.hiklog").name
+    if not original.lower().endswith(".hiklog"):
+        raise HTTPException(status_code=400, detail="只支持 .hiklog 格式的 RCD 日志文件")
+    file_id = uuid.uuid4().hex[:12]
+    safe = _safe_filename(original)
+    tmp = DATA_DIR / f"{file_id}__.part"
+    size = 0
+    hasher = hashlib.sha256()
+    try:
+        with open(tmp, "wb") as out:
+            while True:
+                chunk = await file.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+                hasher.update(chunk)
+                size += len(chunk)
+        try:
+            kind = rcd_log.detect_type(tmp)
+        except rcd_log.RcdLogError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if kind != "rcd":
+            raise HTTPException(
+                status_code=400,
+                detail="该文件是激光日志(.hiklog)，请在「HK 地图 → 日志回放」中上传",
+            )
+        digest = hasher.hexdigest()
+        with _upload_lock:
+            dup = _find_duplicate(DATA_DIR, digest, size)
+            if dup is not None:
+                tmp.unlink(missing_ok=True)
+                return {
+                    "id": dup["id"],
+                    "name": dup["name"],
+                    "size": dup["size"],
+                    "duplicated": True,
+                }
+            final = DATA_DIR / f"{file_id}__{safe}"
+            tmp.replace(final)
+    except HTTPException:
+        tmp.unlink(missing_ok=True)
+        raise
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"保存文件失败：{e}")
+    return {"id": file_id, "name": original, "size": size, "duplicated": False}
+
+
+@rcd_router.get("/files")
+def rcd_files():
+    """已上传的 RCD 日志列表（按修改时间倒序）。"""
+    _dedupe_dir(DATA_DIR, _handles)
+    items = []
+    for f in DATA_DIR.glob("*__*"):
+        if f.name.endswith(".part"):
+            continue
+        file_id, _, name = f.name.partition("__")
+        if not _ID_RE.fullmatch(file_id):
+            continue
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        items.append({"id": file_id, "name": name, "size": st.st_size, "mtime": st.st_mtime})
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return {"files": items}
+
+
+@rcd_router.delete("/files/{file_id}")
+def rcd_delete(file_id: str):
+    if not _ID_RE.fullmatch(file_id or ""):
+        raise HTTPException(status_code=400, detail="无效的文件 id")
+    _handles.pop(file_id, None)
+    path = _find_file(file_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="RCD 日志不存在")
+    path.unlink(missing_ok=True)
+    return {"deleted": True, "id": file_id}
+
+
+# --------------------------------------------------------------------------- #
+# 内容查看
+# --------------------------------------------------------------------------- #
+
+@rcd_router.get("/{file_id}/info")
+def rcd_info(file_id: str):
+    handle, log = _load_log(file_id)
+    try:
+        data = log.info()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"读取日志概览失败：{e}")
+    try:
+        st = handle.path.stat()
+        data.update(
+            {
+                "id": handle.id,
+                "name": handle.name,
+                "size": st.st_size,
+                "mtime": st.st_mtime,
+            }
+        )
+    except OSError:
+        pass
+    return data
+
+
+@rcd_router.get("/{file_id}/topics")
+def rcd_topics(file_id: str):
+    _handle, log = _load_log(file_id)
+    try:
+        return {"topics": log.topics()}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"读取 topic 列表失败：{e}")
+
+
+@rcd_router.get("/{file_id}/diagnose")
+def rcd_diagnose(file_id: str):
+    _handle, log = _load_log(file_id)
+    try:
+        return log.diagnose()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"生成诊断摘要失败：{e}")
+
+
+@rcd_router.get("/{file_id}/topics/{topic_id}/rows")
+def rcd_topic_rows(
+    file_id: str,
+    topic_id: str,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=1000),
+    order: str = Query("asc", pattern="^(asc|desc)$"),
+):
+    _handle, log = _load_log(file_id)
+    schema = _resolve_topic(log, topic_id)
+    try:
+        return log.rows_page(schema.id, offset=offset, limit=limit, order=order)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"读取 topic 数据失败：{e}")
+
+
+@rcd_router.get("/{file_id}/topics/{topic_id}/export")
+def rcd_topic_export(file_id: str, topic_id: str):
+    _handle, log = _load_log(file_id)
+    schema = _resolve_topic(log, topic_id)
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", f"rcd_{schema.name}_{schema.id:04x}")
+    return StreamingResponse(
+        log.iter_csv(schema.id),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.csv"'},
+    )

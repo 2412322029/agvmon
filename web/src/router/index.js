@@ -77,6 +77,15 @@ const router = createRouter({
       },
       component: () => import('../views/HkMapView.vue'),
     },
+    // 海康 AGV RCD 日志（.hiklog）查看
+    {
+      path: '/rcd-log',
+      name: 'rcd-log',
+      meta: {
+        disc: 'RCD 日志',
+      },
+      component: () => import('../views/RcdLogView.vue'),
+    },
     // 任务派发（绑定解绑 / 生成任务）
     {
       path: '/task-dispatch',

@@ -7,6 +7,7 @@ import {
   ControlFilled,
   ControlOutlined,
   ExceptionOutlined,
+  FileSearchOutlined,
   FileTextOutlined,
   FunctionOutlined,
   HomeOutlined,
@@ -270,6 +271,12 @@ const menuOptions = computed(() => [
         key: '/hk-map',
         icon: renderIcon(MapMarkedAlt),
         onClick: () => router.push('/hk-map')
+      },
+      {
+        label: 'RCD 日志',
+        key: '/rcd-log',
+        icon: renderIcon(FileSearchOutlined),
+        onClick: () => router.push('/rcd-log')
       },
       ...(shellStore.enabled.value ? [{
         label: 'Web Shell',
