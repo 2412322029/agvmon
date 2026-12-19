@@ -45,7 +45,24 @@
         <div v-if="!loadedFiles.length && !loading" class="hud-hint">
           {{ selectedIds.length ? '已选择日志，等待点击加载' : '请选择至少一个激光日志文件' }}
         </div>
-        <div v-for="row in hudRows" :key="row.id" class="hud-row">
+        <div
+          v-for="row in hudRows"
+          :key="row.id"
+          class="hud-row"
+          :class="{
+            clickable: row.clickable,
+            selected: soloId === row.id,
+            dim: soloId && soloId !== row.id,
+          }"
+          :title="
+            row.clickable
+              ? soloId === row.id
+                ? '点击恢复同时显示全部文件'
+                : '点击单独显示该文件'
+              : ''
+          "
+          @click="row.clickable && pickSoloById(row.id)"
+        >
           <span class="dot" :style="{ background: row.color }" />
           <span class="hud-name" :title="row.name">{{ row.name }}</span>
           <template v-if="row.active">
@@ -62,7 +79,7 @@
 
       <div class="hint">
         空格 播放/暂停 · ←/→ 100ms（Shift 1s）<br />
-        滚轮 缩放 · 拖拽 平移 · F 跟随锁定 · 定位机器人
+        滚轮 缩放 · 拖拽 平移 · F 跟随锁定
       </div>
 
       <div v-if="!loadedFiles.length || loading || loadError" class="overlay">
@@ -95,16 +112,43 @@
         <button class="btn primary" @click="togglePlay">
           {{ playing ? '⏸ 暂停' : '▶ 播放' }}
         </button>
-        <input
-          class="seek"
-          type="range"
-          :min="0"
-          :max="timeline.duration || 0"
-          :value="curOffset"
-          step="10"
-          :disabled="!timeline.duration"
-          @input="onSeek"
-        />
+        <div class="timeline">
+          <div
+            class="tl-bar"
+            :class="{ disabled: !timeline.duration }"
+            title="色块为每个文件的时间范围，点击可切换单文件回放；点击空白处定位时间"
+            @click="onTimelineClick"
+          >
+            <div
+              v-for="f in loadedFiles"
+              :key="f.id"
+              class="tl-seg"
+              :class="{
+                selected: soloId === f.id,
+                dim: soloId && soloId !== f.id,
+                current: isFileCurrent(f),
+              }"
+              :style="segmentStyle(f)"
+              :title="`${f.name}（点击${soloId === f.id ? '恢复多文件' : '单独回放'}）`"
+              @click.stop="pickSolo(f)"
+            />
+            <div
+              v-if="timeline.duration"
+              class="tl-cursor"
+              :style="{ left: progressPct + '%' }"
+            />
+          </div>
+          <input
+            class="seek"
+            type="range"
+            :min="0"
+            :max="timeline.duration || 0"
+            :value="curOffset"
+            step="10"
+            :disabled="!timeline.duration"
+            @input="onSeek"
+          />
+        </div>
         <span class="counter">{{ relativeText }}</span>
         <label class="ctl">
           速度
@@ -120,11 +164,8 @@
           </select>
         </label>
         <label class="ctl" title="锁定跟随时视角始终跟着当前机器人，鼠标拖拽/缩放不会解除">
-          <input v-model="follow" type="checkbox" :disabled="!timeline.hasPose" /> 跟随锁定
+          <input v-model="follow" type="checkbox" :disabled="!activeHasPose" /> 跟随锁定
         </label>
-        <button class="btn locate" :disabled="!timeline.hasPose" @click="locateRobot">
-          定位机器人
-        </button>
         <label v-if="info" class="ctl">
           <input v-model="showMap" type="checkbox" @change="showMapTouched = true" /> 底图
         </label>
@@ -133,10 +174,13 @@
         <label class="ctl"><input v-model="showRays" type="checkbox" /> 射线</label>
         <label
           class="ctl"
-          title="按占用栅格统计每格被激光命中/穿过的次数：长期反复命中且很少被射线穿过的格点才作为轮廓显示"
+          title="按占用栅格统计每格被激光命中/穿过的次数，保留长期稳定命中和连续墙面格点，过滤孤立杂点"
         >
           <input v-model="showCloud" type="checkbox" /> 保留点云
         </label>
+        <button class="btn" title="调节点云参数并查看实现说明" @click="openCloudSettings">
+          点云设置
+        </button>
         <button class="btn" @click="zoomBy(1 / 1.3)">－</button>
         <button class="btn" @click="zoomBy(1.3)">＋</button>
         <button class="btn" @click="fitData()">适配</button>
@@ -148,13 +192,133 @@
         <div class="drop-mask-inner">松开上传激光日志</div>
       </div>
     </div>
+
+    <n-modal
+      v-model:show="settingsOpen"
+      preset="card"
+      title="点云设置与实现说明"
+      :bordered="false"
+      style="width: 640px; max-width: 94vw"
+    >
+      <div class="cloud-settings">
+        <div class="cs-grid">
+          <label class="cs-field">
+            <span>占用格大小</span>
+            <select v-model.number="draftSettings.cellSize" class="sel">
+              <option v-for="v in [20, 40, 60, 80]" :key="v" :value="v">{{ v }} mm</option>
+            </select>
+          </label>
+          <label class="cs-field">
+            <span>固定像素大小</span>
+            <select v-model.number="draftSettings.pixelSize" class="sel">
+              <option v-for="v in [10, 20, 40]" :key="v" :value="v">{{ v }} mm/像素</option>
+            </select>
+          </label>
+          <label class="cs-field">
+            <span>重建射线预算</span>
+            <input
+              v-model.number="draftSettings.rebuildRays"
+              type="range"
+              min="30000"
+              max="500000"
+              step="10000"
+            />
+            <b>{{ draftSettings.rebuildRays }}</b>
+          </label>
+          <label class="cs-field">
+            <span>最小命中次数</span>
+            <input
+              v-model.number="draftSettings.minHits"
+              type="range"
+              min="1"
+              max="10"
+              step="1"
+            />
+            <b>{{ draftSettings.minHits }}</b>
+          </label>
+          <label class="cs-field">
+            <span>穿过惩罚系数</span>
+            <input
+              v-model.number="draftSettings.missPenalty"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+            />
+            <b>{{ draftSettings.missPenalty.toFixed(2) }}</b>
+          </label>
+          <label class="cs-field">
+            <span>占用最低评分</span>
+            <input
+              v-model.number="draftSettings.scoreMin"
+              type="range"
+              min="0"
+              max="5"
+              step="0.1"
+            />
+            <b>{{ draftSettings.scoreMin.toFixed(1) }}</b>
+          </label>
+          <label class="cs-field">
+            <span>点云亮度</span>
+            <input
+              v-model.number="draftSettings.opacity"
+              type="range"
+              min="0.3"
+              max="1.5"
+              step="0.05"
+            />
+            <b>{{ draftSettings.opacity.toFixed(2) }}</b>
+          </label>
+          <label class="cs-check">
+            <input v-model="draftSettings.keepSingleHit" type="checkbox" />
+            单次命中邻域补全
+          </label>
+        </div>
+        <div class="cs-actions">
+          <n-button size="small" type="primary" @click="applyCloudSettings">应用</n-button>
+          <n-button size="small" secondary @click="resetCloudSettings">恢复默认</n-button>
+          <span class="cs-note">修改占用格/像素大小/重建预算会重建当前时间点云</span>
+        </div>
+        <div class="cs-help">
+          <div class="cs-help-title">实现方法</div>
+          <ol>
+            <li>
+              <b>占用栅格统计：</b>从每帧激光位姿出发，对有效光束做 DDA 栅格射线追踪，终点格命中 +1，
+              经过的格记一次穿过（free）+1；相邻扫描束距离差过大的孤立点会先被剔除。
+            </li>
+            <li>
+              <b>时间稳定性过滤：</b>评分 = 命中次数 − 穿过次数 × 穿过惩罚系数；命中次数达到最小命中门槛
+              且评分 ≥ 占用最低评分的格子才作为轮廓显示。开启“单次命中邻域补全”时，周围至少有两个已占用邻格的
+              单次命中格也会保留，用于补齐稀疏墙面，同时过滤孤立杂点。
+            </li>
+            <li>
+              <b>固定世界像素显示：</b>每个文件缓存一张离屏占用位图，按固定 mm/像素（默认 20mm，与地图栅格一致）
+              绘制；每个占用格对应固定大小的像素块，不随屏幕像素或设备 DPR 改变。只有状态变化的格点会增量重绘，
+              平移/缩放直接复用位图；缩到亚像素时开启平滑避免断线。像素大小取与占用格对齐的公约数。
+            </li>
+            <li>
+              <b>性能优化：</b>DDA 增量维护格点 key；高线束扫描仪（&gt;2000 束）按 3 束抽样追踪；高速播放或
+              大跨度跳转按帧步长抽样；跳转到某个时间点时按“重建射线预算”抽取帧，重建该时间之前的历史统计。
+            </li>
+          </ol>
+        </div>
+      </div>
+    </n-modal>
   </div>
 </template>
 
 <script setup>
 import axios from 'axios'
-import { NButton, NSpin, useMessage } from 'naive-ui'
-import { computed, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
+import { NButton, NModal, NSpin, useMessage } from 'naive-ui'
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  shallowReactive,
+  watch,
+} from 'vue'
 import {
   laserFiles as files,
   loadLaserFiles,
@@ -211,6 +375,83 @@ const showFullPath = ref(true)
 const showRays = ref(false)
 const showCloud = ref(false)
 const curMs = ref(0)
+const soloId = ref('')
+
+const DEFAULT_CLOUD_SETTINGS = Object.freeze({
+  cellSize: 40,
+  pixelSize: 20,
+  rebuildRays: 150000,
+  minHits: 2,
+  missPenalty: 0.3,
+  scoreMin: 0.8,
+  keepSingleHit: true,
+  opacity: 1,
+})
+
+function loadCloudSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('hk_cloud_cfg') || '{}')
+    if (raw && typeof raw === 'object') {
+      const merged = { ...DEFAULT_CLOUD_SETTINGS }
+      for (const k of Object.keys(DEFAULT_CLOUD_SETTINGS)) {
+        if (typeof raw[k] === typeof DEFAULT_CLOUD_SETTINGS[k] && Number.isFinite(Number(raw[k]))) {
+          merged[k] = typeof raw[k] === 'boolean' ? !!raw[k] : Number(raw[k])
+        }
+      }
+      return merged
+    }
+  } catch {
+    /* ignore */
+  }
+  return { ...DEFAULT_CLOUD_SETTINGS }
+}
+
+const cloudSettings = reactive(loadCloudSettings())
+const draftSettings = reactive({ ...cloudSettings })
+const settingsOpen = ref(false)
+
+function openCloudSettings() {
+  Object.assign(draftSettings, cloudSettings)
+  settingsOpen.value = true
+}
+
+function resetCloudSettings() {
+  Object.assign(draftSettings, DEFAULT_CLOUD_SETTINGS)
+}
+
+function applyCloudSettings() {
+  const next = { ...draftSettings }
+  next.cellSize = Math.max(20, Math.min(120, Math.round(next.cellSize)))
+  next.pixelSize = Math.max(5, Math.min(80, Math.round(next.pixelSize)))
+  next.rebuildRays = Math.max(5000, Math.min(1000000, Math.round(next.rebuildRays)))
+  next.minHits = Math.max(1, Math.min(20, Math.round(next.minHits)))
+  next.missPenalty = Math.max(0, Math.min(2, Number(next.missPenalty) || 0))
+  next.scoreMin = Math.max(0, Math.min(20, Number(next.scoreMin) || 0))
+  next.keepSingleHit = !!next.keepSingleHit
+  next.opacity = Math.max(0.1, Math.min(2, Number(next.opacity) || 1))
+  const cellChanged = next.cellSize !== cloudSettings.cellSize
+  const pixelChanged = next.pixelSize !== cloudSettings.pixelSize
+  const rebuildChanged = next.rebuildRays !== cloudSettings.rebuildRays
+  Object.assign(cloudSettings, next)
+  try {
+    localStorage.setItem('hk_cloud_cfg', JSON.stringify(cloudSettings))
+  } catch {
+    /* ignore */
+  }
+  if (cellChanged || rebuildChanged) {
+    cloudStates.clear()
+  } else if (pixelChanged) {
+    for (const st of cloudStates.values()) {
+      st.bmpPixMm = 0
+      st.bmpDirtyAll = true
+    }
+  } else {
+    for (const st of cloudStates.values()) st.bmpDirtyAll = true
+  }
+  settingsOpen.value = false
+  lastSig = null
+  dirty = true
+}
 const hudRows = ref([])
 const zoomText = ref('')
 
@@ -254,6 +495,63 @@ const curOffset = computed(() => {
   if (!tl.duration) return 0
   return Math.max(0, Math.min(tl.duration, curMs.value - tl.start))
 })
+
+const soloFile = computed(
+  () => loadedFiles.value.find((f) => f.id === soloId.value) || null,
+)
+
+const activeFiles = computed(() => {
+  const one = soloFile.value
+  return one ? [one] : loadedFiles.value
+})
+
+const activeHasPose = computed(() => activeFiles.value.some((f) => f.meta.pose_valid))
+
+const playStart = computed(() =>
+  soloFile.value ? soloFile.value.startMs : timeline.value.start,
+)
+const playEnd = computed(() => (soloFile.value ? soloFile.value.endMs : timeline.value.end))
+
+const progressPct = computed(() => {
+  const tl = timeline.value
+  if (!tl.duration) return 0
+  return (curOffset.value / tl.duration) * 100
+})
+
+function segmentStyle(f) {
+  const tl = timeline.value
+  if (!tl.duration) return { left: '0%', width: '100%', background: f.color }
+  const start = Math.max(0, Math.min(tl.duration, f.startMs - tl.start))
+  const end = Math.max(0, Math.min(tl.duration, f.endMs - tl.start))
+  const left = (start / tl.duration) * 100
+  const width = Math.max(0.6, ((end - start) / tl.duration) * 100)
+  return { left: `${left}%`, width: `${width}%`, background: f.color }
+}
+
+function isFileCurrent(f) {
+  const t = curMs.value
+  return t >= f.startMs && t <= f.endMs
+}
+
+function pickSoloById(id) {
+  soloId.value = soloId.value === id ? '' : id
+}
+
+function pickSolo(f) {
+  pickSoloById(f.id)
+}
+
+function onTimelineClick(e) {
+  if (!e.currentTarget || !timeline.value.duration) return
+  const rect = e.currentTarget.getBoundingClientRect()
+  if (!rect.width) return
+  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+  const tl = timeline.value
+  curMs.value = tl.start + ratio * tl.duration
+  playing.value = false
+  lastSig = null
+  dirty = true
+}
 
 const clockText = computed(() => {
   if (!loadedFiles.value.length) return '--'
@@ -312,6 +610,7 @@ let currentSelectionKey = ''
 function clearLoaded() {
   loadToken++
   loadedFiles.value = []
+  soloId.value = ''
   cloudStates.clear()
   hudRows.value = []
   loading.value = false
@@ -438,6 +737,7 @@ async function loadSelected(ids) {
     }
     if (token !== loadToken) return
     loadedFiles.value = entries
+    soloId.value = ''
     cloudStates.clear()
     const tl = timeline.value
     curMs.value = tl.start
@@ -513,7 +813,7 @@ function getPose(f, idx) {
 function activeSignature() {
   const t = curMs.value
   let sig = ''
-  for (const f of loadedFiles.value) sig += `${frameAt(f, t)},`
+  for (const f of activeFiles.value) sig += `${frameAt(f, t)},`
   return sig
 }
 
@@ -661,11 +961,20 @@ function drawFileFrame(ctx, f, idx) {
 
 // ---- 累积点云（占用栅格：按时间统计命中/穿过次数，只保留长期轮廓） ----
 const CLOUD_BUDGET = 150000
-const CLOUD_BASE_CELL = 50
 const CLOUD_KEY_OFFSET = 131072
 const CLOUD_KEY_STRIDE = 524288
-const CLOUD_REBUILD_RAYS = 150000
+const CLOUD_MAX_BITMAP_PIXELS = 8000000
+const CLOUD_ALPHAS = [0.28, 0.55, 0.85]
 const cloudStates = new Map()
+
+function gcdInt(a, b) {
+  while (b) {
+    const t = a % b
+    a = b
+    b = t
+  }
+  return a || 1
+}
 
 function cloudCellKey(gx, gy) {
   return (gx + CLOUD_KEY_OFFSET) * CLOUD_KEY_STRIDE + (gy + CLOUD_KEY_OFFSET)
@@ -683,11 +992,24 @@ function ensureCloudState(f) {
       sumY: new Float64Array(cap),
       hits: new Uint32Array(cap),
       misses: new Uint32Array(cap),
+      neighbor: new Uint8Array(cap),
       index: new Map(),
       count: 0,
       cap,
-      cellSize: CLOUD_BASE_CELL,
+      cellSize: cloudSettings.cellSize,
       endIdx: -1,
+      painted: new Int8Array(cap).fill(-1),
+      dirtyFlag: new Uint8Array(cap),
+      dirty: [],
+      bmpCanvas: null,
+      bmpCtx: null,
+      bmpW: 0,
+      bmpH: 0,
+      bmpPixMm: 0,
+      bmpX0: 0,
+      bmpY1: 0,
+      bmpDirtyAll: true,
+      color: '#ffffff',
     }
     cloudStates.set(f.id, st)
   }
@@ -718,6 +1040,32 @@ function lidarPoseAt(f, idx) {
   return [0, 0, 0]
 }
 
+function markCloudDirty(st, i) {
+  if (!st.dirtyFlag[i]) {
+    st.dirtyFlag[i] = 1
+    st.dirty.push(i)
+  }
+}
+
+function cloudBucket(st, i) {
+  const cfg = cloudSettings
+  const h = st.hits[i]
+  const miss = st.misses[i]
+  if (h < 1) return -1
+  if (h < cfg.minHits) {
+    // 单次命中补全：仅在两侧都有邻近轮廓点且没有被射线穿过时保留
+    if (cfg.keepSingleHit && h === 1 && st.neighbor[i] >= 2 && miss === 0) return 0
+    return -1
+  }
+  // 近似 log-odds 打分：允许格子被少量射线穿过，避免真实墙面被误删
+  const score = h - miss * cfg.missPenalty
+  if (score < cfg.scoreMin) return -1
+  const ratio = h / (h + miss)
+  if (h >= Math.max(4, cfg.minHits * 2) && (score >= 4 || ratio >= 0.85)) return 2
+  if (h >= 2 && (score >= 1.8 || ratio >= 0.65)) return 1
+  return 0
+}
+
 function addCloudHit(st, wx, wy) {
   if (st.count >= st.cap) compactCloudGrid(st)
   const gx = Math.floor(wx / st.cellSize)
@@ -728,6 +1076,7 @@ function addCloudHit(st, wx, wy) {
     st.sumX[existing] += wx
     st.sumY[existing] += wy
     st.hits[existing]++
+    markCloudDirty(st, existing)
     return
   }
   if (st.count >= st.cap) return
@@ -738,8 +1087,23 @@ function addCloudHit(st, wx, wy) {
   st.sumY[i] = wy
   st.hits[i] = 1
   st.misses[i] = 0
+  st.painted[i] = -1
   st.index.set(key, i)
+  let n = 0
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      if (dx === 0 && dy === 0) continue
+      const nidx = st.index.get(key + dx * CLOUD_KEY_STRIDE + dy)
+      if (nidx !== undefined && nidx !== i) {
+        if (st.neighbor[nidx] < 255) st.neighbor[nidx]++
+        if (st.hits[nidx] === 1) markCloudDirty(st, nidx)
+        n++
+      }
+    }
+  }
+  st.neighbor[i] = n > 255 ? 255 : n
   st.count++
+  markCloudDirty(st, i)
 }
 
 // 与建图一致的射线穿过统计：光束走过的格子记一次 free，终点格记一次 hit
@@ -775,15 +1139,23 @@ function traceCloudRay(st, x0, y0, x1, y1) {
     tMaxY = (gy * cs - y0) / dy
     tDeltaY = -cs / dy
   }
+  let key = cloudCellKey(gx, gy)
+  const keyStepX = stepX * CLOUD_KEY_STRIDE
+  const keyStepY = stepY
   let guard = 0
   while (gx !== tgx || gy !== tgy) {
-    const idx = st.index.get(cloudCellKey(gx, gy))
-    if (idx !== undefined) st.misses[idx]++
+    const idx = st.index.get(key)
+    if (idx !== undefined) {
+      st.misses[idx]++
+      markCloudDirty(st, idx)
+    }
     if (tMaxX < tMaxY) {
       gx += stepX
+      key += keyStepX
       tMaxX += tDeltaX
     } else {
       gy += stepY
+      key += keyStepY
       tMaxY += tDeltaY
     }
     if (++guard > 4096) break
@@ -807,6 +1179,7 @@ function compactCloudGrid(st) {
   const sumY = new Float64Array(cap)
   const hits = new Uint32Array(cap)
   const misses = new Uint32Array(cap)
+  const neighbor = new Uint8Array(cap)
   const index = new Map()
   let w = 0
   for (let i = 0; i < oldCount; i++) {
@@ -830,14 +1203,30 @@ function compactCloudGrid(st) {
     index.set(key, w)
     w++
   }
+  for (let i = 0; i < w; i++) {
+    const key = cloudCellKey(gxs[i], gys[i])
+    let n = 0
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue
+        if (index.has(key + dx * CLOUD_KEY_STRIDE + dy)) n++
+      }
+    }
+    neighbor[i] = n > 255 ? 255 : n
+  }
   st.gxs = gxs
   st.gys = gys
   st.sumX = sumX
   st.sumY = sumY
   st.hits = hits
   st.misses = misses
+  st.neighbor = neighbor
   st.index = index
   st.count = w
+  st.painted = new Int8Array(cap).fill(-1)
+  st.dirtyFlag = new Uint8Array(cap)
+  st.dirty = []
+  st.bmpDirtyAll = true
 }
 
 function appendCloudFrame(st, f, idx) {
@@ -849,7 +1238,9 @@ function appendCloudFrame(st, f, idx) {
   const stt = Math.sin(lth)
   const cosRel = f.cosRel
   const sinRel = f.sinRel
-  for (let j = 0; j < nb; j++) {
+  // 高线束扫描仪降低点云射线密度，墙格仍会被多帧重复命中
+  const beamStride = nb > 2000 ? 3 : 1
+  for (let j = 0; j < nb; j += beamStride) {
     const d = beams[base + j]
     if (!d || d >= INVALID_DIST) continue
     const tol = d > 2000 ? d * 0.12 : 300
@@ -874,7 +1265,12 @@ function appendCloudFrame(st, f, idx) {
 function resetCloudState(st) {
   st.count = 0
   st.index.clear()
-  st.cellSize = CLOUD_BASE_CELL
+  st.neighbor.fill(0)
+  st.painted.fill(-1)
+  st.dirtyFlag.fill(0)
+  st.dirty.length = 0
+  st.bmpDirtyAll = true
+  st.cellSize = cloudSettings.cellSize
   st.endIdx = -1
 }
 
@@ -882,7 +1278,7 @@ function rebuildCloud(st, f, endIdx) {
   resetCloudState(st)
   if (endIdx < 0) return
   const totalRays = (endIdx + 1) * f.meta.beams
-  const frameStep = Math.max(1, Math.ceil(totalRays / CLOUD_REBUILD_RAYS))
+  const frameStep = Math.max(1, Math.ceil(totalRays / cloudSettings.rebuildRays))
   for (let i = 0; i <= endIdx; i += frameStep) {
     appendCloudFrame(st, f, i)
   }
@@ -890,7 +1286,7 @@ function rebuildCloud(st, f, endIdx) {
 }
 
 function updateCloud(t) {
-  for (const f of loadedFiles.value) {
+  for (const f of activeFiles.value) {
     const rel = t - f.startMs
     let target = -1
     if (rel >= 0) {
@@ -913,55 +1309,131 @@ function updateCloud(t) {
     ) {
       rebuildCloud(st, f, target)
     } else if (target > st.endIdx) {
-      for (let i = st.endIdx + 1; i <= target; i++) appendCloudFrame(st, f, i)
+      const gap = target - st.endIdx
+      const stride = gap > 8 ? Math.ceil(gap / 8) : 1
+      for (let i = st.endIdx + stride; i < target; i += stride) {
+        appendCloudFrame(st, f, i)
+      }
+      appendCloudFrame(st, f, target)
       st.endIdx = target
     }
   }
 }
 
+function ensureCloudBitmap(st, f) {
+  const cs = st.cellSize
+  // 固定世界像素：取与占用格大小对齐的公约数，保证格边界落在像素边界上
+  let pixMm = gcdInt(cloudSettings.pixelSize, cs)
+  const b = f.meta && f.meta.bounds
+  let bx0, by0, bx1, by1
+  if (Array.isArray(b) && b.length === 4 && b[2] > b[0] && b[3] > b[1]) {
+    bx0 = b[0]
+    by0 = b[1]
+    bx1 = b[2]
+    by1 = b[3]
+  } else {
+    bx0 = -10000
+    by0 = -10000
+    bx1 = 10000
+    by1 = 10000
+  }
+  const pad = 2000
+  bx0 -= pad
+  by0 -= pad
+  bx1 += pad
+  by1 += pad
+  let x0, y0, x1, y1, w, h
+  for (;;) {
+    x0 = Math.floor(bx0 / pixMm) * pixMm
+    y0 = Math.floor(by0 / pixMm) * pixMm
+    x1 = Math.ceil(bx1 / pixMm) * pixMm
+    y1 = Math.ceil(by1 / pixMm) * pixMm
+    w = Math.max(1, Math.round((x1 - x0) / pixMm))
+    h = Math.max(1, Math.round((y1 - y0) / pixMm))
+    if (w * h <= CLOUD_MAX_BITMAP_PIXELS || pixMm >= cs) break
+    const doubled = pixMm * 2
+    pixMm = doubled <= cs && cs % doubled === 0 ? doubled : cs
+  }
+  if (!st.bmpCanvas) {
+    st.bmpCanvas = document.createElement('canvas')
+    st.bmpCtx = st.bmpCanvas.getContext('2d')
+  }
+  if (
+    st.bmpW !== w ||
+    st.bmpH !== h ||
+    st.bmpPixMm !== pixMm ||
+    st.bmpX0 !== x0 ||
+    st.bmpY1 !== y1
+  ) {
+    st.bmpW = w
+    st.bmpH = h
+    st.bmpPixMm = pixMm
+    st.bmpX0 = x0
+    st.bmpY1 = y1
+    st.bmpCanvas.width = w
+    st.bmpCanvas.height = h
+    st.bmpDirtyAll = true
+  }
+  st.color = f.color
+  if (st.bmpDirtyAll) {
+    st.bmpCtx.clearRect(0, 0, w, h)
+    st.painted.fill(-1)
+    st.dirtyFlag.fill(0)
+    st.dirty.length = 0
+    for (let i = 0; i < st.count; i++) {
+      const bucket = cloudBucket(st, i)
+      st.painted[i] = bucket
+      if (bucket >= 0) paintCloudCell(st, i, bucket)
+    }
+    st.bmpDirtyAll = false
+  }
+}
+
+function paintCloudCell(st, i, bucket) {
+  const cs = st.cellSize
+  const pix = st.bmpPixMm
+  const size = Math.max(1, Math.round(cs / pix))
+  const col = Math.floor((st.gxs[i] * cs - st.bmpX0) / pix)
+  const row = Math.floor((st.bmpY1 - (st.gys[i] + 1) * cs) / pix)
+  if (col < 0 || row < 0 || col + size > st.bmpW || row + size > st.bmpH) return
+  const c = st.bmpCtx
+  c.clearRect(col, row, size, size)
+  if (bucket >= 0) {
+    c.fillStyle = withAlpha(
+      st.color,
+      Math.min(1, CLOUD_ALPHAS[bucket] * cloudSettings.opacity),
+    )
+    c.fillRect(col, row, size, size)
+  }
+}
+
 function drawCloud(ctx) {
-  const hw = W / 2
-  const hh = H / 2
-  const ppm = vp.pxPerMm
-  const cx = vp.cx
-  const cy = vp.cy
-  const r = 1.35
-  const alphas = [0.25, 0.5, 0.8]
-  for (const f of loadedFiles.value) {
+  for (const f of activeFiles.value) {
     const st = cloudStates.get(f.id)
     if (!st || st.count < 1) continue
-    const paths = [new Path2D(), new Path2D(), new Path2D()]
-    const seen = [new Set(), new Set(), new Set()]
-    const sumX = st.sumX
-    const sumY = st.sumY
-    const hits = st.hits
-    const misses = st.misses
-    const n = st.count
-    for (let i = 0; i < n; i++) {
-      const h = hits[i]
-      // 只保留随时间反复命中过的格点，一次性杂点直接丢弃
-      if (h < 2) continue
-      const miss = misses[i]
-      // 被激光射线多次穿过说明是空闲区域/动态物体，不算轮廓
-      if (miss >= h) continue
-      const conf = h / (h + miss)
-      const x = sumX[i] / h
-      const y = sumY[i] / h
-      const sx = hw + (x - cx) * ppm
-      if (sx < -4 || sx > W + 4) continue
-      const sy = hh - (y - cy) * ppm
-      if (sy < -4 || sy > H + 4) continue
-      const bucket = conf >= 0.85 ? 2 : conf >= 0.65 ? 1 : 0
-      // 屏幕空间聚类合并：2px 内只保留一个代表点
-      const pixKey = ((Math.floor(sx / 2) + 4096) << 14) | (Math.floor(sy / 2) + 4096)
-      if (seen[bucket].has(pixKey)) continue
-      seen[bucket].add(pixKey)
-      paths[bucket].rect(sx - r, sy - r, r * 2, r * 2)
+    ensureCloudBitmap(st, f)
+    if (st.dirty.length) {
+      for (let k = 0; k < st.dirty.length; k++) {
+        const i = st.dirty[k]
+        st.dirtyFlag[i] = 0
+        if (i >= st.count) continue
+        const bucket = cloudBucket(st, i)
+        if (bucket === st.painted[i]) continue
+        st.painted[i] = bucket
+        paintCloudCell(st, i, bucket)
+      }
+      st.dirty.length = 0
     }
-    for (let k = 0; k < 3; k++) {
-      ctx.fillStyle = withAlpha(f.color, alphas[k])
-      ctx.fill(paths[k])
-    }
+    const [sx, sy] = vp.worldToScreen(st.bmpX0, st.bmpY1)
+    const dw = st.bmpW * st.bmpPixMm * vp.pxPerMm
+    const dh = st.bmpH * st.bmpPixMm * vp.pxPerMm
+    if (dw <= 0 || dh <= 0) continue
+    if (sx > W || sy > H || sx + dw < 0 || sy + dh < 0) continue
+    ctx.save()
+    // 固定世界像素栅格（20mm/像素，与地图栅格一致），仅随视角整体缩放
+    ctx.imageSmoothingEnabled = st.bmpPixMm * vp.pxPerMm * dpr < 1
+    ctx.drawImage(st.bmpCanvas, sx, sy, dw, dh)
+    ctx.restore()
   }
 }
 
@@ -975,7 +1447,7 @@ function render() {
   const t = curMs.value
   const active = new Map()
   let primaryPose = null
-  for (const f of loadedFiles.value) {
+  for (const f of activeFiles.value) {
     const idx = frameAt(f, t)
     if (idx >= 0) {
       active.set(f.id, idx)
@@ -997,7 +1469,7 @@ function render() {
     if (img) vp.drawMapImage(ctx, img, props.info.world, IMAGE_SCALE, 1)
   }
 
-  for (const f of loadedFiles.value) {
+  for (const f of activeFiles.value) {
     if (!f.meta.pose_valid) continue
     if (showFullPath.value) {
       drawPosePath(ctx, f, f.meta.frames - 1, withAlpha(f.color, 0.16), 1)
@@ -1017,7 +1489,23 @@ function render() {
   }
 
   const rows = []
+  const multi = loadedFiles.value.length > 1
+  const activeIds = new Set(activeFiles.value.map((f) => f.id))
   for (const f of loadedFiles.value) {
+    if (!activeIds.has(f.id)) {
+      rows.push({
+        id: f.id,
+        name: f.name,
+        color: f.color,
+        active: false,
+        frames: f.meta.frames,
+        beams: f.meta.beams,
+        poseValid: f.meta.pose_valid,
+        status: '已隐藏',
+        clickable: multi,
+      })
+      continue
+    }
     const idx = active.get(f.id)
     if (idx === undefined) {
       rows.push({
@@ -1029,6 +1517,7 @@ function render() {
         beams: f.meta.beams,
         poseValid: f.meta.pose_valid,
         status: t < f.startMs ? '未开始' : '已结束',
+        clickable: multi,
       })
       continue
     }
@@ -1055,6 +1544,7 @@ function render() {
       poseValid: f.meta.pose_valid,
       pose,
       valid: res.valid,
+      clickable: multi,
     })
   }
   hudRows.value = rows
@@ -1069,8 +1559,8 @@ function tick(now) {
   const tl = timeline.value
   if (playing.value && tl.duration > 0) {
     let next = curMs.value + dt * speed.value
-    if (next >= tl.end) {
-      next = tl.end
+    if (next >= playEnd.value) {
+      next = playEnd.value
       playing.value = false
     }
     curMs.value = next
@@ -1087,9 +1577,11 @@ function tick(now) {
 }
 
 function togglePlay() {
-  if (!loadedFiles.value.length || timeline.value.duration <= 0) return
-  if (!playing.value && curMs.value >= timeline.value.end - 1) {
-    curMs.value = timeline.value.start
+  if (!activeFiles.value.length || playEnd.value <= playStart.value) return
+  if (!playing.value && curMs.value >= playEnd.value - 1) {
+    curMs.value = playStart.value
+  } else if (!playing.value && curMs.value < playStart.value) {
+    curMs.value = playStart.value
   }
   playing.value = !playing.value
   lastSig = null
@@ -1107,7 +1599,7 @@ function onSeek(e) {
 
 function locateRobot() {
   let p = null
-  for (const f of loadedFiles.value) {
+  for (const f of activeFiles.value) {
     if (!f.meta.pose_valid) continue
     const idx = frameAt(f, curMs.value)
     p = getPose(f, idx >= 0 ? idx : 0)
@@ -1120,7 +1612,7 @@ function locateRobot() {
 }
 
 function fitData(silent = false) {
-  const fs = loadedFiles.value
+  const fs = activeFiles.value
   let x0 = Infinity
   let y0 = Infinity
   let x1 = -Infinity
@@ -1241,7 +1733,10 @@ function onKeydown(e) {
     e.preventDefault()
     const step = e.shiftKey ? 1000 : 100
     const delta = e.code === 'ArrowRight' ? step : -step
-    curMs.value = Math.max(tl.start, Math.min(tl.end, curMs.value + delta))
+    curMs.value = Math.max(
+      playStart.value,
+      Math.min(playEnd.value, curMs.value + delta),
+    )
     playing.value = false
     lastSig = null
     dirty = true
@@ -1275,7 +1770,7 @@ let ro = null
 
 watch(follow, (v) => {
   if (v) {
-    for (const f of loadedFiles.value) {
+    for (const f of activeFiles.value) {
       if (!f.meta.pose_valid) continue
       const idx = frameAt(f, curMs.value)
       const p = getPose(f, idx >= 0 ? idx : 0)
@@ -1297,6 +1792,18 @@ watch(showCloud, (v) => {
   dirty = true
 })
 
+watch(soloId, (id) => {
+  if (id) {
+    const f = loadedFiles.value.find((x) => x.id === id)
+    if (f && (curMs.value < f.startMs || curMs.value > f.endMs)) {
+      curMs.value = f.startMs
+      playing.value = false
+    }
+  }
+  lastSig = null
+  dirty = true
+})
+
 watch(
   () => props.hkId,
   () => {
@@ -1305,7 +1812,7 @@ watch(
       ensureBaseImage()
     }
     if (!showMapTouched.value) {
-      showMap.value = !!props.hkId && timeline.value.hasPose && loadedFiles.value.length > 0
+      showMap.value = !!props.hkId && activeHasPose.value && loadedFiles.value.length > 0
     }
     dirty = true
   },
@@ -1498,6 +2005,26 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  border-radius: 5px;
+}
+
+.hud-row.clickable {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 0 4px;
+  margin: 0 -4px;
+}
+
+.hud-row.clickable:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.hud-row.selected {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.hud-row.dim {
+  opacity: 0.45;
 }
 
 .dot {
@@ -1627,16 +2154,6 @@ onBeforeUnmount(() => {
   border-color: #2f6fc0;
 }
 
-.btn.locate {
-  background: #1e5a46;
-  border-color: #2f8a6c;
-  color: #e6fff5;
-}
-
-.btn.locate:hover:not(:disabled) {
-  background: #27725a;
-}
-
 .sel {
   background: #2a3140;
   color: #e8edf5;
@@ -1645,9 +2162,74 @@ onBeforeUnmount(() => {
   padding: 4px 6px;
 }
 
+.timeline {
+  flex: 1 1 220px;
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tl-bar {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: #1c212c;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.tl-bar.disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.tl-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 3px;
+  border-radius: 3px;
+  opacity: 0.42;
+  transition: opacity 0.12s ease;
+  cursor: pointer;
+}
+
+.tl-seg:hover {
+  opacity: 0.8;
+}
+
+.tl-seg.current {
+  opacity: 1;
+}
+
+.tl-seg.selected {
+  opacity: 1;
+  box-shadow: inset 0 0 0 2px #ffffff;
+}
+
+.tl-seg.dim {
+  opacity: 0.16;
+}
+
+.tl-seg.dim:hover {
+  opacity: 0.45;
+}
+
+.tl-cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #ffffff;
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+}
+
 .seek {
-  flex: 1 1 200px;
-  min-width: 140px;
+  width: 100%;
+  margin: 0;
   accent-color: #4cc9f0;
 }
 
@@ -1669,6 +2251,89 @@ onBeforeUnmount(() => {
   gap: 4px;
   color: #c3cbd8;
   white-space: nowrap;
+}
+
+.cloud-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13px;
+}
+
+.cs-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 18px;
+}
+
+.cs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cs-field > span {
+  font-size: 12.5px;
+  opacity: 0.75;
+}
+
+.cs-field input[type='range'] {
+  width: 100%;
+  accent-color: #18a058;
+}
+
+.cs-field b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.cs-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  align-self: end;
+  padding-bottom: 6px;
+}
+
+.cs-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cs-note {
+  font-size: 11.5px;
+  opacity: 0.65;
+}
+
+.cs-help {
+  border-top: 1px solid rgba(127, 127, 127, 0.25);
+  padding-top: 10px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  opacity: 0.88;
+}
+
+.cs-help-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.cs-help ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+@media (max-width: 560px) {
+  .cs-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .drop-mask {
