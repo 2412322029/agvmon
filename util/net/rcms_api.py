@@ -38,6 +38,7 @@ class RcmsApi:
         self.maplinedata = {}
         self.maplist = None
         self.alarmtype = {}
+        self.amrstatus = []
         self.devicelist = {}
         self.displaytype = {}
 
@@ -56,6 +57,7 @@ class RcmsApi:
             p.mkdir()
         for k in [
             "alarmtype",
+            "amrstatus",
             "devicelist",
             "displaytype",
             "rabbitmqdata",
@@ -177,6 +179,27 @@ class RcmsApi:
         ]
         return method, ""
 
+    def find_map_arguments(self):
+        """
+        查找地图参数（RCS 4.x mapArguments），写入当前项目缓存
+        """
+        method = "findMapArguments"
+        from util.codec.map_arguments import save_map_arguments
+
+        save_map_arguments(self.api4.find_map_arguments())
+        return method, ""
+
+    def find_amr_status_defs(self):
+        """
+        查找 AMR 状态映射表（RCS 4.x amrStatus/page），写入当前项目缓存
+        """
+        method = "findAmrStatusDefs"
+        from util.codec.dataparse import save_project_amr_status_defs
+
+        self.amrstatus = self.api4.find_amr_status_defs()
+        save_project_amr_status_defs(self.amrstatus)
+        return method, ""
+
     def get_map_data_info(self, map_code: str):
         """
         获取地图数据信息（RCS 4.x elcMap/mapInfo）
@@ -262,7 +285,19 @@ class RcmsApi:
         logger.info("7. 获取报警类型列表...")
         self.find_alarm_typ_list()
 
-        logger.info("8. 获取消息队列参数（4.x 使用 EXMQ）...")
+        logger.info("8. 获取 AMR 状态映射...")
+        try:
+            self.find_amr_status_defs()
+        except Exception as exc:
+            logger.warning("获取 AMR 状态映射失败，继续使用默认映射: %s", exc)
+
+        logger.info("9. 获取地图参数...")
+        try:
+            self.find_map_arguments()
+        except Exception as exc:
+            logger.warning("获取地图参数失败，属性显示继续使用内置字段名: %s", exc)
+
+        logger.info("10. 获取消息队列参数（4.x 使用 EXMQ）...")
         self.get_rabbit_mq_param()
 
         logger.info("自动设置动态配置完成！")

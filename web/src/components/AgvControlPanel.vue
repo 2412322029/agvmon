@@ -1,28 +1,32 @@
 <template>
   <div :class="['agvctl-page', { 'agvctl-embedded': embedded, 'agvctl-connected': isConnected }]">
-    <!-- 顶部说明 -->
+    <!-- 顶部栏 -->
     <n-card size="small" :bordered="false" class="head-card">
       <div class="head" :class="{ compact: embedded }">
         <div v-if="!embedded" class="head-text">
-          <h2 class="title">AGV 控制</h2>
-          <p class="desc">
-            RoboLink 协议直连控制（新协议 TLS 9002 / 旧协议 9000+8060），默认账号读取
-            <code>[agv_control]</code>，状态、心跳与指令应答实时反馈。
-          </p>
+          <div class="title-row">
+            <h2 class="title">AGV 控制</h2>
+            <n-popover trigger="click" placement="bottom-start">
+              <template #trigger>
+                <button type="button" class="help-btn" aria-label="使用说明">?</button>
+              </template>
+              <div class="help-content">{{ helpText }}</div>
+            </n-popover>
+          </div>
         </div>
         <n-space align="center" size="small" :class="{ 'embedded-tags': embedded }">
+          <n-popover v-if="embedded" trigger="click" placement="bottom-start">
+            <template #trigger>
+              <button type="button" class="help-btn" aria-label="使用说明">?</button>
+            </template>
+            <div class="help-content">{{ helpText }}</div>
+          </n-popover>
           <n-tag :type="wsTagType" size="small" :bordered="false">{{ wsLabel }}</n-tag>
           <n-tag v-if="activeSession" :type="stateTagType" size="small" :bordered="false">
             {{ stateLabel }}
           </n-tag>
           <n-button size="small" :loading="loadingSessions" @click="loadSessions">刷新会话</n-button>
         </n-space>
-      </div>
-      <div class="safety-strip" :class="{ compact: embedded }" title="请确认急停触手可及，空载低速调试；松开/失焦/断网会自动停止运动">
-        <span class="safety-mark">!</span>
-        <span class="safety-text">
-          安全提示：急停可达，空载低速调试；松开/失焦/断网自动停止运动。
-        </span>
       </div>
     </n-card>
 
@@ -65,7 +69,7 @@
               <n-select
                 v-model:value="selectedVehicleKey"
                 :options="vehicleOptions"
-                placeholder="按车号选择（自动填入 IP 与连接名称）"
+                placeholder="按车号选择（自动填入 IP）"
                 @update:value="applyVehicleSelect"
               />
             </n-form-item>
@@ -76,9 +80,6 @@
                 clearable
                 @keyup.enter="connectNew"
               />
-            </n-form-item>
-            <n-form-item label="连接名称">
-              <n-input v-model:value="form.name" placeholder="车号 / 名称（默认使用 IP）" clearable />
             </n-form-item>
             <n-form-item label="协议">
               <n-select v-model:value="form.protocol" :options="protocolOptions" />
@@ -179,7 +180,7 @@
           >
             <div class="session-row">
               <n-tag :type="stateType(s.state)" size="tiny" :bordered="false">{{ stateLabelOf(s.state) }}</n-tag>
-              <span class="session-name" :title="s.host">{{ s.name || s.host }}</span>
+              <span class="session-name" :title="s.host">{{ s.info?.robot_id || s.name || s.host }}</span>
               <n-button text size="tiny" type="error" @click.stop="deleteSession(s)">删除</n-button>
             </div>
             <div class="session-meta">
@@ -214,6 +215,12 @@
               {{ collapsedPanels.info ? '展开' : '收起' }}<span class="toggle-arrow">{{ collapsedPanels.info ? '▾' : '▴' }}</span>
             </button>
           </template>
+          <div v-if="capabilityGroups.length" class="capability-groups">
+            <div v-for="group in capabilityGroups" :key="group.name" class="capability-row">
+              <span class="capability-name">{{ group.name }}</span>
+              <span class="capability-items" :title="group.items.join('、')">{{ group.items.join(' / ') }}</span>
+            </div>
+          </div>
           <div class="kv-grid">
             <div v-for="row in infoRows" :key="row[0]" class="kv-row">
               <span class="kv-key">{{ row[0] }}</span>
@@ -228,14 +235,23 @@
         <n-card size="small" :bordered="false" :class="['panel-card', 'control-card', panelCardClass('control')]">
           <template #header>
             <div class="panel-head">
-              <span class="panel-name">{{ activeSession ? activeSession.name : '控制面板' }}</span>
-              <span class="panel-meta">
-                <template v-if="activeSession">
-                  {{ activeSession.protocol_label || activeSession.phase }}
-                  <template v-if="activeSession.connected_at"> · 连接于 {{ shortTime(activeSession.connected_at) }}</template>
-                </template>
-                <template v-else>请先在左侧连接小车</template>
-              </span>
+              <div class="panel-title-row">
+                <span class="panel-name">{{ activeSession ? carOverview.robotId || activeSession.name || activeSession.host : '控制面板' }}</span>
+                <n-popover v-if="activeSession" trigger="click" placement="bottom-start">
+                  <template #trigger>
+                    <button type="button" class="help-btn" aria-label="连接信息">?</button>
+                  </template>
+                  <div class="help-content panel-conn-info">
+                    <div>主机：{{ activeSession.host }}</div>
+                    <div>协议：{{ activeSession.protocol_label || activeSession.phase || '未协商' }}</div>
+                    <div v-if="activeSession.connected_at">
+                      连接于：{{ activeSession.connected_at }}
+                    </div>
+                    <div v-if="activeSession.last_rx_at">最近接收：{{ activeSession.last_rx_at }}</div>
+                  </div>
+                </n-popover>
+              </div>
+              <span v-if="!activeSession" class="panel-meta">请先在左侧连接小车</span>
             </div>
           </template>
           <template #header-extra>
@@ -246,10 +262,16 @@
                   :type="stale ? 'warning' : 'success'"
                   size="small"
                   :bordered="false"
+                  class="status-tag heartbeat-tag"
                 >
                   心跳{{ heartbeatText }}
                 </n-tag>
-                <n-tag :type="motionActive ? 'success' : 'default'" size="small" :bordered="false">
+                <n-tag
+                  :type="motionActive ? 'success' : 'default'"
+                  size="small"
+                  :bordered="false"
+                  class="status-tag motion-tag"
+                >
                   {{ motionActive ? '运动中' : '静止' }}
                 </n-tag>
               </n-space>
@@ -258,6 +280,84 @@
               </button>
             </div>
           </template>
+
+          <!-- 小车状态（同一面板顶部，操作时同屏可见） -->
+          <div v-if="activeSession" class="vs-section">
+            <div class="vs-section-head">
+              <span class="section-label">小车状态</span>
+              <n-tag
+                size="tiny"
+                :bordered="false"
+                :type="!isConnected ? 'default' : snapshot?.stale ? 'warning' : 'success'"
+              >
+                {{ !isConnected ? stateLabel : snapshot?.stale ? '数据延迟' : '状态实时' }}
+              </n-tag>
+              <span class="vs-head-id">
+                <span class="vs-robot-id">{{ carOverview.robotId || '未识别车号' }}</span>
+                <span v-if="carOverview.agvType" class="vs-model">{{ carOverview.agvType }}</span>
+                <span v-if="carOverview.prodNo" class="vs-serial">{{ carOverview.prodNo }}</span>
+              </span>
+            </div>
+            <div class="vs-dashboard">
+              <div class="vs-tiles">
+                <div class="vs-tile vs-battery-tile">
+                  <div class="vs-ring-wrap">
+                    <svg class="vs-ring" viewBox="0 0 64 64" aria-hidden="true">
+                      <circle class="vs-ring-bg" cx="32" cy="32" r="26" />
+                      <circle
+                        class="vs-ring-fg"
+                        :class="`tone-${batteryInfo.tone}`"
+                        cx="32"
+                        cy="32"
+                        r="26"
+                        :stroke-dasharray="`${batteryInfo.dash} ${RING_CIRCUMFERENCE}`"
+                      />
+                    </svg>
+                    <span class="vs-ring-text">{{ batteryInfo.text }}</span>
+                  </div>
+                  <div class="vs-tile-label">电量</div>
+                </div>
+                <div class="vs-tile vs-state-tile">
+                  <div class="vs-tile-label">状态信息</div>
+                  <div class="vs-badges">
+                    <n-tag
+                      v-for="chip in statusChips"
+                      :key="chip.key"
+                      size="small"
+                      :bordered="false"
+                      :type="chip.type || 'default'"
+                    >
+                      <span v-if="chip.label" class="chip-label">{{ chip.label }}</span>{{ chip.value }}
+                    </n-tag>
+                  </div>
+                </div>
+                <div class="vs-tile vs-info-tile vs-ip-tile">
+                  <div class="vs-tile-label">IP</div>
+                  <div class="vs-main-value mono">{{ carOverview.ip || '—' }}</div>
+                  <div class="vs-sub-value mono">本机 {{ carOverview.localIp || '—' }}</div>
+                </div>
+                <div
+                  class="vs-tile vs-info-tile vs-version-tile"
+                  :class="{ expanded: versionExpanded }"
+                  role="button"
+                  tabindex="0"
+                  :aria-expanded="versionExpanded"
+                  title="点击展开/折叠版本信息"
+                  @click="versionExpanded = !versionExpanded"
+                  @keydown.enter.prevent="versionExpanded = !versionExpanded"
+                  @keydown.space.prevent="versionExpanded = !versionExpanded"
+                >
+                  <div class="vs-tile-label">
+                    版本信息<span class="vs-fold-arrow">{{ versionExpanded ? '▴' : '▾' }}</span>
+                  </div>
+                  <template v-if="versionExpanded">
+                    <div class="vs-main-value" :title="versionInfo.primary">{{ versionInfo.primary }}</div>
+                    <div class="vs-sub-value" :title="versionInfo.secondary">{{ versionInfo.secondary }}</div>
+                  </template>
+                </div>
+              </div>
+              </div>
+          </div>
 
           <div :class="['control-body', { 'control-disabled': !isConnected }]">
             <!-- 速度 -->
@@ -276,7 +376,110 @@
               </span>
             </div>
 
-            <!-- 急停 / 停止 -->
+            <!-- 方向按钮 + 旋转 -->
+            <div class="drive-area drive-panel">
+              <div class="joystick-wrap">
+                <div class="move-pad">
+                  <span class="move-spacer"></span>
+                  <n-button
+                    size="large"
+                    class="move-btn"
+                    :class="{ 'move-active': moveState.forward }"
+                    :disabled="!isConnected"
+                    @pointerdown="onMoveDown('forward', $event)"
+                    @pointerup="onMoveEnd('forward', $event)"
+                    @pointerleave="onMoveEnd('forward', $event)"
+                    @pointercancel="onMoveEnd('forward', $event)"
+                    @lostpointercapture="onMoveEnd('forward', $event)"
+                    @contextmenu.prevent
+                  >
+                    前进
+                  </n-button>
+                  <span class="move-spacer"></span>
+                  <n-button
+                    size="large"
+                    class="move-btn"
+                    :class="{ 'move-active': moveState.left }"
+                    :disabled="!isConnected"
+                    @pointerdown="onMoveDown('left', $event)"
+                    @pointerup="onMoveEnd('left', $event)"
+                    @pointerleave="onMoveEnd('left', $event)"
+                    @pointercancel="onMoveEnd('left', $event)"
+                    @lostpointercapture="onMoveEnd('left', $event)"
+                    @contextmenu.prevent
+                  >
+                    左移
+                  </n-button>
+                  <div class="move-center">平移</div>
+                  <n-button
+                    size="large"
+                    class="move-btn"
+                    :class="{ 'move-active': moveState.right }"
+                    :disabled="!isConnected"
+                    @pointerdown="onMoveDown('right', $event)"
+                    @pointerup="onMoveEnd('right', $event)"
+                    @pointerleave="onMoveEnd('right', $event)"
+                    @pointercancel="onMoveEnd('right', $event)"
+                    @lostpointercapture="onMoveEnd('right', $event)"
+                    @contextmenu.prevent
+                  >
+                    右移
+                  </n-button>
+                  <span class="move-spacer"></span>
+                  <n-button
+                    size="large"
+                    class="move-btn"
+                    :class="{ 'move-active': moveState.backward }"
+                    :disabled="!isConnected"
+                    @pointerdown="onMoveDown('backward', $event)"
+                    @pointerup="onMoveEnd('backward', $event)"
+                    @pointerleave="onMoveEnd('backward', $event)"
+                    @pointercancel="onMoveEnd('backward', $event)"
+                    @lostpointercapture="onMoveEnd('backward', $event)"
+                    @contextmenu.prevent
+                  >
+                    后退
+                  </n-button>
+                  <span class="move-spacer"></span>
+                </div>
+                <div class="joy-hint">按住移动，松开停止</div>
+              </div>
+
+              <div class="rotate-area">
+                <span class="section-label">原地旋转</span>
+                <div class="rotate-buttons">
+                  <n-button
+                    size="large"
+                    class="rot-btn"
+                    :disabled="!isConnected"
+                    @pointerdown="onRotateDown(-1, $event)"
+                    @pointerup="onRotateEnd"
+                    @pointerleave="onRotateEnd"
+                    @pointercancel="onRotateEnd"
+                    @lostpointercapture="onRotateEnd"
+                    @contextmenu.prevent
+                  >
+                    ⟲ 左转
+                  </n-button>
+                  <n-button
+                    size="large"
+                    class="rot-btn"
+                    :disabled="!isConnected"
+                    @pointerdown="onRotateDown(1, $event)"
+                    @pointerup="onRotateEnd"
+                    @pointerleave="onRotateEnd"
+                    @pointercancel="onRotateEnd"
+                    @lostpointercapture="onRotateEnd"
+                    @contextmenu.prevent
+                  >
+                    右转 ⟳
+                  </n-button>
+                </div>
+                <div class="joy-hint">按住旋转，松开停止</div>
+              </div>
+            </div>
+
+            <!-- 急停 / 停止（摇杆下方） -->
             <div class="stop-row">
               <n-popconfirm
                 positive-text="确认急停"
@@ -310,84 +513,71 @@
               </span>
             </div>
 
-            <!-- 摇杆 + 旋转 -->
-            <div class="drive-area drive-panel">
-              <div class="joystick-wrap">
-                <div
-                  ref="joyBase"
-                  :class="['joystick', { 'joy-active': joyActive, 'joy-disabled': !isConnected }]"
-                  @pointerdown="onJoyDown"
-                  @pointermove="onJoyMove"
-                  @pointerup="onJoyUp"
-                  @pointercancel="onJoyUp"
-                  @lostpointercapture="onJoyUp"
-                >
-                  <div class="joy-ring"></div>
-                  <div class="joy-cross-h"></div>
-                  <div class="joy-cross-v"></div>
-                  <div
-                    class="joy-knob"
-                    :style="{ transform: `translate(${joyPos.x}px, ${joyPos.y}px)` }"
-                  ></div>
-                  <span class="joy-label top">前进</span>
-                  <span class="joy-label bottom">后退</span>
-                  <span class="joy-label left">左移</span>
-                  <span class="joy-label right">右移</span>
-                </div>
-                <div class="joy-hint">按住拖动控制平移，松开自动停止</div>
-              </div>
-
-              <div class="rotate-area">
-                <span class="section-label">原地旋转</span>
-                <div class="rotate-buttons">
-                  <n-button
-                    size="large"
-                    class="rot-btn"
-                    :disabled="!isConnected"
-                    @pointerdown="onRotateDown(-1, $event)"
-                    @pointerup="onRotateEnd"
-                    @pointerleave="onRotateEnd"
-                    @pointercancel="onRotateEnd"
-                    @contextmenu.prevent
-                  >
-                    ⟲ 左转
-                  </n-button>
-                  <n-button
-                    size="large"
-                    class="rot-btn"
-                    :disabled="!isConnected"
-                    @pointerdown="onRotateDown(1, $event)"
-                    @pointerup="onRotateEnd"
-                    @pointerleave="onRotateEnd"
-                    @pointercancel="onRotateEnd"
-                    @contextmenu.prevent
-                  >
-                    右转 ⟳
-                  </n-button>
-                </div>
-                <div class="joy-hint">按住旋转，松开停止</div>
-              </div>
-            </div>
-
             <n-divider style="margin: 10px 0" />
 
             <!-- 动作按钮 -->
             <div class="actions-area">
               <span class="section-label">动作控制</span>
-              <div class="action-grid">
-                <n-button
-                  v-for="act in actionButtons"
-                  :key="act.action"
-                  size="small"
-                  secondary
-                  :type="act.type"
-                  :disabled="!isConnected"
-                  :loading="busy[act.action]"
-                  @click="runAction(act.action)"
-                >
-                  {{ act.label }}
-                </n-button>
+              <div v-if="dynamicCapGroups.length" class="cap-groups">
+                <div v-for="group in dynamicCapGroups" :key="group.name" class="cap-group">
+                  <div class="cap-group-title">{{ group.name }}</div>
+                  <div class="cap-sections">
+                    <div v-for="section in group.sections" :key="section.key" class="cap-section">
+                      <div v-if="section.title" class="cap-section-title">{{ section.title }}</div>
+                      <div v-for="edit in section.edits" :key="edit.id" class="cap-edit-row">
+                        <span class="cap-edit-label" :title="edit.tips">{{ edit.name }}</span>
+                        <n-input-number
+                          v-model:value="capEditValues[edit.id]"
+                          size="small"
+                          :min="edit.min ?? undefined"
+                          :max="edit.max ?? undefined"
+                          :placeholder="edit.tips || '数值'"
+                          :title="edit.tips"
+                          class="cap-edit-input"
+                        />
+                      </div>
+                      <div v-if="section.buttons.length" class="cap-button-row">
+                        <n-button
+                          v-for="btn in section.buttons"
+                          :key="btn.id"
+                          size="tiny"
+                          secondary
+                          :type="actionButtonType(btn)"
+                          :disabled="!isConnected"
+                          :loading="busy[`cap:${btn.id}`]"
+                          @click="runDynamicAction(btn)"
+                          @pointerdown="onDynamicHoldStart(btn, $event)"
+                          @pointerup="onDynamicHoldEnd"
+                          @pointerleave="onDynamicHoldEnd"
+                          @pointercancel="onDynamicHoldEnd"
+                          @contextmenu.prevent
+                        >
+                          {{ btn.name }}
+                        </n-button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
+              <template v-else>
+                <div class="action-grid">
+                  <n-button
+                    v-for="act in actionButtons"
+                    :key="act.action"
+                    size="small"
+                    secondary
+                    :type="act.type"
+                    :disabled="!isConnected"
+                    :loading="busy[act.action]"
+                    @click="runAction(act.action)"
+                  >
+                    {{ act.label }}
+                  </n-button>
+                </div>
+                <div v-if="activeSession?.protocol === 'new'" class="cap-empty-hint">
+                  未从能力模板获取到可执行动作，已显示默认动作
+                </div>
+              </template>
             </div>
 
             <!-- 最近指令反馈 -->
@@ -410,27 +600,6 @@
           </div>
         </n-card>
 
-        <!-- 遥测数据 -->
-        <n-card size="small" title="状态与遥测" :bordered="false" :class="['telemetry-card', panelCardClass('telemetry')]">
-          <template #header-extra>
-            <div class="header-extra-row">
-              <n-text depth="3" class="hint">
-                {{ activeSession ? `最近接收 ${activeSession.last_rx_age != null ? activeSession.last_rx_age.toFixed(1) + 's 前' : '—'}` : '未连接' }}
-              </n-text>
-              <button type="button" class="panel-toggle" @click="togglePanel('telemetry')">
-                {{ collapsedPanels.telemetry ? '展开' : '收起' }}<span class="toggle-arrow">{{ collapsedPanels.telemetry ? '▾' : '▴' }}</span>
-              </button>
-            </div>
-          </template>
-          <n-empty v-if="!telemetryPanels.length" description="暂无设备数据" size="small" style="margin: 10px 0" />
-          <div v-else class="telemetry-grid">
-            <div v-for="panel in telemetryPanels" :key="panel.title" class="telemetry-panel">
-              <div class="telemetry-title">{{ panel.title }}</div>
-              <pre class="telemetry-json">{{ pretty(panel.data) }}</pre>
-            </div>
-          </div>
-        </n-card>
-
         <!-- 高级调试（折叠并排在最后） -->
         <n-card size="small" title="高级调试" :bordered="false" :class="['advanced-card', panelCardClass('advanced')]">
           <template #header-extra>
@@ -442,6 +611,19 @@
             </div>
           </template>
           <n-collapse :default-expanded-names="[]">
+            <n-collapse-item title="状态与遥测（原始数据）" name="telemetry">
+              <n-text depth="3" class="hint" style="display: block; margin-bottom: 6px">
+                {{ activeSession ? `最近接收 ${activeSession.last_rx_age != null ? activeSession.last_rx_age.toFixed(1) + 's 前' : '—'}` : '未连接' }}
+              </n-text>
+              <n-empty v-if="!telemetryPanels.length" description="暂无设备数据" size="small" style="margin: 8px 0" />
+              <div v-else class="telemetry-grid">
+                <div v-for="panel in telemetryPanels" :key="panel.title" class="telemetry-panel">
+                  <div class="telemetry-title">{{ panel.title }}</div>
+                  <pre class="telemetry-json">{{ pretty(panel.data) }}</pre>
+                </div>
+              </div>
+            </n-collapse-item>
+
             <n-collapse-item title="能力指令（新协议 msgType 3）" name="cap">
               <n-form label-placement="left" label-width="72" size="small" :show-feedback="false">
                 <n-form-item label="cmd_type">
@@ -545,34 +727,28 @@
                 发送原始帧
               </n-button>
             </n-collapse-item>
-          </n-collapse>
-        </n-card>
 
-        <!-- 日志 -->
-        <n-card size="small" :title="`事件日志（${filteredLogs.length}）`" :bordered="false" :class="['log-card', panelCardClass('log')]">
-          <template #header-extra>
-            <div class="log-tools">
-              <n-checkbox v-model:checked="showSys" size="small">系统消息</n-checkbox>
-              <n-checkbox v-model:checked="autoScroll" size="small">自动滚动</n-checkbox>
-              <n-button size="small" :disabled="!activeId" @click="clearLog">清空</n-button>
-              <button type="button" class="panel-toggle log-toggle" @click="togglePanel('log')">
-                {{ collapsedPanels.log ? '展开' : '收起' }}<span class="toggle-arrow">{{ collapsedPanels.log ? '▾' : '▴' }}</span>
-              </button>
-            </div>
-          </template>
-          <div ref="logBox" class="log-box">
-            <n-empty v-if="!filteredLogs.length" description="暂无事件" size="small" style="margin-top: 40px" />
-            <div
-              v-for="entry in filteredLogs"
-              :key="entry.seq"
-              :class="['log-entry', `log-level-${entry.level || 'info'}`, `log-dir-${entry.direction}`]"
-            >
-              <span class="log-ts">{{ entry.ts }}</span>
-              <span class="log-dir">{{ dirLabel(entry.direction) }}</span>
-              <span class="log-label">{{ entry.label }}</span>
-              <span class="log-text" :title="entry.text">{{ entry.text }}</span>
-            </div>
-          </div>
+            <n-collapse-item :title="`事件日志（${filteredLogs.length}）`" name="log">
+              <div class="log-tools">
+                <n-checkbox v-model:checked="showSys" size="small">系统消息</n-checkbox>
+                <n-checkbox v-model:checked="autoScroll" size="small">自动滚动</n-checkbox>
+                <n-button size="small" :disabled="!activeId" @click="clearLog">清空</n-button>
+              </div>
+              <div ref="logBox" class="log-box">
+                <n-empty v-if="!filteredLogs.length" description="暂无事件" size="small" style="margin-top: 40px" />
+                <div
+                  v-for="entry in filteredLogs"
+                  :key="entry.seq"
+                  :class="['log-entry', `log-level-${entry.level || 'info'}`, `log-dir-${entry.direction}`]"
+                >
+                  <span class="log-ts">{{ entry.ts }}</span>
+                  <span class="log-dir">{{ dirLabel(entry.direction) }}</span>
+                  <span class="log-label">{{ entry.label }}</span>
+                  <span class="log-text" :title="entry.text">{{ entry.text }}</span>
+                </div>
+              </div>
+            </n-collapse-item>
+          </n-collapse>
         </n-card>
       </div>
     </div>
@@ -594,6 +770,7 @@ import {
   NInput,
   NInputNumber,
   NPopconfirm,
+  NPopover,
   NSelect,
   NSlider,
   NSpace,
@@ -618,6 +795,8 @@ const emit = defineEmits(['close'])
 // ── 常量 ──
 const HISTORY_KEY = 'agv-control:history'
 const MAX_LOG_ENTRIES = 500
+const helpText =
+  'RoboLink 协议直连控制（新协议 TLS 9002 / 旧协议 9000+8060），默认账号读取 [agv_control]，状态、心跳与指令应答实时反馈。急停需触手可及，建议空载低速调试；松开、失焦或断网会自动停止运动。'
 
 const protocolOptions = [
   { label: '自动探测（推荐）', value: 'auto' },
@@ -660,6 +839,7 @@ const connectingId = ref('')
 const reconnecting = ref(false)
 const showAdvanced = ref(false)
 const speedPercent = ref(30)
+const versionExpanded = ref(false)
 const showSys = ref(true)
 const autoScroll = ref(true)
 const lastCommand = ref(null)
@@ -671,8 +851,6 @@ const collapsedPanels = reactive({
   sessions: true,
   info: true,
   control: true,
-  telemetry: true,
-  log: true,
   advanced: true,
 })
 
@@ -696,7 +874,6 @@ function onMobileMediaChange(e) {
 
 const form = reactive({
   host: '',
-  name: '',
   protocol: 'auto',
   autoReconnect: true,
   username: '',
@@ -743,20 +920,14 @@ const rawForm = reactive({
 
 const busy = reactive({})
 
-// 本地按住/摇杆状态
-const joyBase = ref(null)
-const joyActive = ref(false)
-const joyPos = reactive({ x: 0, y: 0 })
-const joyVec = reactive({ x: 0, y: 0 })
-let joyPointerId = null
-let joySendTimer = null
-let joyMoving = false
-let lastJoySend = 0
-
-let holdTimer = null
-let holdMode = ''
-let holdPayload = null
-let holdSending = false
+// 本地按住/方向按钮状态
+const moveState = reactive({ forward: false, backward: false, left: false, right: false })
+const movePointers = new Map()
+let rotatePointerId = null
+let rotDir = 0 // -1 左转 / 1 右转
+let motionTimer = null
+let motionMoving = false
+let lastMotionSend = 0
 
 let actuatorHoldTimer = null
 let actuatorHoldSending = false
@@ -791,6 +962,17 @@ const rotSpeed = computed(() => {
   const maxRot = Number(snapshot.value?.limits?.max_rot) || 200
   return Math.max(1, Math.round((maxRot * speedPercent.value) / 100))
 })
+
+const motionLeaseMs = computed(() => {
+  const configured = Number(snapshot.value?.limits?.motion_lease_ms)
+  const base = Number.isFinite(configured) && configured > 0 ? configured : 300
+  return Math.max(150, Math.min(2000, Math.round(base)))
+})
+
+const motionRenewMs = computed(() =>
+  Math.max(40, Math.min(70, Math.round(motionLeaseMs.value / 4)))
+)
+
 
 const stateLabel = computed(() => stateLabelOf(snapshot.value?.state))
 const stateTagType = computed(() => stateType(snapshot.value?.state))
@@ -913,6 +1095,7 @@ const stateBanner = computed(() => {
 const infoRows = computed(() => {
   const s = snapshot.value
   if (!s) return []
+  const o = carOverview.value
   const rows = []
   rows.push(['主机', s.host])
   rows.push(['协议', s.protocol_label || '未协商'])
@@ -920,10 +1103,18 @@ const infoRows = computed(() => {
   rows.push(['登录用户', s.username || '默认'])
   if (s.info?.local_ip) rows.push(['本机 IP', s.info.local_ip])
   if (s.info?.usr_id != null) rows.push(['usrId', s.info.usr_id])
-  if (s.info?.robot_id) rows.push(['robot_id', s.info.robot_id])
-  if (s.info?.agv_type) rows.push(['agv_type', s.info.agv_type])
+  if (o.robotId) rows.push(['robot_id', o.robotId])
+  if (o.agvType) rows.push(['agv_type', o.agvType])
+  if (o.prodNo) rows.push(['prod_no', o.prodNo])
   if (s.info?.car_type != null) rows.push(['carType', s.info.car_type])
   if (s.info?.max_speed) rows.push(['最大速度', `${s.info.max_speed} mm/s`])
+  if (o.speedLevels.length) rows.push(['速度档位', o.speedLevels.join(' · ')])
+  if (capabilityGroups.value.length) {
+    rows.push([
+      '支持控制',
+      capabilityGroups.value.map((g) => `${g.name}：${g.items.join('、')}`).join('；'),
+    ])
+  }
   if (s.connected_at) rows.push(['连接时间', s.connected_at])
   if (s.last_rx_at) rows.push(['最近接收', `${s.last_rx_at}${s.last_rx_age != null ? `（${Number(s.last_rx_age).toFixed(1)}s 前）` : ''}`])
   if (s.stats) {
@@ -933,6 +1124,750 @@ const infoRows = computed(() => {
   }
   if (s.last_error) rows.push(['最近错误', s.last_error])
   return rows
+})
+
+function parseFlag(value) {
+  if (value == null || value === '') return null
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'number') return value !== 0
+  const text = String(value).trim().toLowerCase()
+  if (!text) return null
+  if (['1', 'true', 'on', 'yes', '开', '开启', '是', '急停', '触发', '急停中'].includes(text)) return true
+  if (['0', 'false', 'off', 'no', '关', '关闭', '否', '正常', '未触发'].includes(text)) return false
+  return null
+}
+
+function asObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+}
+
+function pickField(obj, keys) {
+  for (const key of keys) {
+    const value = obj?.[key]
+    if (value !== undefined && value !== null && value !== '') return value
+  }
+  return null
+}
+
+function parsePercent(value) {
+  if (value == null || value === '') return null
+  if (typeof value === 'object') {
+    const o = asObject(value)
+    return parsePercent(o.percent ?? o.value ?? o.soc ?? o.level ?? o.percentage)
+  }
+  const match = String(value).match(/-?\d+(?:\.\d+)?/)
+  if (!match) return null
+  const num = Number(match[0])
+  return Number.isFinite(num) ? num : null
+}
+
+function statusCapName(item) {
+  return String(item.base_tag_name ?? item.name ?? item.label ?? item.key ?? '').trim()
+}
+
+function statusCapValue(item) {
+  return String(item.value ?? item.text ?? item.val ?? '').trim()
+}
+
+function walkObjects(sources, visit, maxDepth = 5) {
+  const seen = new Set()
+  const queue = sources.map((value) => ({ value, depth: 0 }))
+  while (queue.length) {
+    const { value, depth } = queue.shift()
+    if (!value || typeof value !== 'object' || depth > maxDepth) continue
+    if (seen.has(value)) continue
+    seen.add(value)
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === 'object') queue.push({ value: item, depth: depth + 1 })
+      }
+      continue
+    }
+    if (visit(value, depth) === true) return true
+    if (depth < maxDepth) {
+      for (const child of Object.values(value)) {
+        if (child && typeof child === 'object') queue.push({ value: child, depth: depth + 1 })
+      }
+    }
+  }
+  return false
+}
+
+function deepFindPrimitive(sources, keyRe) {
+  let found = null
+  walkObjects(sources, (obj) => {
+    for (const [key, value] of Object.entries(obj)) {
+      if (!keyRe.test(key)) continue
+      if (value == null || typeof value === 'object') continue
+      if (String(value).trim() === '') continue
+      found = value
+      return true
+    }
+    return false
+  })
+  return found
+}
+
+function parseStatusCapGroups(rawCaps) {
+  const groups = []
+  if (!Array.isArray(rawCaps)) return groups
+  for (const rawGroup of rawCaps) {
+    const group = asObject(rawGroup)
+    const groupName = String(group.base_tag_name || group.name || group.base_tag_key || '').trim()
+    const levels = Array.isArray(group.level_tag_info) ? group.level_tag_info : []
+    if (!levels.length) continue
+    const items = []
+    for (const rawLevel of levels) {
+      const level = asObject(rawLevel)
+      const details = Array.isArray(level.level_tag_detail)
+        ? level.level_tag_detail.map((d) => asObject(d))
+        : []
+      const labels = details
+        .filter((d) => String(d.control_type || '').toLowerCase() === 'label')
+        .map((d) => ({
+          id: String(d.control_id || ''),
+          text: String(d.control_name || '').trim(),
+        }))
+        .filter((d) => d.text)
+      if (!labels.length) continue
+      let key = ''
+      let value = ''
+      if (labels.length >= 2) {
+        const keyItem =
+          labels.find((l) => /key/i.test(l.id)) || labels[0]
+        const valueItem =
+          labels.find((l) => l !== keyItem && /value/i.test(l.id)) ||
+          labels.find((l) => l !== keyItem && !/key/i.test(l.id)) ||
+          labels.find((l) => l !== keyItem)
+        key = keyItem.text
+        value = valueItem?.text || ''
+      } else {
+        value = labels[0].text
+      }
+      items.push({ key, value })
+    }
+    if (items.length) groups.push({ name: groupName, items })
+  }
+  return groups
+}
+
+function findStatusCapArray(sources) {
+  let found = null
+  walkObjects(sources, (obj) => {
+    for (const [key, value] of Object.entries(obj)) {
+      if (/^(status_cap|statusCap)$/i.test(key) && Array.isArray(value)) {
+        found = value
+        return true
+      }
+    }
+    return false
+  })
+  return found
+}
+
+function collectStatusCaps(sources) {
+  const nameKeys = [
+    'base_tag_name',
+    'name',
+    'label',
+    'title',
+    'control_name',
+    'tag_name',
+    'status_name',
+    'item_name',
+  ]
+  const valueKeys = ['value', 'text', 'val', 'status', 'state', 'control_value', 'status_value']
+  const out = []
+  const seen = new Set()
+  walkObjects(sources, (obj) => {
+    for (const nk of nameKeys) {
+      const nv = obj[nk]
+      if (nv == null || typeof nv === 'object' || String(nv).trim() === '') continue
+      for (const vk of valueKeys) {
+        const vv = obj[vk]
+        if (vv == null || typeof vv === 'object' || String(vv).trim() === '') continue
+        const label = String(nv).trim()
+        const value = String(vv).trim()
+        const key = `${label}\u0000${value}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          out.push({ base_tag_name: label, value })
+        }
+        return false
+      }
+    }
+    return false
+  })
+  return out.slice(0, 16)
+}
+
+const RING_CIRCUMFERENCE = 2 * Math.PI * 26
+
+const carOverview = computed(() => {
+  const s = snapshot.value
+  const tel = s?.telemetry || {}
+  const car = asObject(tel.car_info)
+  const rawStatus = asObject(tel.status)
+  const nestedStatus = asObject(rawStatus.data)
+  const status = { ...rawStatus, ...nestedStatus }
+  const lastHeartbeat = asObject(tel.last_heartbeat)
+  const vehicle = asObject(tel.vehicle)
+  const heartbeat = asObject(tel.heartbeat)
+  const capability = asObject(tel.capability)
+  const dataSources = [status, lastHeartbeat, car, heartbeat, vehicle]
+  const statusGroups = parseStatusCapGroups(findStatusCapArray(dataSources))
+  const groupedPairs = statusGroups.flatMap((group) =>
+    group.items.map((item) => ({ group: group.name, ...item }))
+  )
+  const isBatteryPair = (p) => /电量|电池|battery|percent|soc/i.test(`${p.group} ${p.key}`)
+  const isIpPair = (p) => /^ip$/i.test(p.group.trim()) || /^ip(地址|地址)?$/i.test(p.key.trim())
+  const isVersionPair = (p) =>
+    /版本|version/i.test(`${p.group}`) || /版本|version/i.test(p.key)
+
+  const rawCaps = dataSources
+  let battery = pickField(status, [
+    'battery',
+    'batt',
+    'soc',
+    'power',
+    'electricity',
+    'electric',
+    'battery_percent',
+    'batteryPercent',
+    'power_percent',
+  ])
+  if (battery == null) {
+    const pair = groupedPairs.find(isBatteryPair)
+    if (pair && pair.value) battery = pair.value
+  }
+  if (battery == null) {
+    battery = deepFindPrimitive(
+      rawCaps,
+      /^(battery|batt|soc|power|electricity|electric|battery[_A-Z]?[pP]ercent|power_percent|batteryLevel|battery_level|bat|电量|电池)$/
+    )
+  }
+  const flatCaps = groupedPairs.length
+    ? groupedPairs.map((p) => ({
+        base_tag_name: p.key || p.group,
+        value: p.value,
+        group: p.group,
+      }))
+    : collectStatusCaps(dataSources)
+  const statusCaps = flatCaps
+  const capItems = statusCaps.map((raw) => asObject(raw))
+  const findCap = (re) => capItems.find((item) => re.test(statusCapName(item)))
+
+  if (battery == null) {
+    const cap = findCap(/电量|电池|battery/i)
+    if (cap) battery = statusCapValue(cap)
+  }
+  let estop = pickField(status, ['estop', 'emergency_stop', 'emergencyStop', 'e_stop', 'emergency'])
+  if (estop == null) {
+    const pair = groupedPairs.find((p) => /急停/.test(`${p.group} ${p.key}`))
+    if (pair) estop = pair.value
+  }
+  if (estop == null) {
+    estop = deepFindPrimitive(dataSources, /^(estop|emergency[_A-Z]?stop|emergencyStop|e_stop|emergency|急停)$/i)
+  }
+  if (estop == null) {
+    const cap = findCap(/急停/)
+    if (cap) estop = statusCapValue(cap)
+  }
+  let avd = pickField(status, ['avd', 'avoid', 'obstacle_avoid', 'anti_collision'])
+  if (avd == null) avd = vehicle.avdFlag ?? null
+  if (avd == null) {
+    const pair = groupedPairs.find((p) => /避障/.test(`${p.group} ${p.key}`))
+    if (pair) avd = pair.value
+  }
+  if (avd == null) avd = deepFindPrimitive(dataSources, /^(avd|avoid|obstacle[_A-Z]?avoid|anti_collision|避障)$/i)
+  if (avd == null) {
+    const cap = findCap(/避障/)
+    if (cap) avd = statusCapValue(cap)
+  }
+
+  const pairX = groupedPairs.find((p) => /^x\s*坐标|x_?coor|^x$/i.test(`${p.key} ${p.group}`))
+  const pairY = groupedPairs.find((p) => /^y\s*坐标|y_?coor|^y$/i.test(`${p.key} ${p.group}`))
+  const pairTheta = groupedPairs.find((p) => /陀螺仪|偏角|角度|angle|theta|yaw/i.test(`${p.group} ${p.key}`))
+
+  let position = null
+  if (status.position && typeof status.position === 'object') {
+    position = status.position
+  } else if (status.pos && typeof status.pos === 'object') {
+    position = status.pos
+  } else if (status.x != null || status.y != null || status.carX != null || status.carY != null) {
+    position = { x: status.x ?? status.carX, y: status.y ?? status.carY }
+  } else if (pairX || pairY) {
+    position = { x: pairX?.value ?? null, y: pairY?.value ?? null }
+  } else {
+    const x = deepFindPrimitive([status, heartbeat], /^(x|carX|pos_x|posX)$/)
+    const y = deepFindPrimitive([status, heartbeat], /^(y|carY|pos_y|posY)$/)
+    if (x != null || y != null) position = { x, y }
+  }
+  if (!position) {
+    let foundPos = null
+    walkObjects(dataSources, (obj) => {
+      if (obj.position && typeof obj.position === 'object' && !Array.isArray(obj.position)) {
+        foundPos = obj.position
+        return true
+      }
+      return false
+    })
+    position = foundPos
+  }
+
+  const theta =
+    pickField(status, ['theta', 'yaw', 'angle', 'heading']) ??
+    pickField(heartbeat, ['carTheta', 'yaw']) ??
+    pairTheta?.value ??
+    deepFindPrimitive(dataSources, /^(theta|yaw|angle|heading|carTheta)$/i) ??
+    null
+
+  let velocity = null
+  if (status.velocity && typeof status.velocity === 'object') {
+    const v = asObject(status.velocity)
+    velocity = {
+      vel_x: v.vel_x ?? v.vx ?? v.linear ?? v.speed,
+      vel_y: v.vel_y ?? v.vy ?? v.lateral,
+      omg: v.omg ?? v.w ?? v.angular ?? v.rot,
+    }
+  } else if (status.vel_x != null || status.vel_y != null || status.omg != null) {
+    velocity = { vel_x: status.vel_x, vel_y: status.vel_y, omg: status.omg }
+  } else if (heartbeat.speed != null || heartbeat.actualVelocity != null) {
+    velocity = { vel_x: heartbeat.speed, vel_y: heartbeat.actualVelocity }
+  } else {
+    let foundVel = null
+    walkObjects(dataSources, (obj) => {
+      if (obj.velocity && typeof obj.velocity === 'object' && !Array.isArray(obj.velocity)) {
+        const v = asObject(obj.velocity)
+        foundVel = {
+          vel_x: v.vel_x ?? v.vx ?? v.linear ?? v.speed,
+          vel_y: v.vel_y ?? v.vy ?? v.lateral,
+          omg: v.omg ?? v.w ?? v.angular ?? v.rot,
+        }
+        return true
+      }
+      return false
+    })
+    velocity = foundVel
+  }
+
+  const rawFields = []
+  for (const [key, value] of Object.entries(status)) {
+    if (rawFields.length >= 6) break
+    if (value == null || typeof value === 'object') continue
+    if (/^(robot_id|lan_type|seq|msg_param|status_cap|data|battery|batt|soc|power|estop|avd|theta|yaw|position|velocity|time|timestamp)$/i.test(key)) continue
+    const text = String(value).trim()
+    if (!text || text.length > 32) continue
+    rawFields.push({ key, value: text })
+  }
+
+  const speedLevels = []
+  const rawLevels = capability?.chassis_cap?.speed_param
+  if (Array.isArray(rawLevels)) {
+    for (const item of rawLevels) {
+      const level = asObject(item)
+      const key = level.speed_level_key ?? level.name ?? level.key ?? ''
+      const from = level.speed_level_from ?? level.from
+      const to = level.speed_level_to ?? level.to
+      const max = level.speed_level_max ?? level.max
+      const value = level.value
+      let text = String(key || '')
+      if (from != null && to != null) text += ` ${from}~${to}`
+      else if (value != null) text += ` ${value}`
+      if (max != null && max !== '') text += `（max ${max}）`
+      if (text.trim()) speedLevels.push(text.trim())
+    }
+  }
+  return {
+    robotId: String(status.robot_id || car.robot_id || tel.robot_id || s?.info?.robot_id || ''),
+    agvType: String(car.agv_type || tel.agv_type || s?.info?.agv_type || ''),
+    prodNo: String(car.prod_no || tel.prod_no || s?.info?.prod_no || ''),
+    ip: String(
+      groupedPairs.find(isIpPair)?.value ||
+        s?.host ||
+        deepFindPrimitive([car, status, lastHeartbeat], /^(ip|ip_addr|ip_address|host|carIP|car_ip)$/i) ||
+        ''
+    ),
+    localIp: String(s?.info?.local_ip || ''),
+    battery,
+    estop,
+    avd,
+    position,
+    theta,
+    velocity,
+    statusCaps,
+    statusGroups,
+    capability,
+    speedLevels,
+    rawStatus: status,
+    lastHeartbeat,
+    car,
+    rawFields,
+  }
+})
+
+const batteryInfo = computed(() => {
+  const num = parsePercent(carOverview.value.battery)
+  if (num == null) {
+    return { percent: null, text: '--%', tone: 'none', dash: 0 }
+  }
+  const percent = Math.max(0, Math.min(100, num))
+  return {
+    percent,
+    text: `${Math.round(percent)}%`,
+    tone: percent < 20 ? 'danger' : percent < 50 ? 'warn' : 'ok',
+    dash: (percent / 100) * RING_CIRCUMFERENCE,
+  }
+})
+
+const statusChips = computed(() => {
+  const o = carOverview.value
+  const chips = []
+  const labels = new Set()
+  o.statusCaps.forEach((raw) => {
+    const item = asObject(raw)
+    const groupName = String(item.group || '')
+    const label = statusCapName(item)
+    const value = statusCapValue(item)
+    if (!label && !value) return
+    // 电量/版本/IP 由独立图形块显示
+    if (/电量|电池|battery|percent|soc/i.test(`${groupName} ${label}`)) return
+    if (/^ip$/i.test(groupName.trim()) || /^ip$/i.test(label.trim())) return
+    if (/版本|version/i.test(groupName) || /版本|version/i.test(label)) return
+    const showGroup = groupName && !/状态信息|status/i.test(groupName)
+    const fullLabel = showGroup ? `${groupName}·${label}` : label
+    if (fullLabel) labels.add(fullLabel)
+    chips.push({
+      key: `cap-${groupName}-${label}-${value}`,
+      label: fullLabel ? `${fullLabel}: ` : '',
+      value: value || '-',
+      type: 'default',
+    })
+  })
+  if (!o.statusCaps.length && o.rawFields.length) {
+    for (const field of o.rawFields) {
+      chips.push({
+        key: `raw-${field.key}`,
+        label: `${field.key}: `,
+        value: field.value,
+        type: 'default',
+      })
+    }
+  }
+  const hasLabel = (re) => [...labels].some((name) => re.test(name))
+  const estop = parseFlag(o.estop)
+  if (estop != null && !hasLabel(/急停|状态/)) {
+    chips.push({
+      key: 'estop',
+      label: '急停: ',
+      value: estop ? '触发' : '未触发',
+      type: estop ? 'error' : 'success',
+    })
+  }
+  const avd = parseFlag(o.avd)
+  if (avd != null && !hasLabel(/避障/)) {
+    chips.push({
+      key: 'avd',
+      label: '避障: ',
+      value: avd ? '开' : '关',
+      type: avd ? 'success' : 'default',
+    })
+  }
+  chips.push({
+    key: 'motion',
+    label: '运动: ',
+    value: motionActive.value ? '运动中' : '静止',
+    type: motionActive.value ? 'success' : 'default',
+  })
+  if (!o.statusCaps.length && !o.rawFields.length && o.battery == null && estop == null && avd == null) {
+    chips.push({ key: 'waiting', value: isConnected.value ? '等待设备状态' : '未连接', type: 'default' })
+  }
+  return chips
+})
+
+const versionInfo = computed(() => {
+  const s = snapshot.value
+  const tel = s?.telemetry || {}
+  const o = carOverview.value
+  const probe = asObject(s?.info?.probe)
+  const telVersion = asObject(tel.version)
+  const versionPairs = []
+  for (const [key, value] of Object.entries(telVersion)) {
+    if (value === null || value === undefined || String(value).trim() === '') continue
+    versionPairs.push(`${key} ${value}`)
+  }
+  const versionKeyRe = /^(version|ver|soft_version|software|firmware|fw_version|sw_version|main_version|mcu_version|system_version|agv_version|softVersion|fwVersion|softwareVersion|firmwareVersion|mainVersion|hwVersion)$/i
+  for (const group of o.statusGroups) {
+    for (const item of group.items) {
+      if (!/版本|version/i.test(`${group.name} ${item.key}`)) continue
+      const text = String(item.value || '').trim()
+      if (!text) continue
+      const label = String(item.key || '').trim()
+      versionPairs.push(label && !/^版本信息$/.test(label) ? `${label} ${text}` : text)
+    }
+  }
+  const versionSources = [o.rawStatus, o.lastHeartbeat, o.car, o.capability]
+  walkObjects(versionSources, (obj) => {
+    for (const [key, value] of Object.entries(obj)) {
+      if (!versionKeyRe.test(key)) continue
+      if (value === null || value === undefined || typeof value === 'object') continue
+      const text = String(value).trim()
+      if (text) versionPairs.push(`${key} ${text}`)
+    }
+    return false
+  })
+  const uniquePairs = [...new Set(versionPairs)]
+  const primary =
+    uniquePairs.slice(0, 2).join(' · ') ||
+    [o.agvType, o.prodNo].filter(Boolean).join(' · ') ||
+    '暂无版本信息'
+  const protoParts = []
+  if (s?.protocol_label) protoParts.push(s.protocol_label)
+  if (probe.retVal != null) protoParts.push(`协议 v${probe.retVal}`)
+  if (uniquePairs.length > 2) protoParts.push(uniquePairs.slice(2).join(' · '))
+  if (!protoParts.length && s?.protocol) {
+    protoParts.push(s.protocol === 'new' ? '新协议' : '旧协议')
+  }
+  return {
+    primary,
+    secondary: protoParts.join(' · ') || '—',
+  }
+})
+
+const capEditValues = reactive({})
+let dynamicHoldBtn = null
+let dynamicHoldTimer = null
+let dynamicHoldSending = false
+
+const dynamicCapGroups = computed(() => {
+  const cap = carOverview.value.capability
+  const groups = []
+  for (const rawGroup of Array.isArray(cap.execute_cap) ? cap.execute_cap : []) {
+    const group = asObject(rawGroup)
+    const sections = []
+    for (const rawLevel of Array.isArray(group.level_tag_info) ? group.level_tag_info : []) {
+      const level = asObject(rawLevel)
+      const details = Array.isArray(level.level_tag_detail)
+        ? level.level_tag_detail.map((d) => asObject(d))
+        : []
+      const titles = []
+      const edits = []
+      const buttons = []
+      for (const detail of details) {
+        const type = String(detail.control_type || '').toLowerCase()
+        const controlId = String(detail.control_id || '').trim()
+        const controlName = String(detail.control_name || '').trim()
+        const param = asObject(
+          Array.isArray(detail.control_param) ? detail.control_param[0] : detail.control_param
+        )
+        if (type === 'label') {
+          if (controlName) titles.push(controlName)
+        } else if (type === 'edit') {
+          if (!controlId) continue
+          const min = param.edit_min_param !== undefined && param.edit_min_param !== '' ? Number(param.edit_min_param) : null
+          const max = param.edit_max_param !== undefined && param.edit_max_param !== '' ? Number(param.edit_max_param) : null
+          edits.push({
+            id: controlId,
+            name: controlName || '参数',
+            tips: String(param.edit_tips || ''),
+            min: Number.isFinite(min) ? min : null,
+            max: Number.isFinite(max) ? max : null,
+          })
+        } else if (type === 'button') {
+          const triggerType = String(param.trigger_type || 'click').toLowerCase()
+          const commits = Array.isArray(param.control_commit_param)
+            ? param.control_commit_param.map((c) => asObject(c))
+            : []
+          let cmdType = ''
+          const params = {}
+          const adapterRefs = []
+          for (const commit of commits) {
+            const key = String(commit.data_key || '').trim()
+            if (!key) continue
+            const source = String(commit.data_source || 'fix').toLowerCase()
+            if (source === 'adapter') {
+              adapterRefs.push({ key, ref: String(commit.data_value || '') })
+            } else if (key === 'cmd_type') {
+              cmdType = String(commit.data_value ?? '')
+            } else {
+              params[key] = String(commit.data_value ?? '')
+            }
+          }
+          if (!cmdType) continue
+          buttons.push({
+            id: controlId || `${level.level_tag_key || 'act'}-${buttons.length}`,
+            name: controlName || cmdType,
+            cmdType,
+            params,
+            adapterRefs,
+            longPress: triggerType === 'long_click',
+          })
+        }
+      }
+      if (buttons.length) {
+        sections.push({
+          key: String(level.level_tag_key || titles.join('-') || sections.length),
+          title: titles.join(' / '),
+          edits,
+          buttons,
+        })
+      } else if (edits.length) {
+        sections.push({
+          key: String(level.level_tag_key || edits[0].id),
+          title: titles.join(' / '),
+          edits,
+          buttons: [],
+        })
+      }
+    }
+    if (sections.length) {
+      groups.push({
+        name: String(group.base_tag_name || group.base_tag_key || '控制'),
+        sections,
+      })
+    }
+  }
+  return groups
+})
+
+const dynamicEditDefs = computed(() => {
+  const map = {}
+  for (const group of dynamicCapGroups.value) {
+    for (const section of group.sections) {
+      for (const edit of section.edits) map[edit.id] = edit
+    }
+  }
+  return map
+})
+
+function actionButtonType(btn) {
+  const text = `${btn.cmdType} ${btn.name}`
+  if (/OPEN|开启|举升|左旋|右旋|LIFT_UP/.test(text)) return 'success'
+  if (/CLOSE|关闭|放下|LIFT_DOWN/.test(text)) return 'warning'
+  if (/RESET|复位|ROTAT|ANGLE|旋转|微调/.test(text)) return 'info'
+  return 'primary'
+}
+
+function buildDynamicParams(btn, { silent = false } = {}) {
+  const params = { ...btn.params }
+  for (const ref of btn.adapterRefs || []) {
+    const edit = dynamicEditDefs.value[ref.ref]
+    const raw = capEditValues[ref.ref]
+    if (raw == null || raw === '' || Number.isNaN(Number(raw))) {
+      if (!silent) message.warning(`请先填写${edit?.name || '参数'}${edit?.tips ? `（${edit.tips}）` : ''}`)
+      return null
+    }
+    const num = Number(raw)
+    if (edit?.min != null && num < edit.min) {
+      if (!silent) message.warning(`${edit.name} 不能小于 ${edit.min}`)
+      return null
+    }
+    if (edit?.max != null && num > edit.max) {
+      if (!silent) message.warning(`${edit.name} 不能大于 ${edit.max}`)
+      return null
+    }
+    params[ref.key] = String(raw)
+  }
+  return params
+}
+
+async function sendDynamicAction(btn, { silent = false } = {}) {
+  if (!activeId.value || !isConnected.value) {
+    if (!silent) message.warning('请先连接小车')
+    return false
+  }
+  const params = buildDynamicParams(btn, { silent })
+  if (!params) return false
+  const busyKey = `cap:${btn.id}`
+  if (!silent) busy[busyKey] = true
+  try {
+    const data = await api(`/api/agv-control/sessions/${activeId.value}/capability`, {
+      method: 'POST',
+      body: JSON.stringify({
+        cmd_type: btn.cmdType,
+        params,
+        repeat: 1,
+        interval: 0,
+      }),
+    })
+    commandResult(data)
+    return true
+  } catch (err) {
+    if (!silent) message.error(err.message)
+    return false
+  } finally {
+    if (!silent) busy[busyKey] = false
+  }
+}
+
+function runDynamicAction(btn) {
+  if (btn.longPress) return
+  return sendDynamicAction(btn)
+}
+
+function stopDynamicHold() {
+  dynamicHoldBtn = null
+  dynamicHoldSending = false
+  if (dynamicHoldTimer) {
+    clearInterval(dynamicHoldTimer)
+    dynamicHoldTimer = null
+  }
+}
+
+function onDynamicHoldStart(btn, e) {
+  if (!btn.longPress) {
+    if (e.pointerType === 'mouse' && e.button !== 0) e.preventDefault()
+    return
+  }
+  if (!isConnected.value) return
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  stopDynamicHold()
+  try {
+    e.currentTarget?.setPointerCapture?.(e.pointerId)
+  } catch {
+    /* ignore */
+  }
+  dynamicHoldBtn = btn
+  const tick = () => {
+    if (!dynamicHoldBtn || dynamicHoldSending) return
+    dynamicHoldSending = true
+    sendDynamicAction(dynamicHoldBtn, { silent: true }).finally(() => {
+      dynamicHoldSending = false
+    })
+  }
+  tick()
+  dynamicHoldTimer = setInterval(tick, 200)
+}
+
+function onDynamicHoldEnd() {
+  if (dynamicHoldBtn || dynamicHoldTimer) stopDynamicHold()
+}
+
+const capabilityGroups = computed(() => {
+  const cap = carOverview.value.capability
+  const groups = []
+  for (const rawGroup of Array.isArray(cap.execute_cap) ? cap.execute_cap : []) {
+    const group = asObject(rawGroup)
+    const items = []
+    for (const rawLevel of Array.isArray(group.level_tag_info) ? group.level_tag_info : []) {
+      const level = asObject(rawLevel)
+      const details = Array.isArray(level.level_tag_detail) ? level.level_tag_detail : []
+      const names = details
+        .map((d) => asObject(d))
+        .filter((d) => String(d.control_type || '').toLowerCase() === 'label')
+        .map((d) => String(d.control_name || '').trim())
+        .filter(Boolean)
+      if (names.length) items.push(...names)
+      else if (level.level_tag_key) items.push(String(level.level_tag_key))
+    }
+    if (items.length) {
+      groups.push({
+        name: String(group.base_tag_name || group.base_tag_key || '控制'),
+        items,
+      })
+    }
+  }
+  return groups
 })
 
 const telemetryPanels = computed(() => {
@@ -1047,7 +1982,9 @@ async function api(path, options = {}) {
     body = null
   }
   if (!resp.ok) {
-    throw new Error(body?.detail || body?.error || `请求失败（HTTP ${resp.status}）`)
+    const err = new Error(body?.detail || body?.error || `请求失败（HTTP ${resp.status}）`)
+    err.status = resp.status
+    throw err
   }
   return body
 }
@@ -1083,21 +2020,25 @@ function applyVehicleSelect(id) {
     return
   }
   form.host = ip
-  form.name = String(robot.id ?? robot.RobotId ?? id).trim()
 }
 
 function initInitialForm() {
   form.host = String(props.initialHost || '').trim()
-  form.name = String(props.initialName || '').trim()
   const vehicles = props.vehicles || []
   if (form.host) {
-    const matched = vehicles.find(
-      (r) =>
-        String(r?.ip || '').trim() === form.host ||
-        (form.name && String(r?.id ?? r?.RobotId ?? '').trim() === form.name)
-    )
+    const matched = vehicles.find((r) => String(r?.ip || '').trim() === form.host)
     if (matched) selectedVehicleKey.value = String(matched.id ?? matched.RobotId ?? '').trim()
     return
+  }
+  if (props.initialName) {
+    const matched = vehicles.find(
+      (r) => String(r?.id ?? r?.RobotId ?? '').trim() === String(props.initialName).trim()
+    )
+    if (matched) {
+      selectedVehicleKey.value = String(matched.id ?? matched.RobotId ?? '').trim()
+      applyVehicleSelect(selectedVehicleKey.value)
+      return
+    }
   }
   if (!vehicles.length) return
   // 从首页侧边栏打开弹窗且未指定车辆时：默认选一台有 IP 的在线车，填入 IP + 车号名称
@@ -1141,9 +2082,8 @@ async function loadSessions() {
         const wantedName = (props.initialName || '').trim()
         if (wantedHost) {
           target =
-            sessions.value.find(
-              (s) => s.host === wantedHost && (s.name || s.host) === (wantedName || wantedHost)
-            ) || sessions.value.find((s) => s.host === wantedHost)
+            sessions.value.find((s) => s.host === wantedHost) ||
+            sessions.value.find((s) => wantedName && s.name === wantedName)
         }
       } else {
         target = sessions.value[0]
@@ -1182,10 +2122,7 @@ async function connectNew() {
   const host = (form.host || '').trim()
   if (!host) return message.warning('请填写小车 IP 地址')
   if (/\s/.test(host)) return message.warning('IP 地址不能包含空格')
-  const wantedName = (form.name || '').trim()
-  const existing = sessions.value.find(
-    (s) => s.host === host && (s.name || s.host) === (wantedName || host)
-  )
+  const existing = sessions.value.find((s) => s.host === host)
   if (existing) {
     pushHistory(host)
     activeId.value = existing.id
@@ -1210,7 +2147,7 @@ async function connectNew() {
       method: 'POST',
       body: JSON.stringify({
         host,
-        name: wantedName || null,
+        name: null,
         username: form.username || null,
         password: form.password || null,
         protocol: form.protocol,
@@ -1343,8 +2280,7 @@ function openWs() {
     ws = null
     if (stopWs) return
     if (event.code === 4404) {
-      wsState.value = 'gone'
-      message.error('该会话已不存在，请刷新列表')
+      handleSessionGone(id)
       return
     }
     if (event.code === 4409) {
@@ -1384,6 +2320,19 @@ function closeWs() {
   }
 }
 
+function handleSessionGone(id) {
+  wsState.value = 'gone'
+  message.error('该会话已断开并自动销毁，请重新连接')
+  if (activeId.value === id) {
+    activeId.value = ''
+    snapshot.value = null
+    logs.value = []
+    lastCommand.value = null
+  }
+  sessions.value = sessions.value.filter((s) => s.id !== id)
+  closeWs()
+}
+
 function startPolling() {
   stopPolling()
   const id = activeId.value
@@ -1400,8 +2349,8 @@ function startPolling() {
         trimLogs()
         scrollLogBottom()
       }
-    } catch {
-      /* 轮询失败等下一次 */
+    } catch (err) {
+      if (err?.status === 404 && activeId.value === id) handleSessionGone(id)
     }
   }, 2000)
 }
@@ -1450,10 +2399,14 @@ function handleWsMessage(msg, id) {
         snapshot.value = { ...snapshot.value, motion: m }
       }
       if (wasActive && !m?.active) {
-        // 后端自动停止（租约到期/设备拒绝/断开）时同步释放前端按住状态
-        cancelLocalHold()
-        if (msg.reason && /到期|拒绝|断开|失败/.test(msg.reason)) {
-          message.warning(msg.reason)
+        // 仍在按住时若因租约抖动被后端停止，立即续发恢复，不打断操作也不弹提示
+        if (msg.reason && /到期/.test(msg.reason) && hasMotionInput() && isConnected.value) {
+          sendCurrentMotion({ silent: true })
+        } else {
+          cancelLocalHold()
+          if (msg.reason && /拒绝|失败|断开/.test(msg.reason)) {
+            message.warning(msg.reason)
+          }
         }
       }
       break
@@ -1473,7 +2426,7 @@ function handleWsMessage(msg, id) {
       for (const key of ['last_rx_age', 'last_rx_at', 'stale', 'stale_limit', 'next_retry_in', 'reconnect_attempt', 'reconnect_max_attempts', 'stats']) {
         if (key in d) patch[key] = d[key]
       }
-      if ('motion' in d && !joyActive.value && !holdTimer) patch.motion = d.motion
+      if ('motion' in d && !movePointers.size && !rotDir) patch.motion = d.motion
       if ('actuator_hold' in d && !actForm.hold) patch.actuator_hold = d.actuator_hold
       snapshot.value = { ...snapshot.value, ...patch }
       break
@@ -1608,7 +2561,7 @@ function wsSend(obj) {
 }
 
 function sendMove(payload, { silent = false } = {}) {
-  const body = { lease_ms: 900, ...payload }
+  const body = { lease_ms: motionLeaseMs.value, ...payload }
   if (wsSend({ type: 'move', ...body })) return Promise.resolve()
   if (!activeId.value) return Promise.resolve()
   return api(`/api/agv-control/sessions/${activeId.value}/move`, {
@@ -1629,213 +2582,161 @@ function sendRelease() {
   api(`/api/agv-control/sessions/${activeId.value}/release`, { method: 'POST' }).catch(() => {})
 }
 
-function calcJoyVec(clientX, clientY) {
-  const el = joyBase.value
-  if (!el) return { x: 0, y: 0, f: 0, l: 0 }
-  const rect = el.getBoundingClientRect()
-  const cx = rect.left + rect.width / 2
-  const cy = rect.top + rect.height / 2
-  const maxR = Math.max(20, rect.width / 2 - 22)
-  let dx = (clientX - cx) / maxR
-  let dy = (clientY - cy) / maxR
-  const mag = Math.hypot(dx, dy)
-  if (mag > 1) {
-    dx /= mag
-    dy /= mag
-  }
-  // 死区
-  const dead = 0.14
-  if (mag < dead) return { x: dx, y: dy, f: 0, l: 0, mag }
-  const scale = Math.min(1, (mag - dead) / (1 - dead) || 0)
-  const nx = dx / mag
-  const ny = dy / mag
-  return { x: dx, y: dy, f: -ny * scale, l: -nx * scale, mag }
+function syncMoveState() {
+  const dirs = new Set(movePointers.values())
+  moveState.forward = dirs.has('forward')
+  moveState.backward = dirs.has('backward')
+  moveState.left = dirs.has('left')
+  moveState.right = dirs.has('right')
 }
 
-function onJoyDown(e) {
-  if (!isConnected.value) return
-  if (e.pointerType === 'mouse' && e.button !== 0) return
-  if (motion.value?.active && motion.value?.rot) {
-    // 先释放旋转，再开始平移
-    stopHold()
-  }
-  joyActive.value = true
-  joyPointerId = e.pointerId
-  try {
-    joyBase.value?.setPointerCapture?.(e.pointerId)
-  } catch {
-    /* ignore */
-  }
-  updateJoy(e.clientX, e.clientY, true)
-  if (joySendTimer) clearInterval(joySendTimer)
-  joySendTimer = setInterval(() => {
-    if (joyActive.value) sendJoyNow(true)
-  }, 200)
-}
-
-function onJoyMove(e) {
-  if (!joyActive.value || e.pointerId !== joyPointerId) return
-  updateJoy(e.clientX, e.clientY, false)
-}
-
-function updateJoy(clientX, clientY, force) {
-  const v = calcJoyVec(clientX, clientY)
-  const el = joyBase.value
-  const rect = el?.getBoundingClientRect()
-  const maxR = rect ? Math.max(20, rect.width / 2 - 22) : 60
-  joyPos.x = v.x * maxR
-  joyPos.y = v.y * maxR
-  joyVec.x = v.f
-  joyVec.y = v.l
-  const now = Date.now()
-  if (force || now - lastJoySend >= 120) {
-    sendJoyNow(false)
-  }
-}
-
-function sendJoyNow(silent) {
-  if (!joyActive.value) return
-  const f = joyVec.x
-  const l = joyVec.y
+function moveVector() {
+  let f = (moveState.forward ? 1 : 0) - (moveState.backward ? 1 : 0)
+  let l = (moveState.left ? 1 : 0) - (moveState.right ? 1 : 0)
   const mag = Math.hypot(f, l)
-  if (mag < 0.02) {
-    if (joyMoving) {
-      joyMoving = false
+  if (mag < 0.01) return { f: 0, l: 0 }
+  if (mag > 1) {
+    f /= mag
+    l /= mag
+  }
+  return { f, l }
+}
+
+function motionInput() {
+  const v = moveVector()
+  return {
+    vx: Math.round(v.f * linearSpeed.value),
+    vy: Math.round(v.l * linearSpeed.value),
+    // 左转为正、右转为负（与设备旋转方向一致）
+    rot: rotDir ? -rotDir * rotSpeed.value : 0,
+  }
+}
+
+function hasMotionInput() {
+  if (rotDir) return true
+  const v = moveVector()
+  return Math.hypot(v.f, v.l) > 0.01
+}
+
+function sendCurrentMotion({ silent = false } = {}) {
+  if (!isConnected.value || !activeId.value) return
+  if (!hasMotionInput()) {
+    if (motionMoving) {
+      motionMoving = false
       sendRelease()
     }
     return
   }
-  joyMoving = true
-  lastJoySend = Date.now()
-  sendMove(
-    {
-      vx: Math.round(f * linearSpeed.value),
-      vy: Math.round(l * linearSpeed.value),
-      rot: 0,
-    },
-    { silent }
-  )
+  motionMoving = true
+  lastMotionSend = Date.now()
+  sendMove(motionInput(), { silent })
 }
 
-function onJoyUp(e) {
-  if (!joyActive.value) return
-  if (e && joyPointerId != null && e.pointerId !== joyPointerId && e.type !== 'lostpointercapture') return
-  joyActive.value = false
-  joyPointerId = null
-  joyPos.x = 0
-  joyPos.y = 0
-  joyVec.x = 0
-  joyVec.y = 0
-  if (joySendTimer) {
-    clearInterval(joySendTimer)
-    joySendTimer = null
+function startMotionLoop() {
+  if (motionTimer) return
+  motionTimer = setInterval(() => {
+    if (!hasMotionInput()) {
+      if (motionTimer) {
+        clearInterval(motionTimer)
+        motionTimer = null
+      }
+      return
+    }
+    sendCurrentMotion({ silent: true })
+  }, motionRenewMs.value)
+}
+
+function stopMotionLoopIfIdle() {
+  if (motionTimer && !hasMotionInput()) {
+    clearInterval(motionTimer)
+    motionTimer = null
   }
-  if (joyMoving) {
-    joyMoving = false
-    sendRelease()
+}
+
+function onMoveDown(dir, e) {
+  if (!isConnected.value) return
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  if (movePointers.has(e.pointerId)) return
+  movePointers.set(e.pointerId, dir)
+  syncMoveState()
+  try {
+    e.currentTarget?.setPointerCapture?.(e.pointerId)
+  } catch {
+    /* ignore */
   }
+  startMotionLoop()
+  sendCurrentMotion({ silent: false })
+}
+
+function onMoveEnd(dir, e) {
+  if (e && e.type === 'pointerleave' && e.pointerType !== 'mouse') return
+  if (!e || !movePointers.has(e.pointerId)) return
+  movePointers.delete(e.pointerId)
+  syncMoveState()
+  sendCurrentMotion({ silent: false })
+  stopMotionLoopIfIdle()
 }
 
 function startRotate(dir) {
   if (!isConnected.value) return
-  clearPendingRotate()
-  if (motion.value?.active && !motion.value?.rot) {
-    // 平移中先停止平移
-    stopLocalHold()
-  }
-  const rot = dir * rotSpeed.value
-  holdMode = 'rotate'
-  holdPayload = { vx: 0, vy: 0, rot }
-  if (holdTimer) clearInterval(holdTimer)
-  sendMove(holdPayload, { silent: false })
-  holdTimer = setInterval(() => {
-    if (holdPayload) sendMove(holdPayload, { silent: true })
-  }, 200)
-}
-
-let rotatePendingTimer = null
-let rotatePendingDir = 0
-
-function clearPendingRotate() {
-  if (rotatePendingTimer) {
-    clearTimeout(rotatePendingTimer)
-    rotatePendingTimer = null
-  }
-  rotatePendingDir = 0
+  rotDir = dir
+  startMotionLoop()
+  sendCurrentMotion({ silent: false })
 }
 
 function onRotateDown(dir, e) {
   if (!isConnected.value) return
-  if (e.pointerType === 'mouse') {
-    if (e.button !== 0) return
-    clearPendingRotate()
-    startRotate(dir)
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  if (rotatePointerId != null && rotatePointerId !== e.pointerId) return
+  rotatePointerId = e.pointerId
+  try {
+    e.currentTarget?.setPointerCapture?.(e.pointerId)
+  } catch {
+    /* ignore */
+  }
+  startRotate(dir)
+}
+
+function onRotateEnd(e) {
+  if (e && e.type === 'pointerleave' && e.pointerType !== 'mouse') return
+  if (e && rotatePointerId != null && e.pointerId !== rotatePointerId && e.type !== 'lostpointercapture') return
+  if (!rotDir) {
+    rotatePointerId = null
     return
   }
-  // 触摸时稍作延迟：若手指开始滑动页面会触发 pointercancel，避免误触发旋转
-  clearPendingRotate()
-  rotatePendingDir = dir
-  rotatePendingTimer = setTimeout(() => {
-    const d = rotatePendingDir
-    rotatePendingTimer = null
-    rotatePendingDir = 0
-    if (d) startRotate(d)
-  }, 150)
-}
-
-function onRotateEnd() {
-  clearPendingRotate()
-  stopHold()
-}
-
-function stopHold() {
-  if (holdMode !== 'rotate') return
-  const wasHolding = !!holdPayload
-  holdMode = ''
-  holdPayload = null
-  if (holdTimer) {
-    clearInterval(holdTimer)
-    holdTimer = null
-  }
-  if (wasHolding) sendRelease()
+  rotDir = 0
+  rotatePointerId = null
+  sendCurrentMotion({ silent: false })
+  stopMotionLoopIfIdle()
 }
 
 /** 清理本地所有按住状态（不发送 release，用于后端已停止/断开时的同步） */
 function cancelLocalHold() {
-  clearPendingRotate()
-  joyActive.value = false
-  joyPointerId = null
-  joyPos.x = 0
-  joyPos.y = 0
-  joyVec.x = 0
-  joyVec.y = 0
-  joyMoving = false
-  if (joySendTimer) {
-    clearInterval(joySendTimer)
-    joySendTimer = null
-  }
-  holdMode = ''
-  holdPayload = null
-  if (holdTimer) {
-    clearInterval(holdTimer)
-    holdTimer = null
+  movePointers.clear()
+  syncMoveState()
+  rotDir = 0
+  rotatePointerId = null
+  motionMoving = false
+  if (motionTimer) {
+    clearInterval(motionTimer)
+    motionTimer = null
   }
   stopActuatorHold(true)
+  stopDynamicHold()
 }
 
 /** 主动停止并发送 release */
 function stopLocalHold() {
-  const hadJoy = joyMoving
-  const hadRotate = holdMode === 'rotate' && holdPayload
+  const hadMotion = motionMoving || hasMotionInput()
   cancelLocalHold()
-  if (hadJoy || hadRotate) sendRelease()
+  if (hadMotion) sendRelease()
 }
 
 // ── 执行器按住（旧协议）──
 function startActuatorHold() {
   if (!isConnected.value || activeSession.value?.protocol !== 'old') return
   actForm.hold = true
-  const payload = { type: 'actuator', code: actForm.code, value: actForm.value, lease_ms: 900 }
+  const payload = { type: 'actuator', code: actForm.code, value: actForm.value, lease_ms: motionLeaseMs.value }
   wsSend(payload)
   if (actuatorHoldTimer) clearInterval(actuatorHoldTimer)
   actuatorHoldTimer = setInterval(() => {
@@ -1846,7 +2747,7 @@ function startActuatorHold() {
         actuatorHoldSending = true
         api(`/api/agv-control/sessions/${activeId.value}/actuator`, {
           method: 'POST',
-          body: JSON.stringify({ code: actForm.code, value: actForm.value, lease_ms: 900 }),
+          body: JSON.stringify({ code: actForm.code, value: actForm.value, lease_ms: motionLeaseMs.value }),
         })
           .catch(() => {})
           .finally(() => {
@@ -1854,7 +2755,7 @@ function startActuatorHold() {
           })
       }
     }
-  }, 200)
+  }, motionRenewMs.value)
 }
 
 function stopActuatorHold(silent = false) {
@@ -1969,8 +2870,16 @@ function onWindowBlur() {
   stopLocalHold()
 }
 
+function destroyActiveSession() {
+  const id = activeId.value
+  if (!id || wsState.value === 'occupied') return
+  activeId.value = ''
+  fetch(`/api/agv-control/sessions/${id}`, { method: 'DELETE', keepalive: true }).catch(() => {})
+}
+
 function onBeforeUnload() {
   stopLocalHold()
+  destroyActiveSession()
 }
 
 function scrollEmbeddedTop() {
@@ -2006,13 +2915,10 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  if (props.embedded && activeId.value && wsState.value !== 'occupied') {
-    const id = activeId.value
-    fetch(`/api/agv-control/sessions/${id}/disconnect`, { method: 'POST', keepalive: true }).catch(() => {})
-  }
+  stopLocalHold()
+  destroyActiveSession()
   stopWs = true
   closeWs()
-  stopLocalHold()
   if (mobileMedia) {
     mobileMedia.removeEventListener?.('change', onMobileMediaChange)
     mobileMedia = null
@@ -2066,9 +2972,15 @@ watch(isConnected, (val, old) => {
   flex-wrap: wrap;
 }
 
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .title {
   position: relative;
-  margin: 0 0 4px;
+  margin: 0;
   padding-left: 12px;
   font-size: 20px;
   font-weight: 700;
@@ -2086,57 +2998,32 @@ watch(isConnected, (val, old) => {
   background: linear-gradient(180deg, var(--agv-accent), var(--agv-blue));
 }
 
-.desc {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.6;
-  opacity: 0.7;
-}
-
-.desc code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(128, 128, 128, 0.16);
-  font-size: 12px;
-}
-
-.safety-strip {
-  display: flex;
+.help-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: rgba(240, 160, 32, 0.1);
-  color: #a86400;
-  font-size: 11.5px;
-  line-height: 1.4;
-  min-height: 22px;
-}
-
-.safety-mark {
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
   border-radius: 50%;
-  background: #f0a020;
-  color: #fff;
-  font-size: 10px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  background: rgba(128, 128, 128, 0.08);
+  color: inherit;
+  font-size: 11px;
   font-weight: 700;
-  line-height: 14px;
-  text-align: center;
+  line-height: 1;
+  opacity: 0.7;
+  cursor: pointer;
 }
 
-.safety-text {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.help-btn:hover {
+  opacity: 1;
 }
 
-[data-theme='dark'] .safety-strip {
-  background: rgba(240, 160, 32, 0.16);
-  color: #f0b357;
+.help-content {
+  max-width: 320px;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .state-strip {
@@ -2265,16 +3152,8 @@ watch(isConnected, (val, old) => {
   padding-top: 10px;
 }
 
-.telemetry-card {
-  order: 2;
-}
-
-.log-card {
-  order: 3;
-}
-
 .advanced-card {
-  order: 4;
+  order: 2;
   opacity: 0.96;
 }
 
@@ -2402,6 +3281,260 @@ watch(isConnected, (val, old) => {
   margin-top: 6px;
 }
 
+.vs-section {
+  margin-bottom: 10px;
+}
+
+.vs-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.vs-head-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.vs-dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vs-identity {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.vs-robot-id {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vs-model {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(32, 128, 240, 0.1);
+  color: #1b6fd6;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.vs-serial {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  opacity: 0.62;
+}
+
+.vs-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
+.vs-conn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(128, 128, 128, 0.5);
+}
+
+.vs-conn-dot.on {
+  background: #18a058;
+  box-shadow: 0 0 0 3px rgba(24, 160, 88, 0.16);
+}
+
+.vs-conn-dot.on.warn {
+  background: #f0a020;
+  box-shadow: 0 0 0 3px rgba(240, 160, 32, 0.18);
+}
+
+.vs-tiles {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1.3fr) minmax(130px, 0.8fr) minmax(150px, 0.9fr);
+  gap: 8px;
+}
+
+.vs-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(128, 128, 128, 0.07);
+  border: 1px solid rgba(128, 128, 128, 0.12);
+}
+
+.vs-battery-tile {
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.vs-ring-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+}
+
+.vs-ring {
+  width: 64px;
+  height: 64px;
+  transform: rotate(-90deg);
+}
+
+.vs-ring-bg,
+.vs-ring-fg {
+  fill: none;
+  stroke-width: 7;
+}
+
+.vs-ring-bg {
+  stroke: rgba(128, 128, 128, 0.16);
+}
+
+.vs-ring-fg {
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.35s ease, stroke 0.35s ease;
+}
+
+.vs-ring-fg.tone-ok {
+  stroke: #18a058;
+}
+
+.vs-ring-fg.tone-warn {
+  stroke: #f0a020;
+}
+
+.vs-ring-fg.tone-danger {
+  stroke: #d03050;
+}
+
+.vs-ring-fg.tone-none {
+  stroke: rgba(128, 128, 128, 0.35);
+}
+
+.vs-ring-text {
+  position: absolute;
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.vs-tile-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  opacity: 0.6;
+}
+
+.vs-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-content: flex-start;
+}
+
+.vs-badges :deep(.n-tag) {
+  font-variant-numeric: tabular-nums;
+}
+
+.chip-label {
+  opacity: 0.72;
+}
+
+.vs-version-tile {
+  cursor: pointer;
+  user-select: none;
+}
+
+.vs-version-tile:focus-visible {
+  outline: 2px solid var(--agv-blue);
+  outline-offset: 1px;
+}
+
+.vs-fold-arrow {
+  margin-left: 3px;
+  font-size: 10px;
+  opacity: 0.65;
+}
+
+.vs-main-value {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  word-break: break-all;
+  font-variant-numeric: tabular-nums;
+}
+
+.vs-sub-value {
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: 0.62;
+  word-break: break-all;
+}
+
+.vs-dashboard .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.capability-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.07);
+  border: 1px solid rgba(128, 128, 128, 0.1);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.capability-row {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.capability-name {
+  flex: 0 0 auto;
+  font-weight: 700;
+  opacity: 0.78;
+}
+
+.capability-items {
+  flex: 1;
+  min-width: 0;
+  opacity: 0.78;
+  word-break: break-all;
+}
+
 .kv-grid {
   display: flex;
   flex-direction: column;
@@ -2431,6 +3564,21 @@ watch(isConnected, (val, old) => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.panel-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.panel-conn-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .panel-name {
@@ -2549,6 +3697,43 @@ watch(isConnected, (val, old) => {
   flex-direction: column;
   align-items: center;
   gap: 6px;
+}
+
+.move-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  width: 204px;
+  user-select: none;
+}
+
+.move-spacer {
+  pointer-events: none;
+}
+
+.move-btn {
+  min-height: 44px;
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  touch-action: none;
+  user-select: none;
+}
+
+.move-btn.move-active {
+  transform: scale(0.97);
+  box-shadow: inset 0 0 0 2px rgba(24, 160, 88, 0.45);
+}
+
+.move-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px dashed rgba(128, 128, 128, 0.18);
+  background: rgba(128, 128, 128, 0.06);
+  font-size: 10.5px;
+  opacity: 0.5;
 }
 
 .joystick {
@@ -2677,7 +3862,8 @@ watch(isConnected, (val, old) => {
 
 .rot-btn {
   min-width: 112px;
-  touch-action: pan-y;
+  touch-action: none;
+  user-select: none;
   user-select: none;
 }
 
@@ -2691,6 +3877,105 @@ watch(isConnected, (val, old) => {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
   gap: 8px;
+}
+
+.cap-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cap-group {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+}
+
+.cap-group-title {
+  padding: 3px 8px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.12);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0.78;
+}
+
+.cap-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
+.cap-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.06);
+  border: 1px solid rgba(128, 128, 128, 0.1);
+}
+
+.cap-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  opacity: 0.62;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cap-button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cap-button-row :deep(.n-button) {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.cap-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cap-edit-label {
+  flex: 0 0 auto;
+  font-size: 11px;
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
+.cap-edit-input {
+  flex: 1;
+  min-width: 64px;
+  max-width: 100px;
+}
+
+.cap-edit-input :deep(.n-input) {
+  --n-height: 24px;
+  font-size: 11.5px;
+}
+
+.cap-empty-hint {
+  font-size: 11.5px;
+  opacity: 0.55;
 }
 
 .last-cmd {
@@ -2785,6 +4070,7 @@ watch(isConnected, (val, old) => {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  margin-bottom: 6px;
 }
 
 .log-box {
@@ -2828,6 +4114,26 @@ watch(isConnected, (val, old) => {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.status-tag {
+  flex: 0 0 auto;
+  justify-content: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-tag :deep(.n-tag__content) {
+  width: 100%;
+  text-align: center;
+}
+
+.heartbeat-tag {
+  min-width: 86px;
+}
+
+.motion-tag {
+  min-width: 58px;
 }
 
 [data-theme='dark'] .log-box {
@@ -2923,13 +4229,6 @@ watch(isConnected, (val, old) => {
   flex-wrap: wrap;
 }
 
-.safety-strip.compact {
-  margin-top: 4px;
-  padding: 2px 6px;
-  min-height: 18px;
-  font-size: 11px;
-}
-
 /* 已连接时控制区置顶仅在移动端单列布局生效，桌面端保持左配置/右控制 */
 
 @media (max-width: 992px) {
@@ -2983,20 +4282,8 @@ watch(isConnected, (val, old) => {
     bottom: 2px;
   }
 
-  .desc {
-    font-size: 12px;
-    line-height: 1.5;
-  }
-
   .section-label {
     font-size: 11.5px;
-  }
-
-  .safety-strip {
-    margin-top: 4px;
-    padding: 2px 6px;
-    min-height: 18px;
-    font-size: 11px;
   }
 
   .state-strip {
@@ -3036,40 +4323,153 @@ watch(isConnected, (val, old) => {
     order: 2;
   }
 
-  .log-card {
+  .sessions-card {
     order: 3;
   }
 
-  .telemetry-card {
+  .info-card {
     order: 4;
   }
 
-  .sessions-card {
-    order: 5;
-  }
-
-  .info-card {
-    order: 6;
-  }
-
   .advanced-card {
-    order: 7;
+    order: 5;
   }
 
   .layout-connected .control-card {
     order: 1;
   }
 
-  .layout-connected .log-card {
+  .layout-connected .conn-card {
     order: 2;
   }
 
-  .layout-connected .telemetry-card {
+  .layout-connected .sessions-card {
     order: 3;
   }
 
-  .layout-connected .conn-card {
+  .layout-connected .info-card {
     order: 4;
+  }
+
+  .layout-connected .advanced-card {
+    order: 5;
+  }
+
+  .vs-section {
+    margin-bottom: 6px;
+  }
+
+  .vs-section-head {
+    margin-bottom: 4px;
+    gap: 5px;
+  }
+
+  .vs-robot-id {
+    font-size: 12.5px;
+  }
+
+  .vs-model {
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
+
+  .vs-serial {
+    display: none;
+  }
+
+  .vs-dashboard {
+    gap: 5px;
+  }
+
+  .vs-tiles {
+    grid-template-columns: 44px minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      'battery state state'
+      'battery ip version';
+    gap: 4px 5px;
+  }
+
+  .vs-battery-tile {
+    grid-area: battery;
+    padding: 2px;
+  }
+
+  .vs-battery-tile .vs-tile-label {
+    display: none;
+  }
+
+  .vs-ring-wrap,
+  .vs-ring {
+    width: 40px;
+    height: 40px;
+  }
+
+  .vs-ring-text {
+    font-size: 11px;
+  }
+
+  .vs-state-tile {
+    grid-area: state;
+    padding: 4px 6px;
+    gap: 1px;
+  }
+
+  .vs-ip-tile {
+    grid-area: ip;
+  }
+
+  .vs-version-tile {
+    grid-area: version;
+  }
+
+  .vs-badges {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 4px;
+    padding-bottom: 1px;
+    scrollbar-width: none;
+  }
+
+  .vs-badges::-webkit-scrollbar {
+    display: none;
+  }
+
+  .vs-badges :deep(.n-tag) {
+    flex: 0 0 auto;
+  }
+
+  .vs-info-tile {
+    padding: 4px 6px;
+    gap: 4px;
+  }
+
+  .vs-info-tile .vs-tile-label {
+    font-size: 9.5px;
+    opacity: 0.55;
+  }
+
+  .vs-info-tile .vs-main-value {
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .vs-info-tile .vs-sub-value {
+    display: none;
+  }
+
+  .vs-version-tile:not(.expanded) {
+    justify-content: center;
+  }
+
+  .vs-version-tile.expanded {
+    gap: 2px;
+  }
+
+  .vs-version-tile.expanded .vs-sub-value {
+    display: block;
+    font-size: 10px;
   }
 
   .col-left :deep(.n-card),
@@ -3152,23 +4552,18 @@ watch(isConnected, (val, old) => {
     flex: 0 0 auto;
   }
 
-  .joystick {
-    width: 158px;
-    height: 158px;
+  .move-pad {
+    width: 168px;
+    gap: 4px;
   }
 
-  .joy-knob {
-    width: 52px;
-    height: 52px;
-    margin-left: -26px;
-    margin-top: -26px;
+  .move-btn {
+    min-height: 44px;
+    padding: 0 4px;
+    font-size: 12.5px;
   }
 
-  .joy-ring {
-    inset: 22px;
-  }
-
-  .joy-label {
+  .move-center {
     font-size: 10px;
   }
 
@@ -3207,6 +4602,26 @@ watch(isConnected, (val, old) => {
     padding: 6px 8px;
     font-size: 13px;
     font-weight: 600;
+  }
+
+  .cap-sections {
+    grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+    gap: 5px;
+  }
+
+  .cap-button-row :deep(.n-button) {
+    flex: 1 1 calc(50% - 2px);
+    min-height: 34px;
+    height: auto;
+    padding: 4px 6px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .cap-edit-input {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
   }
 
   .last-cmd {
@@ -3315,10 +4730,6 @@ watch(isConnected, (val, old) => {
   }
 
   /* 弹窗内移动端：连接表单折叠式紧凑显示 */
-  .agvctl-embedded .safety-strip.compact {
-    display: none;
-  }
-
   .agvctl-embedded .conn-form :deep(.n-form-item) {
     margin-bottom: 6px;
   }

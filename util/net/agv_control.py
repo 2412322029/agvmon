@@ -27,7 +27,7 @@
     accept_timeout = 10.0
     heartbeat_timeout = 8.0         # 超过该时间未收到任何设备数据判定断线
     status_interval = 3.0           # 新协议状态轮询间隔
-    motion_lease_ms = 900           # 运动租约（前端需在租约内续发 move）
+    motion_lease_ms = 300           # 运动租约（前端需在租约内续发 move）
     max_linear_speed = 1000         # mm/s
     max_rot_speed = 200
     max_move_duration = 5.0         # 单次显式 movement duration 上限（秒）
@@ -164,7 +164,7 @@ ACTUATOR_CODES = {
     0x524: "旋转",
 }
 
-MOTION_REPEAT_INTERVAL = 0.075
+MOTION_REPEAT_INTERVAL = 0.04
 LEGACY_HEARTBEAT_INTERVAL = 1.0
 TICK_INTERVAL = 0.5
 
@@ -222,7 +222,7 @@ def _limits() -> dict:
         "max_linear": _cfg_int("max_linear_speed", 1000),
         "max_rot": _cfg_int("max_rot_speed", 200),
         "max_move_duration": _cfg_float("max_move_duration", 5.0),
-        "motion_lease_ms": _cfg_int("motion_lease_ms", 900),
+        "motion_lease_ms": _cfg_int("motion_lease_ms", 300),
     }
 
 
@@ -272,7 +272,7 @@ AGV_CONTROL_DEFAULTS = {
     "accept_timeout": 10.0,
     "heartbeat_timeout": 8.0,
     "status_interval": 3.0,
-    "motion_lease_ms": 900,
+    "motion_lease_ms": 300,
     "max_linear_speed": 1000,
     "max_rot_speed": 200,
     "max_move_duration": 5.0,
@@ -337,8 +337,20 @@ def now_ts() -> str:
     return datetime.now().strftime("%H:%M:%S.%f")[:-3]
 
 
+def decode_text(raw: bytes) -> str:
+    """解码设备文本：新固件用 UTF-8，低版本设备可能用 GBK/GB18030。"""
+    if not raw:
+        return ""
+    for encoding in ("utf-8-sig", "gb18030", "big5"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
+
+
 def _encode_cstr(raw: bytes) -> str:
-    return raw.split(b"\x00", 1)[0].decode("utf-8", "replace")
+    return decode_text(raw.split(b"\x00", 1)[0])
 
 
 def detect_local_ip(host: str, port: int, override: str = "") -> str:
@@ -813,6 +825,7 @@ class AgvControlSession:
             "usr_id": None,
             "robot_id": "",
             "agv_type": "",
+            "prod_no": "",
             "local_ip": "",
             "car_type": None,
             "max_speed": None,
@@ -893,7 +906,7 @@ class AgvControlSession:
         self._accept_timeout = _cfg_float("accept_timeout", 10.0)
         self._heartbeat_timeout = _cfg_float("heartbeat_timeout", 8.0)
         self._status_interval = _cfg_float("status_interval", 3.0)
-        self._motion_lease_ms = _cfg_int("motion_lease_ms", 900)
+        self._motion_lease_ms = _cfg_int("motion_lease_ms", 300)
         self._max_linear = _cfg_int("max_linear_speed", 1000)
         self._max_rot = _cfg_int("max_rot_speed", 200)
         self._max_move_duration = _cfg_float("max_move_duration", 5.0)
@@ -911,6 +924,7 @@ class AgvControlSession:
         return {
             "robot_id": "",
             "agv_type": "",
+            "prod_no": "",
             "car_info": None,
             "capability": None,
             "status": None,
@@ -1329,6 +1343,10 @@ class AgvControlSession:
     def close(self) -> None:
         """删除会话前的彻底清理。"""
         self._want_connected = False
+        with contextlib.suppress(Exception):
+            if self.state == STATE_CONNECTED:
+                self.release_motion("会话已销毁")
+                self.release_actuator("会话已销毁")
         self._stop_event.set()
         self._wake_event.set()
         self._disconnect_event.set()
@@ -1539,6 +1557,7 @@ class AgvControlSession:
                 "usr_id": None,
                 "robot_id": "",
                 "agv_type": "",
+                "prod_no": "",
                 "local_ip": "",
                 "car_type": None,
                 "max_speed": None,
@@ -1797,7 +1816,7 @@ class AgvControlSession:
                 self._close_sock(ls)
 
         try:
-            resp = json.loads(frame["payload"].decode("utf-8", "replace"))
+            resp = json.loads(decode_text(frame["payload"]))
         except Exception as exc:  # noqa: BLE001
             raise AgvControlError(
                 f"登录响应不是有效 JSON（msgType={frame['msg_type']:#x}）",
@@ -1876,7 +1895,7 @@ class AgvControlSession:
             label="建立控制通道 msgType=65552",
         )
         try:
-            car = json.loads(payload.decode("utf-8", "replace"))
+            car = json.loads(decode_text(payload))
         except Exception:
             car = {}
         mp = (car.get("msg_param") or [{}])[0]
@@ -1891,15 +1910,23 @@ class AgvControlSession:
             raise AgvControlError(msg, code=f"CONNECT_{code or 'ERR'}", retryable=False)
         robot_id = str(car.get("robot_id", "") or "")
         agv_type = str(car.get("agv_type", "") or "")
+        prod_no = str(car.get("prod_no", "") or "")
+        if car.get("lan_type") not in (None, ""):
+            self.info["lan_type"] = str(car.get("lan_type"))
         self.info["robot_id"] = robot_id
         self.info["agv_type"] = agv_type
+        self.info["prod_no"] = prod_no
+        if robot_id:
+            self.name = robot_id
         self.telemetry["robot_id"] = robot_id
         self.telemetry["agv_type"] = agv_type
+        self.telemetry["prod_no"] = prod_no
         self.telemetry["car_info"] = car
         self._log(
             "sys",
             "控制通道已建立",
-            f"robot_id={robot_id or '-'} · agv_type={agv_type or '-'}",
+            f"robot_id={robot_id or '-'} · agv_type={agv_type or '-'}"
+            f" · prod_no={prod_no or '-'}",
             level="success",
         )
 
@@ -1912,7 +1939,7 @@ class AgvControlSession:
                 log_tx=True,
                 label="请求能力模板 msgType=2",
             )
-            cap = json.loads(cap_payload.decode("utf-8", "replace"))
+            cap = json.loads(decode_text(cap_payload))
             self.telemetry["capability"] = cap
             self._publish_telemetry()
             self._log("sys", "能力模板已获取", "msgType=2")
@@ -1992,7 +2019,7 @@ class AgvControlSession:
 
         if t == MSG_NEW_HEARTBEAT:
             try:
-                info = json.loads(payload.decode("utf-8", "replace"))
+                info = json.loads(decode_text(payload))
             except Exception:
                 info = {}
             self.telemetry["last_heartbeat"] = info
@@ -2029,9 +2056,9 @@ class AgvControlSession:
 
         if t == MSG_NEW_GET_STATUS:
             try:
-                obj = json.loads(payload.decode("utf-8", "replace"))
+                obj = json.loads(decode_text(payload))
             except Exception:
-                obj = {"_raw": payload.decode("utf-8", "replace")}
+                obj = {"_raw": decode_text(payload)}
             self.telemetry["status"] = obj
             self.telemetry["last_status_at"] = time.time()
             self._publish_telemetry()
@@ -2040,9 +2067,9 @@ class AgvControlSession:
 
         if t == MSG_NEW_GET_CAP:
             try:
-                obj = json.loads(payload.decode("utf-8", "replace"))
+                obj = json.loads(decode_text(payload))
             except Exception:
-                obj = {"_raw": payload.decode("utf-8", "replace")}
+                obj = {"_raw": decode_text(payload)}
             self.telemetry["capability"] = obj
             self._publish_telemetry()
             self._put_pending(t, payload)
@@ -2062,7 +2089,7 @@ class AgvControlSession:
 
         # 4 急停应答 / 5 AVD 应答 / 其他
         if not self._put_pending(t, payload):
-            text = payload.decode("utf-8", "replace")
+            text = decode_text(payload)
             self._log(
                 "rx",
                 f"RX msgType={t}",
@@ -2226,11 +2253,11 @@ class AgvControlSession:
     @staticmethod
     def _parse_reply_code(payload: bytes) -> tuple[str, str]:
         try:
-            obj = json.loads(payload.decode("utf-8", "replace"))
+            obj = json.loads(decode_text(payload))
             p = (obj.get("msg_param") or [{}])[0]
             return str(p.get("code", "")), str(p.get("errinfo", ""))
         except Exception:
-            return "", payload.decode("utf-8", "replace")
+            return "", decode_text(payload)
 
     def _new_capability(self, cmd_type: str, params: dict, repeat: int = 1, interval: float = 0.1) -> dict:
         robot_id = self.info.get("robot_id") or self.telemetry.get("robot_id") or ""
@@ -2588,7 +2615,7 @@ class AgvControlSession:
             self._log("rx", "设备详情", json.dumps(self.telemetry["detail"], ensure_ascii=False), msg_type=t)
             self._publish_telemetry()
         else:
-            text = p.decode("utf-8", "replace")
+            text = decode_text(p)
             self._log(
                 "rx",
                 f"RX msgType={t}",
@@ -2682,56 +2709,68 @@ class AgvControlSession:
                 code="SPEED_LIMIT",
                 retryable=False,
             )
-        if (vx or vy) and rot:
-            raise AgvControlError(
-                "平移与旋转不能同时进行，请分别操作",
-                code="MIXED_MOTION",
-                retryable=False,
-            )
         return vx, vy, rot
 
-    def _build_move_frame(self, vx: int, vy: int, rot: int) -> tuple[bytes, str, str]:
-        """按当前协议构造一帧运动指令，返回 (frame_bytes/new_json, label, text)。"""
+    def _build_move_frames(self, vx: int, vy: int, rot: int) -> list[tuple[bytes, str, str]]:
+        """按当前协议构造运动指令帧列表，返回 [(frame_bytes, label, text)]。"""
         if self.protocol == "new":
             robot_id = self.info.get("robot_id") or self.telemetry.get("robot_id") or ""
             if not robot_id:
                 raise AgvControlError("缺少 robot_id，无法运动", code="NO_ROBOT_ID", retryable=False)
-            if rot:
+            has_trans = bool(vx or vy)
+            if rot and has_trans:
+                text = json_chassis(robot_id, vel_x=vx, vel_y=vy, omg=rot)
+            elif rot:
                 text = json_chassis(robot_id, omg=rot)
             else:
                 text = json_chassis(robot_id, vel_x=vx, vel_y=vy)
             frame = build_new_json_frame(self.info.get("usr_id") or 0, MSG_NEW_EXECUTE, text)
-            label = f"运动指令 msgType=3"
-            return frame, label, text
+            return [(frame, "运动指令 msgType=3", text)]
 
-        # 旧协议：carType=0 前进/后退使用 velY 字段；carType=1 前进用 velX、横移用 velY
+        # 旧协议：平移与旋转使用不同 msgType，同时操作时分两帧发送
         car_type = self.info.get("car_type")
         if car_type is None:
             vehicle = self.telemetry.get("vehicle") or {}
             car_type = int(vehicle.get("carType", 0) or 0)
         car_type = int(car_type or 0)
+        out: list[tuple[bytes, str, str]] = []
         if rot:
             msg_type = 259 if car_type == 0 else 771
-            vel_x, vel_y, rot_vel = 0, 0, rot
-        else:
+            payload = build_move_payload(1, 0, 0, 0, rot, 1, 800)
+            frame = frame40(
+                msg_type,
+                user_id=self.info.get("usr_id") or 0,
+                seq=self._old_next_seq(),
+                payload=payload,
+            )
+            out.append(
+                (
+                    frame,
+                    f"运动指令 msgType={msg_type}",
+                    f"msgType={msg_type} velX=0 velY=0 rotVel={rot} stopFlag=1 targetVelocity=1 maxAcc=800",
+                )
+            )
+        if vx or vy:
             msg_type = 257 if car_type == 0 else 769
             if car_type == 0:
-                vel_x, vel_y, rot_vel = vy, vx, 0
+                vel_x, vel_y = vy, vx
             else:
-                vel_x, vel_y, rot_vel = vx, vy, 0
-        payload = build_move_payload(1, 0, vel_x, vel_y, rot_vel, 1, 800)
-        frame = frame40(
-            msg_type,
-            user_id=self.info.get("usr_id") or 0,
-            seq=self._old_next_seq(),
-            payload=payload,
-        )
-        label = f"运动指令 msgType={msg_type}"
-        text = (
-            f"msgType={msg_type} velX={vel_x} velY={vel_y} rotVel={rot_vel} "
-            f"stopFlag=1 targetVelocity=1 maxAcc=800"
-        )
-        return frame, label, text
+                vel_x, vel_y = vx, vy
+            payload = build_move_payload(1, 0, vel_x, vel_y, 0, 1, 800)
+            frame = frame40(
+                msg_type,
+                user_id=self.info.get("usr_id") or 0,
+                seq=self._old_next_seq(),
+                payload=payload,
+            )
+            out.append(
+                (
+                    frame,
+                    f"运动指令 msgType={msg_type}",
+                    f"msgType={msg_type} velX={vel_x} velY={vel_y} rotVel=0 stopFlag=1 targetVelocity=1 maxAcc=800",
+                )
+            )
+        return out
 
     def _build_stop_move_frames(self, motion: Optional[dict]) -> list[tuple[bytes, str, str]]:
         """构造运动停止帧（new 返回 JSON 帧，old 返回 40B 短帧）。"""
@@ -2740,7 +2779,11 @@ class AgvControlSession:
             if not robot_id:
                 return []
             if motion and motion.get("rot"):
-                texts = [json_chassis(robot_id, omg=0)]
+                has_trans = bool(motion.get("vx") or motion.get("vy"))
+                texts = []
+                if has_trans:
+                    texts.append(json_chassis(robot_id, vel_x=0, vel_y=0))
+                texts.append(json_chassis(robot_id, omg=0))
             else:
                 texts = [json_chassis(robot_id, vel_x=0, vel_y=0)]
             out = []
@@ -2817,10 +2860,10 @@ class AgvControlSession:
                 elif now >= motion["next_send"]:
                     motion["next_send"] = now + MOTION_REPEAT_INTERVAL
                     try:
-                        frame, label, text = self._build_move_frame(
+                        for frame, label, text in self._build_move_frames(
                             motion["vx"], motion["vy"], motion["rot"]
-                        )
-                        self._send_frame(frame, log_tx=False)
+                        ):
+                            self._send_frame(frame, log_tx=False)
                     except AgvControlError as exc:
                         self._motion = None
                         stopped_reason = f"运动指令发送失败：{exc.message}"
@@ -2896,7 +2939,7 @@ class AgvControlSession:
             lease = True
 
         # 提前验证帧构造（避免进入节拍后才报错）
-        self._build_move_frame(vx, vy, rot)
+        self._build_move_frames(vx, vy, rot)
 
         with self._motion_lock:
             prev = self._motion
@@ -2909,12 +2952,16 @@ class AgvControlSession:
                 "rot": rot,
                 "started_at": time.time(),
                 "deadline": deadline,
-                "next_send": 0.0,
+                "next_send": now + MOTION_REPEAT_INTERVAL,
                 "lease": lease,
             }
             motion_snapshot = self._motion_snapshot_locked(now)
         if started:
-            direction = "旋转" if rot else "平移"
+            # 首次/变更立即下发，避免等待后台节拍造成卡顿
+            with contextlib.suppress(Exception):
+                for frame, _label, _text in self._build_move_frames(vx, vy, rot):
+                    self._send_frame(frame, log_tx=False)
+            direction = "平移+旋转" if rot and (vx or vy) else "旋转" if rot else "平移"
             self._log(
                 "sys",
                 "开始运动",

@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import threading
 import time
 import xml.etree.ElementTree as ET
 
@@ -195,9 +196,160 @@ def AlarmType(t: str):
         }
 
 
+AMR_STATUS_CACHE_NAME = "amrstatus.json"
+_PROJECT_STATUS_PATH_TTL = 5.0
+_status_cache_lock = threading.Lock()
+_default_status_cache: tuple[tuple, dict] | None = None
+_project_status_cache: dict[str, tuple[tuple, dict]] = {}
+_project_status_path_cache: tuple[float, str | None] | None = None
+
+
+def _parse_status_abnormal(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    text = str(value).strip().lower()
+    if text in ("", "0", "false", "no", "n"):
+        return False
+    if text in ("1", "true", "yes", "y"):
+        return True
+    try:
+        return bool(int(text))
+    except ValueError:
+        return bool(text)
+
+
+def _project_status_file() -> str | None:
+    """当前项目的 AMR 状态映射缓存文件（短时缓存路径，避免每条消息读索引）。"""
+    global _project_status_path_cache
+    now = time.monotonic()
+    if (
+        _project_status_path_cache is not None
+        and now - _project_status_path_cache[0] <= _PROJECT_STATUS_PATH_TTL
+    ):
+        return _project_status_path_cache[1]
+    path = None
+    try:
+        from util.core.projects import cache_root
+
+        path = str(cache_root() / AMR_STATUS_CACHE_NAME)
+    except Exception:
+        path = None
+    _project_status_path_cache = (now, path)
+    return path
+
+
+def _read_status_map(path: str) -> dict[tuple[str, str], tuple[str, bool]]:
+    """读取状态映射文件，兼容 AmrStatusInfo.json 的 {"data": [...]} 和列表格式。"""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception:
+        return {}
+    entries = raw.get("data", []) if isinstance(raw, dict) else raw
+    result: dict[tuple[str, str], tuple[str, bool]] = {}
+    for item in entries if isinstance(entries, list) else []:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("code", "")).strip()
+        type_code = str(item.get("type", "")).strip()
+        name = str(item.get("name", "")).strip()
+        if not code or not type_code or not name:
+            continue
+        result[(code, type_code)] = (name, _parse_status_abnormal(item.get("abnormal")))
+    return result
+
+
+def _default_status_map() -> dict[tuple[str, str], tuple[str, bool]]:
+    global _default_status_cache
+    path = os.path.join(DATA_DIR, "AmrStatusInfo.json")
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    stamp = (st.st_mtime_ns, st.st_size)
+    with _status_cache_lock:
+        cached = _default_status_cache
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+    mapping = _read_status_map(path)
+    with _status_cache_lock:
+        _default_status_cache = (stamp, mapping)
+    return mapping
+
+
+def _project_status_map() -> dict[tuple[str, str], tuple[str, bool]]:
+    path = _project_status_file()
+    if not path:
+        return {}
+    try:
+        st = os.stat(path)
+    except OSError:
+        with _status_cache_lock:
+            _project_status_cache.pop(path, None)
+        return {}
+    stamp = (st.st_mtime_ns, st.st_size)
+    with _status_cache_lock:
+        cached = _project_status_cache.get(path)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+    mapping = _read_status_map(path)
+    with _status_cache_lock:
+        if len(_project_status_cache) > 16:
+            _project_status_cache.clear()
+        _project_status_cache[path] = (stamp, mapping)
+    return mapping
+
+
+def save_project_amr_status_defs(entries) -> int:
+    """把当前项目 RCS 获取的 AMR 状态映射写入项目缓存，返回写入条数。"""
+    global _project_status_path_cache
+    normalized = []
+    for item in entries if isinstance(entries, list) else []:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("code", "")).strip()
+        type_code = str(item.get("type", "")).strip()
+        name = str(item.get("name", "")).strip()
+        if not code or not type_code or not name:
+            continue
+        normalized.append(
+            {
+                "code": code,
+                "name": name,
+                "type": type_code,
+                "abnormal": "1" if _parse_status_abnormal(item.get("abnormal")) else "0",
+            }
+        )
+    if not normalized:
+        return 0
+    from util.core.projects import cache_root
+
+    path = cache_root() / AMR_STATUS_CACHE_NAME
+    tmp_path = path.with_name(AMR_STATUS_CACHE_NAME + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(normalized, f, indent=2, ensure_ascii=False)
+    os.replace(tmp_path, path)
+    _project_status_path_cache = None
+    return len(normalized)
+
+
+def refresh_project_amr_status_defs(timeout: float = 10.0) -> int:
+    """从当前项目的 RCS 拉取 AMR 状态映射并写入项目缓存。"""
+    from util.net.rcs4_api import Rcs4Api
+
+    with Rcs4Api(timeout=timeout) as api:
+        defs = api.find_amr_status_defs()
+    return save_project_amr_status_defs(defs)
+
+
 def AmrStatusType(t: str, types="1"):
     """
     根据机器人状态代码查询状态名称和异常标识
+
+    优先使用当前项目从 RCS 获取的状态映射，缺失的状态回退到内置
+    ``AmrStatusInfo.json`` 默认映射。
 
     参数:
         t: 机器人状态代码（如"1"表示任务完成）
@@ -205,26 +357,16 @@ def AmrStatusType(t: str, types="1"):
     返回:
         dict: 包含状态名称和异常标识的字典
     """
-
-    # 构建AmrStatusInfo.json文件路径
-    file_path = os.path.join(DATA_DIR, "AmrStatusInfo.json")
-
+    key = (str(t), str(types))
     try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-
-        # 获取状态列表
-        status_list = data.get("data", [])
-
-        # 查找匹配的状态
-        for status in status_list:
-            if status.get("code") == str(t) and status.get("type") == types:
-                return status.get("name", "-"), bool(int(status.get("abnormal", False)))
-
-        # 如果未找到匹配的状态
-        return f"未知状态({t})", False
+        name, abnormal = _project_status_map().get(key, (None, False))
+        if name is None:
+            name, abnormal = _default_status_map().get(key, (None, False))
+        if name is not None:
+            return name, abnormal
     except Exception:
-        return f"未知状态({t})", False
+        pass
+    return f"未知状态({t})", False
 
 
 def parse_mapxml(content):

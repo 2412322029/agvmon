@@ -55,6 +55,42 @@ from util.net.agv_control import (
 
 agv_control_router = APIRouter(prefix="/agv-control", tags=["agv-control"])
 
+# 控制通道断开后等待一小段时间再销毁会话，避免短暂网络抖动误删
+_SESSION_IDLE_DESTROY_SECONDS = 5.0
+_pending_destroy: dict[str, asyncio.TimerHandle] = {}
+
+
+def _cancel_pending_destroy(session_id: str) -> None:
+    handle = _pending_destroy.pop(session_id, None)
+    if handle is not None:
+        handle.cancel()
+
+
+def _schedule_session_destroy(session_id: str) -> None:
+    _cancel_pending_destroy(session_id)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    def _fire() -> None:
+        _pending_destroy.pop(session_id, None)
+        session = agv_sessions.get(session_id)
+        if session is None or session.subscriber_count > 0:
+            return
+
+        async def _destroy() -> None:
+            with contextlib.suppress(Exception):
+                removed = await asyncio.to_thread(agv_sessions.remove, session_id)
+                if removed:
+                    logger.info(f"AGV 控制会话 {session_id} 已无客户端连接，自动销毁")
+
+        loop.create_task(_destroy())
+
+    _pending_destroy[session_id] = loop.call_later(
+        _SESSION_IDLE_DESTROY_SECONDS, _fire
+    )
+
 
 # ----------------------------------------------------------------------
 # 请求模型
@@ -182,6 +218,7 @@ async def get_session(session_id: str):
 
 @agv_control_router.delete("/sessions/{session_id}")
 async def delete_session(session_id: str):
+    _cancel_pending_destroy(session_id)
     removed = await asyncio.to_thread(agv_sessions.remove, session_id)
     if not removed:
         raise _error(f"会话不存在: {session_id}", 404)
@@ -442,6 +479,7 @@ async def websocket_agv_control_endpoint(websocket: WebSocket, session_id: str) 
         await websocket.close(code=4409)
         return
     session.bind_loop(asyncio.get_running_loop())
+    _cancel_pending_destroy(session_id)
 
     await websocket.send_json(
         {
@@ -496,5 +534,7 @@ async def websocket_agv_control_endpoint(websocket: WebSocket, session_id: str) 
             if not task.done():
                 task.cancel()
         session.unsubscribe(queue)
+        if session.subscriber_count == 0 and agv_sessions.get(session_id) is session:
+            _schedule_session_destroy(session_id)
         with contextlib.suppress(Exception):
             await websocket.close()

@@ -74,6 +74,42 @@ def _as_list(value: Any) -> list:
     return []
 
 
+def normalize_amr_status_defs(items: Any) -> list[dict]:
+    """把 ``amrStatus/page`` 返回项转成 AmrStatusInfo.json 同款字段。"""
+    result: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in _as_list(items):
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("amrStatusCode") or item.get("code") or "").strip()
+        type_code = str(
+            item.get("amrStatusTypeCode") or item.get("type") or ""
+        ).strip()
+        name = str(item.get("amrStatusName") or item.get("name") or "").strip()
+        if not code or not type_code:
+            continue
+        key = (code, type_code)
+        if key in seen:
+            continue
+        seen.add(key)
+        abnormal_raw = item.get("abnormalFlag")
+        if abnormal_raw is None:
+            abnormal_raw = item.get("abnormal", 0)
+        if isinstance(abnormal_raw, str):
+            abnormal = abnormal_raw.strip().lower() in ("1", "true", "yes")
+        else:
+            abnormal = bool(abnormal_raw)
+        result.append(
+            {
+                "code": code,
+                "name": name,
+                "type": type_code,
+                "abnormal": "1" if abnormal else "0",
+            }
+        )
+    return result
+
+
 class Rcs4Api:
     """RCS 4.x 查询客户端（同步，线程安全）。"""
 
@@ -533,11 +569,45 @@ class Rcs4Api:
             return {str(k): str(v) for k, v in data.items()}
         return {}
 
+    def find_map_arguments(self) -> dict:
+        """地图参数（mapArguments 页面）：属性分组树 + 扁平属性定义。"""
+        tree = self._request("GET", f"{RCMS_WEB}/mapArguments/nodeTree")
+        data = self._request(
+            "POST",
+            f"{RCMS_WEB}/mapArguments/findAttributeList",
+            json_body={
+                "pageNum": 1,
+                "pageSize": 2000,
+                "sortOrder": "",
+                "sortName": "",
+                "code": "",
+                "parentCode": "",
+                "showName": None,
+                "argumentsKey": None,
+            },
+        )
+        rows = data.get("data") if isinstance(data, dict) else data
+        attributes = [item for item in _as_list(rows) if isinstance(item, dict)]
+        node_tree = [item for item in _as_list(tree) if isinstance(item, dict)]
+        return {
+            "nodeTree": node_tree,
+            "attributes": attributes,
+            "total": len(attributes),
+        }
+
     def find_amr_status_defs(self) -> list[dict]:
-        return self._page_all(
-            f"{RCMS_WEB}/amrStatus/page",
-            {"amrStatusCode": "", "amrStatusName": "", "amrStatusTypeCode": "", "sort": ""},
-            page_size=500,
+        """AMR 状态映射（``amrStatus/page``），字段与 AmrStatusInfo.json 对齐。"""
+        return normalize_amr_status_defs(
+            self._page_all(
+                f"{RCMS_WEB}/amrStatus/page",
+                {
+                    "amrStatusCode": "",
+                    "amrStatusName": "",
+                    "amrStatusTypeCode": "",
+                    "sort": "",
+                },
+                page_size=500,
+            )
         )
 
     # ------------------------------------------------------------------

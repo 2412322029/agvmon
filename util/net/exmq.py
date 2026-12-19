@@ -37,7 +37,6 @@ logger = logging.getLogger(__name__)
 SOURCE = "exmq"
 DEFAULT_TOPIC = "pubmsg/amr/#"
 DEFAULT_PORT = 32106
-OFFLINE_STATUS_TEXT = "离线"
 
 # program_info 中展示的计数器。前两项与 ZeroMQ 的 msg_dict 语义对齐，
 # 后几项用于在服务仪表盘上观察 MQTT 连接健康度。
@@ -100,7 +99,6 @@ def get_rdstag() -> str:
     return project_tag()
 
 
-@lru_cache(maxsize=1024)
 def _status_info(code: int) -> tuple[str, bool]:
     return AmrStatusType(code, "1")
 
@@ -156,9 +154,8 @@ def normalize_status(
 
     status_code = _to_int(payload.get("reportStatusCode"), -1)
     status_text, abnormal = _status_info(status_code)
+    # EXMQ 报文 online：1 在线，0 离线
     online = _to_bool(payload.get("online", 1))
-    if not online:
-        status_text = OFFLINE_STATUS_TEXT
 
     direction = _to_int(payload.get("direction"))
     lmr_info = payload.get("lmrInfo") if isinstance(payload.get("lmrInfo"), dict) else {}

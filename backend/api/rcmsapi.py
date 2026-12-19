@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import multiprocessing
 import socket
 from typing import Any, Dict
@@ -22,6 +23,8 @@ except RuntimeError:
     pass  # 如果已经设置过则跳过
 
 from util.net.rcms_api import RcmsApi
+
+logger = logging.getLogger(__name__)
 
 # 创建RcmsApi实例
 rapi = RcmsApi()
@@ -937,6 +940,8 @@ def update_config(
         return {"message": "error", "errors": ["仅允许本机或白名单 IP 修改配置"]}
 
     try:
+        was_initialized = bool(cfg.get("project.initialized"))
+        initializing = bool(config_data.get("project.initialized")) and not was_initialized
         skipped = []
         for key, value in config_data.items():
             if _is_sensitive_key(str(key).split(".")[-1]) and value == "":
@@ -949,6 +954,18 @@ def update_config(
             cfg.set(key, value)
         cfg.save()
         cfg.reload()
+        if initializing:
+            from util.codec.dataparse import refresh_project_amr_status_defs
+            from util.codec.map_arguments import refresh_project_map_arguments
+
+            for name, refresh in (
+                ("AMR 状态映射", refresh_project_amr_status_defs),
+                ("地图参数", refresh_project_map_arguments),
+            ):
+                try:
+                    refresh(timeout=5.0)
+                except Exception as exc:
+                    logger.warning("项目初始化时获取%s失败，使用默认显示: %s", name, exc)
         # global rapi
         # rapi = RcmsApi(host=cfg.get_with_reload("rcms.host"))
         # rapi.build_from_cache()

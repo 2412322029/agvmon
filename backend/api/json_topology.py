@@ -500,6 +500,36 @@ def refresh_json_topology_map(
     }
 
 
+@json_topology_router.get("/map_arguments")
+def get_map_arguments():
+    """地图参数（RCS mapArguments）：用于拓扑地图属性分组与中文名称显示。
+
+    优先读取当前项目缓存；缓存缺失且 RCS 可达时回源拉取并缓存。
+    """
+    from util.codec.map_arguments import (
+        load_map_arguments,
+        refresh_project_map_arguments,
+    )
+
+    cached = load_map_arguments()
+    if cached["attributes"] or cached["nodeTree"]:
+        return {"success": True, "source": "cache", **cached}
+    if not _rcs_reachable():
+        return {
+            "success": False,
+            "source": "cache",
+            "error": "RCS 服务不可达，且本地没有地图参数缓存",
+            **cached,
+        }
+    try:
+        refresh_project_map_arguments()
+        data = load_map_arguments()
+        return {"success": True, "source": "rcs4", **data}
+    except Exception as exc:
+        logger.warning("获取 RCS 4.x 地图参数失败: %s", exc)
+        return {"success": False, "source": "cache", "error": str(exc), **cached}
+
+
 @json_topology_router.get("/map_elements")
 def get_map_elements():
     """地图元素代码 → 名称（RCS 4.x mapEleConf/findAllMapElement）。"""
