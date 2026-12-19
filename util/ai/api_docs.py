@@ -330,6 +330,13 @@ DOCS: dict[str, dict[str, Any]] = {
         "use": "取消本系统下发的移动任务",
         "risk": "会中断车辆当前动作",
     },
+    "cancel_robot_task": {
+        "use": "取消机器人当前任务(_cls结尾)（MonitorClient 同款 CANCEL_TASK_REQ，按实时任务号取消）",
+        "avoid": "平台任务（任务号不以 _CLS 结尾）不能在监控客户端取消，改用 cancel_task_chain 走平台任务列表",
+        "risk": "会中断车辆当前动作",
+        "needs": "amr_code；可选 task_uid（不传取实时状态里的 task_uuid）",
+        "pair": ["move_robot", "robot_detail"],
+    },
     "stopagv": {
         "use": "停止指定车辆",
         "risk": "直接停车，影响现场运行",

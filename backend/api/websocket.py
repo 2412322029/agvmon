@@ -392,6 +392,36 @@ async def broadcast_robot_status(rdstag: str | None = None):
                 block_cells = get_block_cells(tag)
                 block_cells_by_map = get_block_cells_all(tag)
 
+                # 充电桩 / 道路封锁锁格 / 发布流量 / 有效车数（UDP 实时源写入，
+                # EXMQ 等数据源没有这些 key 时返回空对象，不影响已有字段）
+                monitor_maps = {normalize_map(None)}
+                monitor_maps.update(m for m in robot_maps.values() if m)
+                chargers_by_map: dict = {}
+                road_lock_cells_by_map: dict = {}
+                throughput_by_map: dict = {}
+                valid_robot_num_by_map: dict = {}
+                for map_code in sorted(monitor_maps):
+                    raw = r.get(f"{tag}:{map_code}:CHARGER_STATUS")
+                    if raw:
+                        data = _decode_optional_json(raw, None)
+                        if isinstance(data, dict):
+                            chargers_by_map[map_code] = data
+                    raw = r.get(f"{tag}:{map_code}:TRP_BLOCK_CELL:-2")
+                    if raw:
+                        data = _decode_optional_json(raw, None)
+                        if isinstance(data, dict):
+                            road_lock_cells_by_map[map_code] = data
+                    raw = r.get(f"{tag}:{map_code}:THROUGHPUT")
+                    if raw:
+                        data = _decode_optional_json(raw, None)
+                        if isinstance(data, dict):
+                            throughput_by_map[map_code] = data
+                    raw = r.get(f"{tag}:{map_code}:VALID_ROBOT_NUM")
+                    if raw:
+                        data = _decode_optional_json(raw, None)
+                        if isinstance(data, dict):
+                            valid_robot_num_by_map[map_code] = data
+
                 await _send_to_all(
                     orjson.dumps(
                         {
@@ -400,6 +430,10 @@ async def broadcast_robot_status(rdstag: str | None = None):
                             "data": robots,
                             "blockCells": block_cells,
                             "blockCellsByMap": block_cells_by_map,
+                            "chargersByMap": chargers_by_map,
+                            "roadLockCellsByMap": road_lock_cells_by_map,
+                            "throughputByMap": throughput_by_map,
+                            "validRobotNumByMap": valid_robot_num_by_map,
                             "active_connections": ws_get_connection_count(),
                             "active_connections_detail": ws_detail_gen(),
                         }

@@ -111,6 +111,8 @@ _REALTIME_PATTERNS = (
     "{tag}:VALID_ROBOT_NUM",
     "{tag}:*:THROUGHPUT",
     "{tag}:*:AREA_INFO",
+    "{tag}:*:CHARGER_STATUS",
+    "{tag}:CHARGER_STATUS",
     "{tag}:MAP_SWITCH:*",
     "{tag}:CHARGE_INFO",
     "{tag}:MOVE_TASK",

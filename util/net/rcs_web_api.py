@@ -9,7 +9,11 @@ import httpx
 
 from util.core.config import cfg
 from util.core.projects import cache_root
-from util.net.rcs4_api import Rcs4Api
+from util.net.rcs4_api import (
+    Rcs4Api,
+    control_response_ok,
+    parse_control_response,
+)
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger()
@@ -521,31 +525,24 @@ class RcsWebApi:
 
         def _sync():
             errors: list[str] = []
-            for channel in ("rtas", "rcms"):
+            # MonitorClient 主通道（RTAS amrControl）优先，Web amrControlBS 与
+            # RCMS amrControl 作为兜底，兼容不同平台版本。
+            for channel in ("monitor", "rtas_bs", "rcms"):
                 try:
                     raw = self.api4.cancel_task(uid, default_map, channel)
                 except Exception as exc:
                     errors.append(f"{channel}: {exc}")
                     continue
-                inner = raw
-                if isinstance(raw, str):
-                    try:
-                        inner = json.loads(raw)
-                    except (TypeError, ValueError):
-                        inner = {}
-                inner = inner if isinstance(inner, dict) else {}
-                inner_code = str(inner.get("code", "")).strip()
-                detail = str(inner.get("message") or "").strip()
-                if inner_code and inner_code != "0":
-                    errors.append(
-                        f"{channel}: {detail or f'code={inner_code}'}"
-                    )
+                inner = parse_control_response(raw)
+                ok, detail = control_response_ok(inner)
+                if not ok:
+                    errors.append(f"{channel}: {detail}")
                     continue
                 return {
                     "success": True,
                     "code": 0,
-                    "message": "已取消移动任务",
-                    "data": raw,
+                    "message": "已取消任务",
+                    "data": inner if inner else raw,
                     "channel": channel,
                 }
             # 任务已结束/不存在时 RCS 会返回“任务不存在”，此时取消已无意义：

@@ -13,6 +13,7 @@ from fastapi import APIRouter, Body
 
 from backend.api.redis_client import get_all_robot_status
 from util.core.config import cfg, r
+from util.net.rcs4_api import extract_control_task_uid
 from util.net.rcs_web_api import RcsWebApi
 
 logger = logging.getLogger(__name__)
@@ -189,6 +190,90 @@ def _clear_move_task(amr_code, task_uid=""):
         r.hdel(_move_task_key(), str(amr_code))
     except Exception:
         pass
+
+
+# 监控客户端（MonitorClient）/本系统下发的任务号以 _CLS 结尾；
+# 平台任务不能用 CANCEL_TASK_REQ 在监控客户端取消，否则调度状态会异常。
+CLIENT_TASK_SUFFIX = "_CLS"
+
+
+def _is_client_task_uid(task_uid: str) -> bool:
+    return str(task_uid or "").strip().upper().endswith(CLIENT_TASK_SUFFIX)
+
+
+def _read_live_robot_task(amr_code: str) -> dict:
+    """读取机器人当前 RCS 任务号：实时状态 task_uuid 优先，其次任务推送。"""
+    code = str(amr_code or "").strip()
+    if not code:
+        return {}
+    rdstag = _rdstag()
+    try:
+        from util.core.realtime_keys import get_robot_map
+
+        map_code = get_robot_map(code, rdstag)
+    except Exception:
+        map_code = ""
+    try:
+        all_keys = r.keys(f"{rdstag}:*:ROBOT_STATUS")
+    except Exception:
+        all_keys = []
+    all_key_names = [
+        key.decode("utf-8", "ignore")
+        if isinstance(key, (bytes, bytearray))
+        else str(key)
+        for key in all_keys
+    ]
+    status_keys = []
+    if map_code:
+        status_keys.append(f"{rdstag}:{map_code}:ROBOT_STATUS")
+    for key_name in all_key_names:
+        if key_name not in status_keys:
+            status_keys.append(key_name)
+    for key in status_keys:
+        try:
+            raw = r.hget(key, code)
+        except Exception:
+            raw = None
+        if not raw:
+            continue
+        try:
+            record = orjson.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(record, dict):
+            continue
+        parts = key.split(":")
+        key_map = (
+            str(record.get("map_code") or "").strip().upper()
+            or (parts[1] if len(parts) >= 3 else "")
+        )
+        task_uid = str(record.get("task_uuid") or "").strip()
+        if task_uid:
+            return {
+                "taskUid": task_uid,
+                "mapCode": key_map,
+                "source": "realtime_status",
+            }
+        try:
+            raw_task = r.get(f"{rdstag}:{key_map}:TASK_INFO_REQ:{code}")
+        except Exception:
+            raw_task = None
+        if raw_task:
+            try:
+                task_info = orjson.loads(raw_task)
+            except Exception:
+                task_info = {}
+            if isinstance(task_info, dict):
+                pushed_uid = str(
+                    task_info.get("TaskId") or task_info.get("TaskUuid") or ""
+                ).strip()
+                if pushed_uid:
+                    return {
+                        "taskUid": pushed_uid,
+                        "mapCode": key_map,
+                        "source": "task_push",
+                    }
+    return {}
 
 
 def handle_rcs_exception():
@@ -707,8 +792,9 @@ async def move_robot_api(
         return {"success": False, "message": "地图代码不能为空"}
     x_mm = int(round(float(x) * 1000))
     y_mm = int(round(float(y) * 1000))
-    # 使用调用方生成的 taskUid，RCS 会在 TASK_RSP 中原样返回，取消时复用
-    task_uid = uuid.uuid4().hex
+    # 使用调用方生成的 taskUid；以 _CLS 结尾标识为监控客户端任务，
+    # 与 MonitorClient 一致，RCS 会在 TASK_RSP 中原样返回，取消时复用
+    task_uid = f"{uuid.uuid4().hex.upper()}{CLIENT_TASK_SUFFIX}"
     async with rcs_api:
         result = await rcs_api.move_amr(
             amr_code=amr_code,
@@ -731,13 +817,15 @@ async def move_robot_api(
             "x_mm": x_mm,
             "y_mm": y_mm,
         }
-    _remember_move_task(amr_code, task_uid, map_code, x_mm, y_mm)
+    # RCS 可能重写或补全 taskUid（如 _CLS 后缀），以返回值为准
+    effective_uid = extract_control_task_uid(inner) or task_uid
+    _remember_move_task(amr_code, effective_uid, map_code, x_mm, y_mm)
     return {
         "success": True,
         "message": f"已向 {amr_code} 下发移动任务",
         "data": result,
         "mapCode": map_code,
-        "taskUid": task_uid,
+        "taskUid": effective_uid,
         "x_mm": x_mm,
         "y_mm": y_mm,
     }
@@ -751,6 +839,64 @@ async def get_move_task_api(amr_code: str = ""):
     return {"success": bool(task), "data": task}
 
 
+async def _do_cancel_robot_task(
+    amr_code: str, task_uid: str = "", map_code: str = ""
+) -> dict:
+    """取消机器人当前 RCS 任务（MonitorClient CANCEL_TASK_REQ 方案）。
+
+    未传 task_uid 时依次取实时状态里的 task_uuid、任务推送的 TaskId，
+    最后回退到本系统记录的最近移动任务。
+    """
+    code = str(amr_code or "").strip()
+    if not code:
+        return {"success": False, "code": -1, "message": "未指定机器人", "data": None}
+    local_task = _load_move_task(code) or {}
+    live_task = {} if str(task_uid or "").strip() else await asyncio.to_thread(
+        _read_live_robot_task, code
+    )
+    uid = (
+        str(task_uid or "").strip()
+        or str(live_task.get("taskUid") or "")
+        or str(local_task.get("taskUid") or "")
+    )
+    if not uid:
+        return {
+            "success": False,
+            "code": -1,
+            "message": "没有找到可取消的任务（当前车辆没有执行中的 RCS 任务）",
+            "data": None,
+        }
+    local_uid = str(local_task.get("taskUid") or "").strip()
+    if not (_is_client_task_uid(uid) or (local_uid and uid == local_uid)):
+        return {
+            "success": False,
+            "code": -1,
+            "platformTask": True,
+            "message": "该任务是平台任务（任务号不以 _CLS 结尾），不能在监控客户端取消，请在平台任务列表中处理",
+            "data": {"taskUid": uid, "platformTask": True},
+        }
+    resolved_map = (
+        str(map_code or "").strip()
+        or str(live_task.get("mapCode") or "")
+        or str(local_task.get("mapCode") or "")
+        or str(cfg.get("rcms.map_code") or "")
+    )
+    async with rcs_api:
+        result = await rcs_api.cancel_move_task(
+            amr_code=code,
+            task_uid=uid,
+            map_code=resolved_map,
+        )
+    if result.get("success") or result.get("taskGone"):
+        # 机器人的 RCS 当前任务已取消/已失效，本系统最近下发的记录随之清理
+        _clear_move_task(code)
+    result.setdefault("taskUid", uid)
+    result.setdefault("mapCode", resolved_map)
+    if live_task.get("source"):
+        result.setdefault("source", live_task["source"])
+    return result
+
+
 @rcs_web_router.post("/cancel_move_robot")
 @handle_rcs_exception()
 async def cancel_move_robot_api(
@@ -760,38 +906,26 @@ async def cancel_move_robot_api(
 ):
     """取消本系统下发的移动任务（CANCEL_TASK_REQ）。
 
-    前端必须在用户二次确认后调用；未传 task_uid 时使用后端记录的最近任务。
-    RCS 返回“任务不存在”等已结束提示时，同样清除本地记录并返回 taskGone。
+    前端必须在用户二次确认后调用；未传 task_uid 时依次使用实时状态里的
+    当前任务号与后端记录的最近移动任务。RCS 返回“任务不存在”等已结束
+    提示时，同样清除本地记录并返回 taskGone。
     """
-    code = str(amr_code or "").strip()
-    if not code:
-        return {"success": False, "code": -1, "message": "未指定机器人", "data": None}
-    task = _load_move_task(code)
-    uid = str(task_uid or "").strip() or str((task or {}).get("taskUid") or "")
-    if not uid:
-        return {
-            "success": False,
-            "code": -1,
-            "message": "没有找到可取消的移动任务",
-            "data": None,
-        }
-    default_map = (
-        str(map_code or "").strip()
-        or str((task or {}).get("mapCode") or "")
-        or str(cfg.get("rcms.map_code") or "")
-    )
-    async with rcs_api:
-        result = await rcs_api.cancel_move_task(
-            amr_code=code,
-            task_uid=uid,
-            map_code=default_map,
-        )
-    # RCS 报告任务已不存在（已完成/已取消）时也要移除本地记录，
-    # 否则页面会一直显示“当前移动任务/可取消”。
-    if result.get("success") or result.get("taskGone"):
-        _clear_move_task(code, uid)
-    result.setdefault("taskUid", uid)
-    return result
+    return await _do_cancel_robot_task(amr_code, task_uid, map_code)
+
+
+@rcs_web_router.post("/cancel_robot_task")
+@handle_rcs_exception()
+async def cancel_robot_task_api(
+    amr_code: str = Body("", embed=True, description="机器人代码"),
+    task_uid: str = Body("", embed=True, description="当前 RCS 任务号（可选）"),
+    map_code: str = Body("", embed=True, description="地图代码"),
+):
+    """取消机器人当前的 RCS 任务（MonitorClient 同款 CANCEL_TASK_REQ）。
+
+    仅允许取消监控客户端任务（任务号以 _CLS 结尾，或与本系统记录的移动
+    任务一致）；平台任务禁止走该通道，需在平台任务列表取消。
+    """
+    return await _do_cancel_robot_task(amr_code, task_uid, map_code)
 
 
 @rcs_web_router.post("/getPort")

@@ -74,6 +74,50 @@ def _as_list(value: Any) -> list:
     return []
 
 
+def parse_control_response(raw: Any) -> dict:
+    """解析 amrControl/amrControlBS 返回的 data（通常是字符串形式的内层 JSON）。"""
+    value = raw
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return {}
+        try:
+            value = json.loads(text)
+        except (TypeError, ValueError):
+            return {"_raw": text}
+    if isinstance(value, dict):
+        return value
+    if value is None:
+        return {}
+    return {"_raw": value}
+
+
+def control_response_ok(inner: Any) -> tuple[bool, str]:
+    """业务成败看内层 code：缺省或 "0" 视为受理成功。"""
+    data = inner if isinstance(inner, dict) else parse_control_response(inner)
+    code = str(data.get("code", "")).strip()
+    message = str(data.get("message") or "").strip()
+    if not code or code == "0":
+        return True, message
+    return False, message or f"code={code}"
+
+
+def extract_control_task_uid(inner: Any) -> str:
+    """从内层响应里取 RCS 返回的完整 taskUid（可能被服务端重写/补后缀）。"""
+    data = inner if isinstance(inner, dict) else parse_control_response(inner)
+    task = data.get("task")
+    if isinstance(task, dict):
+        for key in ("taskUid", "taskUuid", "taskId"):
+            value = task.get(key)
+            if value:
+                return str(value).strip()
+    for key in ("taskUid", "taskUuid"):
+        value = data.get(key)
+        if value:
+            return str(value).strip()
+    return ""
+
+
 def normalize_amr_status_defs(items: Any) -> list[dict]:
     """把 ``amrStatus/page`` 返回项转成 AmrStatusInfo.json 同款字段。"""
     result: list[dict] = []
@@ -705,6 +749,49 @@ class Rcs4Api:
         )
         return data if isinstance(data, dict) else {}
 
+    def amr_control(
+        self,
+        request_msg: dict | str,
+        map_code: str,
+        content: str = "",
+        channel: str = "monitor",
+    ):
+        """统一控制入口（MonitorClient 4.4 ``amrControl`` 报文）。
+
+        外层请求 ``{"content", "mapCode", "requestMsg"}``，``requestMsg`` 为
+        内层 JSON 字符串；``data`` 返回的是内层响应 JSON 字符串。
+
+        通道：
+        - ``monitor``：``/rcs/rtas/web/clientService/amrControl``（MonitorClient）
+        - ``rtas_bs`` / ``rtas``：``/rcs/rtas/web/clientService/amrControlBS``（Web）
+        - ``rcms``：``/rcs/rcms/web/clientService/amrControl``（旧兜底）
+        """
+        if isinstance(request_msg, (dict, list)):
+            inner_text = json.dumps(
+                request_msg, ensure_ascii=False, separators=(",", ":")
+            )
+        else:
+            inner_text = str(request_msg or "")
+        payload = {
+            "content": str(content or ""),
+            "mapCode": str(map_code or ""),
+            "requestMsg": inner_text,
+        }
+        key = str(channel or "monitor").strip().lower()
+        paths = {
+            "monitor": f"{RTAS_WEB}/clientService/amrControl",
+            "rtas_bs": f"{RTAS_WEB}/clientService/amrControlBS",
+            "rtas": f"{RTAS_WEB}/clientService/amrControlBS",
+            "rcms": f"{RCMS_WEB}/clientService/amrControl",
+        }
+        path = paths.get(key, paths["monitor"])
+        return self._request(
+            "POST",
+            path,
+            json_body=payload,
+            timeout=max(self.timeout, 15.0),
+        )
+
     def move_amr(
         self,
         amr_code: str,
@@ -714,10 +801,11 @@ class Rcs4Api:
         amr_category: str = "LMR",
         task_uid: str | None = None,
     ):
-        """下发 MOVE_AMR 移动任务（参考 HAR 的 amrControlBS 报文）。
+        """下发 MOVE_AMR 移动任务。
 
-        注意：这是控制接口。调用方需要显式确认后再调用。
-        """
+优先使用 MonitorClient 同款 RTAS ``amrControl`` 通道，失败时回退 Web 端
+``amrControlBS``；返回解析后的内层响应（包含 code/message/task）。
+"""
         payload = build_move_amr_payload(
             amr_code=amr_code,
             map_code=map_code,
@@ -726,11 +814,32 @@ class Rcs4Api:
             amr_category=amr_category,
             task_uid=task_uid,
         )
-        return self._request(
-            "POST",
-            f"{RTAS_WEB}/clientService/amrControlBS",
-            json_body=payload,
-            timeout=max(self.timeout, 15.0),
+        errors: list[str] = []
+        last_inner: dict | None = None
+        for channel in ("monitor", "rtas_bs"):
+            try:
+                raw = self.amr_control(
+                    payload["requestMsg"],
+                    map_code,
+                    payload["content"],
+                    channel=channel,
+                )
+            except Exception as exc:
+                errors.append(f"{channel}: {exc}")
+                continue
+            inner = parse_control_response(raw)
+            if not inner:
+                errors.append(f"{channel}: 返回结果为空")
+                continue
+            ok, detail = control_response_ok(inner)
+            if ok:
+                return inner
+            last_inner = inner
+            errors.append(f"{channel}: {detail}")
+        if last_inner is not None:
+            return last_inner
+        raise Rcs4ApiError(
+            "移动任务下发失败：" + ("；".join(errors) if errors else "无响应")
         )
 
     def pause_amr(
@@ -843,14 +952,13 @@ class Rcs4Api:
         self,
         task_uid: str,
         map_code: str = "",
-        channel: str = "rtas",
+        channel: str = "monitor",
     ):
-        """取消 MOVE_AMR 等客户端任务（``CANCEL_TASK_REQ``）。
+        """取消 RCS 任务（``CANCEL_TASK_REQ``，MonitorClient 同款报文）。
 
-        ``channel="rtas"`` 使用 Web/agvmon 下发任务的通道
-        ``/rcs/rtas/web/clientService/amrControlBS``；``channel="rcms"``
-        使用 MonitorClient 的 ``/rcs/rcms/web/clientService/amrControl``。
-        两者请求体相同，需使用下发时返回的完整 ``taskUid``。
+        ``channel`` 支持 ``monitor``（RTAS amrControl，MonitorClient 主通道）、
+        ``rtas``/``rtas_bs``（Web amrControlBS）与 ``rcms``（旧兜底）。
+        需使用下发时返回的完整 ``taskUid``（含 ``_CLS`` 等后缀）。
 
         属于控制接口，调用方必须先经过界面确认。
         """
@@ -859,16 +967,11 @@ class Rcs4Api:
             raise Rcs4ApiError("取消任务缺少 taskUid")
         code = str(map_code or cfg.get("rcms.map_code") or "").strip()
         payload = build_cancel_task_payload(uid, code)
-        path = (
-            f"{RTAS_WEB}/clientService/amrControlBS"
-            if str(channel).lower() == "rtas"
-            else f"{RCMS_WEB}/clientService/amrControl"
-        )
-        return self._request(
-            "POST",
-            path,
-            json_body=payload,
-            timeout=max(self.timeout, 15.0),
+        return self.amr_control(
+            payload["requestMsg"],
+            code,
+            payload["content"],
+            channel=channel,
         )
 
     # ------------------------------------------------------------------
@@ -1364,4 +1467,7 @@ __all__ = [
     "build_cancel_task_payload",
     "build_move_amr_payload",
     "build_sharemap_from_rcs4",
+    "control_response_ok",
+    "extract_control_task_uid",
+    "parse_control_response",
 ]

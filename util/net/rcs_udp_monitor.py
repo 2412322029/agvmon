@@ -10,7 +10,9 @@
   注册状态持续接收，把机器人状态/路径、有效车数、封锁区写入与 EXMQ /
   ZeroMQ 相同的 Redis key，作为不依赖 MQTT 的实时数据来源。
 
-报文中的数值统一按真实值的 2 倍编码（0.5 单位），解析时统一还原。
+报文头按 4.4.2 实测 80 字节布局解析，并兼容 4.4.5 文档的 72 字节布局。
+消息体是 protobuf，数值字段为 sint32/sint64（zigzag 编码），解码后坐标单位
+即毫米、角度即度；负值必须按 zigzag 而非简单除以 2 还原。
 只做接收和解析，不发送任何 RCS 控制指令。
 """
 
@@ -61,8 +63,20 @@ ROBOT_PATH_MESSAGE_TYPE = 1
 VALID_ROBOT_MESSAGE_TYPE = 2
 ROBOT_OFFLINE_MESSAGE_TYPE = 3
 TRP_BLOCK_CELL_MESSAGE_TYPE = 5
+RCS_TASK_MESSAGE_TYPE = 100
+CHARGING_PILE_MESSAGE_TYPE = 200
 AREA_INFO_MESSAGE_TYPE = 301
 THROUGHPUT_MESSAGE_TYPE = 400
+
+# 10 秒无状态更新判离线（与 MonitorClient 一致）
+OFFLINE_TIMEOUT_SECONDS = 10.0
+OFFLINE_SWEEP_INTERVAL_SECONDS = 2.0
+# 任务/锁格/充电桩/流量的缓存时长
+RCS_TASK_TTL_SECONDS = 10
+TRP_BLOCK_TTL_SECONDS = 10
+CHARGER_STATUS_TTL_SECONDS = 130
+THROUGHPUT_TTL_SECONDS = 30
+VALID_ROBOT_TTL_SECONDS = 30
 
 DEFAULT_UDP_PORT = 8990
 # 每次手动刷新时注册并接收的时长（秒）
@@ -354,11 +368,21 @@ def _signed(value: int) -> int:
     return value - _UINT64_LIMIT if value >= _SIGN64_LIMIT else value
 
 
-def _half(value) -> int:
-    """报文数值是真实值的 2 倍；0.5 单位还原成整数。"""
+def _zigzag(value) -> int:
+    """protobuf sint32/sint64 zigzag 解码。
+
+    正数 v 编码为 2v，负数 v 编码为 2|v|-1，因此必须用
+    ``(v >> 1) ^ -(v & 1)`` 还原；负数角度、-1 的 robot_id 等都依赖它。
+    """
     if value is None:
         return 0
-    return int(round(_signed(int(value)) / 2))
+    v = int(value) & (_UINT64_LIMIT - 1)
+    return (v >> 1) ^ -(v & 1)
+
+
+def _half(value) -> int:
+    """兼容旧调用名：报文数值实际是 protobuf zigzag 编码，不是统一 2 倍。"""
+    return _zigzag(value)
 
 
 def _text(value) -> str:
@@ -370,6 +394,41 @@ def _text(value) -> str:
 def _flag(value) -> bool:
     """布尔字段：RCS 可能把 true 编码为 1 或 2，非零即真。"""
     return bool(_signed(int(value))) if value is not None else False
+
+
+def _parse_rcs_packet(data: bytes) -> dict | None:
+    """解析 RCS$ 包头，兼容 80 字节实测布局与 72 字节文档布局。
+
+    80 字节布局偏移 32 起为 ``body_format + 7 个 0``、40 起为时间戳长度；
+    72 字节布局偏移 28 为 body_format、32 起为时间戳、40 起为 UUID。
+    ``len`` 字段（偏移 18）是整包长度（含包头），仅用于截断校验。
+    """
+    if len(data) < 72 or data[:4] != b"RCS$":
+        return None
+    if len(data) >= 80 and data[32] in (0, 1, 2, 3) and data[33:40] == b"\x00" * 7:
+        body_format = data[32]
+        name = data[48:64]
+        body_offset = 80
+    elif data[28] in (0, 1, 2, 3) and data[29:32] == b"\x00" * 3:
+        body_format = data[28]
+        name = data[40:72]
+        body_offset = 72
+    else:
+        body_format = data[32] if len(data) >= 80 else data[28]
+        name = data[48:64] if len(data) >= 80 else data[40:72]
+        body_offset = 80 if len(data) >= 80 else 72
+    msg_type = struct.unpack_from(">H", data, 16)[0]
+    declared_len = struct.unpack_from(">H", data, 18)[0]
+    end = len(data)
+    if body_offset <= declared_len <= len(data):
+        end = declared_len
+    return {
+        "type": msg_type,
+        "map_code": _text(data[8:16]),
+        "name": _text(name),
+        "body_format": body_format,
+        "body": data[body_offset:end],
+    }
 
 
 def _parse_block_message(body: bytes) -> tuple[str, list[dict]]:
@@ -392,44 +451,40 @@ def _parse_block_message(body: bytes) -> tuple[str, list[dict]]:
 
 def _parse_block(buf: bytes) -> dict:
     raw: dict[str, object] = {}
+    int_fields = {
+        2: "leftUpPosX",
+        3: "leftUpPosY",
+        4: "rightDownPosX",
+        5: "rightDownPosY",
+        6: "blockType",
+    }
     for field_no, wire, value in _pb_fields(buf):
         if field_no == 1 and wire == 2:
             raw["areaName"] = bytes(value).decode("utf-8", "ignore").strip("\x00")
-        elif field_no == 2 and wire == 0:
-            raw["leftUpPosX"] = int(value)
-        elif field_no == 3 and wire == 0:
-            raw["leftUpPosY"] = int(value)
-        elif field_no == 4 and wire == 0:
-            raw["rightDownPosX"] = int(value)
-        elif field_no == 5 and wire == 0:
-            raw["rightDownPosY"] = int(value)
-        elif field_no == 6 and wire == 0:
-            raw["blockType"] = int(value)
+        elif wire == 0 and field_no in int_fields:
+            # sint32 zigzag 解码后即毫米，不再二次除 2
+            raw[int_fields[field_no]] = _zigzag(value)
         elif field_no == 7 and wire == 2:
             raw["remark"] = bytes(value).decode("utf-8", "ignore").strip("\x00")
 
-    x1 = float(raw.get("leftUpPosX") or 0) / UNITS_PER_METER
-    y1 = float(raw.get("leftUpPosY") or 0) / UNITS_PER_METER
-    x2 = float(raw.get("rightDownPosX") or 0) / UNITS_PER_METER
-    y2 = float(raw.get("rightDownPosY") or 0) / UNITS_PER_METER
+    x1 = int(raw.get("leftUpPosX") or 0)
+    y1 = int(raw.get("leftUpPosY") or 0)
+    x2 = int(raw.get("rightDownPosX") or 0)
+    y2 = int(raw.get("rightDownPosY") or 0)
     if not any((x1, y1, x2, y2)):
         return {}
     # 对外保留 mm 字段（与 MonitorClient 日志一致），前端使用米制 min/max
-    def _mm(key: str):
-        value = raw.get(key)
-        return int(round(float(value) / 2)) if value is not None else None
-
     return {
         "areaName": str(raw.get("areaName") or ""),
-        "minX": round(min(x1, x2), 3),
-        "minY": round(min(y1, y2), 3),
-        "maxX": round(max(x1, x2), 3),
-        "maxY": round(max(y1, y2), 3),
-        "leftUpPosX": _mm("leftUpPosX"),
-        "leftUpPosY": _mm("leftUpPosY"),
-        "rightDownPosX": _mm("rightDownPosX"),
-        "rightDownPosY": _mm("rightDownPosY"),
-        "blockType": _half(raw.get("blockType")),
+        "minX": round(min(x1, x2) / 1000, 3),
+        "minY": round(min(y1, y2) / 1000, 3),
+        "maxX": round(max(x1, x2) / 1000, 3),
+        "maxY": round(max(y1, y2) / 1000, 3),
+        "leftUpPosX": x1,
+        "leftUpPosY": y1,
+        "rightDownPosX": x2,
+        "rightDownPosY": y2,
+        "blockType": int(raw.get("blockType") or 0),
         "remark": str(raw.get("remark") or ""),
     }
 
@@ -651,14 +706,14 @@ def _poll_once(host: str, port: int, window: float) -> dict[str, dict] | None:
                 data, _addr = sock.recvfrom(MAX_DATAGRAM)
             except socket.timeout:
                 continue
-            if len(data) < 80 or not data.startswith(b"RCS$"):
+            if len(data) < 72 or not data.startswith(b"RCS$"):
                 continue
-            msg_type = struct.unpack_from(">H", data, 16)[0]
-            if msg_type != BLOCK_CELL_MESSAGE_TYPE:
+            packet = _parse_rcs_packet(data)
+            if not packet or packet["type"] != BLOCK_CELL_MESSAGE_TYPE:
                 continue
-            header_map = data[8:10].decode("utf-8", "ignore").strip("\x00")
+            header_map = packet["map_code"]
             try:
-                body_map, blocks = _parse_block_message(data[80:])
+                body_map, blocks = _parse_block_message(packet["body"])
             except Exception as exc:
                 _log_error(f"解析封锁区报文失败: {exc}")
                 continue
@@ -790,6 +845,9 @@ source_msg_dict = {
     "BLOCK_CELL": 0,
     "VALID_ROBOT_NUM": 0,
     "TRP_BLOCK_CELL": 0,
+    "RCS_TASK": 0,
+    "CHARGER_STATUS": 0,
+    "AREA_INFO": 0,
     "THROUGHPUT": 0,
     "UDP_MESSAGES": 0,
     "UDP_ERRORS": 0,
@@ -805,7 +863,8 @@ def _bump(key: str, count: int = 1) -> None:
 def _parse_robot_status_msg(body: bytes) -> dict | None:
     """解析 type=0 的完整机器人状态（MonitorClient::ParseRobotStatus）。
 
-    字段按 MonitorClient trace 文本顺序确定；报文数值均为真实值的 2 倍。
+    字段号与抓包一一对应；数值均为 protobuf sint32（zigzag），解码后即
+    毫米 / 度 / 整数编号。
     """
     raw: dict[int, object] = {}
     for field_no, wire, value in _pb_fields(body):
@@ -826,14 +885,30 @@ def _parse_robot_status_msg(body: bytes) -> dict | None:
     )
 
     pod_id = ""
-    pod_bind = 0
+    pod = {
+        "id": None,
+        "bind": 0,
+        "podDir": 0,
+        "bindRobot": 0,
+        "liftPodStatus": 0,
+        "liftHeight": 0,
+    }
     pod_raw = raw.get(34)
     if isinstance(pod_raw, (bytes, bytearray)):
-        for field_no, wire, value in _pb_fields(bytes(pod_raw)):
-            if field_no == 1 and wire == 2:
-                pod_id = _text(value)
-            elif field_no == 6 and wire == 0:
-                pod_bind = _half(value)
+        pod_fields: dict[int, object] = {}
+        for pf, pw, pv in _pb_fields(bytes(pod_raw)):
+            pod_fields[pf] = pv
+        pod_id = _text(pod_fields.get(1))
+        lift_status = _half(pod_fields.get(6))
+        pod = {
+            "id": pod_id or None,
+            # 兼容旧字段：bind 取举升/绑定状态，前端据此判断是否背货
+            "bind": lift_status,
+            "podDir": _half(pod_fields.get(2)),
+            "bindRobot": _half(pod_fields.get(4)),
+            "liftPodStatus": lift_status,
+            "liftHeight": _half(pod_fields.get(7)),
+        }
 
     direction = _half(raw.get(7))
     now = time.time()
@@ -864,23 +939,36 @@ def _parse_robot_status_msg(body: bytes) -> dict | None:
         "change": _flag(raw.get(17)),
         "version": _half(raw.get(18)),
         "roller_status_code": 0,
-        "pod": {"id": pod_id or None, "bind": pod_bind},
+        "pod": pod,
         "time": now,
         "online": "1",
         # ---- UDP 额外字段（前端忽略未知字段） ----
         "height": _half(raw.get(6)),
         "weight": _half(raw.get(8)),
+        "alarm_main": alarm_main,
+        "alarm_sub": alarm_sub,
         "battery_voltage": _half(raw.get(23)),
+        "battery_in_current": _half(raw.get(24)),
+        "battery_out_current": _half(raw.get(25)),
         "battery_current": _half(raw.get(25)),
         "battery_temp": _half(raw.get(26)),
         "battery_min_cell_voltage": _half(raw.get(27)),
         "battery_max_cell_voltage": _half(raw.get(28)),
         "battery_capacity": _half(raw.get(29)),
+        "shutdown_end": _half(raw.get(30)),
+        "shutdown_status": _half(raw.get(31)),
         "task_uuid": _text(raw.get(32)),
         "actuator_index": _half(raw.get(33)),
         "tgt_x": _half(raw.get(38)),
         "tgt_y": _half(raw.get(39)),
         "tgt_id": _half(raw.get(40)),
+        "tgt_offset_x": _half(raw.get(41)),
+        "tgt_offset_y": _half(raw.get(42)),
+        "congestion_root_amr_id": _half(raw.get(43)),
+        "congestion_leaf_amr_count": _half(raw.get(44)),
+        "union_bind_robot_id": _text(raw.get(46)),
+        "union_bind_robot_status": _half(raw.get(47)),
+        "tgt_height": _half(raw.get(48)),
         "source_protocol": "udp",
         "received_at": now,
     }
@@ -922,28 +1010,52 @@ def _parse_robot_offline_msg(body: bytes) -> list[dict]:
     return robots
 
 
-def _parse_robot_path_msg(body: bytes) -> tuple[int, int, list[dict]]:
-    """解析 type=1 的机器人路径（MonitorClient::ParseRobotPath）。"""
+def _parse_robot_path_msg(body: bytes) -> tuple[str, int, int, list[dict]]:
+    """解析 type=1 的机器人路径（MonitorClient::ParseRobotPath）。
+
+    每段带贝塞尔控制点（f4）时按顺序展开控制点，否则使用段端点。
+    """
+    map_code = ""
     robot_id = 0
     path_num = 0
     points: list[dict] = []
     for field_no, wire, value in _pb_fields(body):
-        if field_no == 2 and wire == 0:
+        if field_no == 1 and wire == 2:
+            map_code = _text(value)
+        elif field_no == 2 and wire == 0:
             robot_id = _half(value)
         elif field_no == 3 and wire == 0:
             path_num = _half(value)
         elif field_no == 4 and wire == 2:
-            point: dict = {}
+            seg: dict[int, object] = {}
+            ctrl: list[bytes] = []
             for pf, pw, pv in _pb_fields(bytes(value)):
-                if pf == 1 and pw == 0:
-                    point["@x"] = _half(pv)
-                elif pf == 2 and pw == 0:
-                    point["@y"] = _half(pv)
-                elif pf == 3 and pw == 0:
-                    point["@th"] = _half(pv)
-            if "@x" in point and "@y" in point:
-                points.append(point)
-    return robot_id, path_num, points
+                if pf == 4 and pw == 2:
+                    ctrl.append(bytes(pv))
+                else:
+                    seg[pf] = pv
+            end_x = _half(seg.get(1))
+            end_y = _half(seg.get(2))
+            end_th = _half(seg.get(3))
+            if ctrl:
+                for cbuf in ctrl:
+                    point: dict = {}
+                    for cf, cw, cv in _pb_fields(cbuf):
+                        if cf == 1 and cw == 0:
+                            point["@x"] = _half(cv)
+                        elif cf == 2 and cw == 0:
+                            point["@y"] = _half(cv)
+                    if "@x" in point and "@y" in point:
+                        points.append(point)
+                if end_x or end_y:
+                    last = points[-1] if points else {}
+                    if last.get("@x") != end_x or last.get("@y") != end_y:
+                        points.append({"@x": end_x, "@y": end_y, "@th": end_th})
+                    else:
+                        last["@th"] = end_th
+            elif end_x or end_y:
+                points.append({"@x": end_x, "@y": end_y, "@th": end_th})
+    return map_code, robot_id, path_num, points
 
 
 def _parse_valid_robot_msg(body: bytes) -> int:
@@ -952,6 +1064,156 @@ def _parse_valid_robot_msg(body: bytes) -> int:
         if field_no == 2 and wire == 0:
             return _half(value)
     return 0
+
+
+def _parse_trp_block_msg(body: bytes) -> tuple[str, int, list[dict]]:
+    """解析 type=5 的动态锁格/TRP 封锁（MonitorClient::ParseTrpBlockCell）。"""
+    map_code = ""
+    robot_id = 0
+    blocks: list[dict] = []
+    for field_no, wire, value in _pb_fields(body):
+        if field_no == 1 and wire == 2:
+            map_code = _text(value)
+        elif field_no == 2 and wire == 0:
+            robot_id = _half(value)
+        elif field_no == 4 and wire == 2:
+            raw: dict[int, object] = {}
+            for bf, bw, bv in _pb_fields(bytes(value)):
+                if bw == 0:
+                    raw[bf] = bv
+            if not raw:
+                continue
+            blocks.append(
+                {
+                    "@form": _half(raw.get(1)),
+                    "@length": _half(raw.get(2)),
+                    "@width": _half(raw.get(3)),
+                    "@x": _half(raw.get(4)),
+                    "@y": _half(raw.get(5)),
+                    "@theta": _half(raw.get(6)),
+                    "@reqType": _half(raw.get(7)),
+                    "@thetaEnd": _half(raw.get(8)),
+                }
+            )
+    return map_code, robot_id, blocks
+
+
+_TASK_STATUS_LABELS = {
+    "0": "未完成",
+    "1": "完成",
+    "2": "取消",
+    "7": "挂起",
+    "8": "挂起",
+    "10": "非法",
+}
+
+
+def _parse_rcs_task_msg(body: bytes) -> dict | None:
+    """解析 type=100 的 RCS 任务（MonitorClient::ParseRcsTask）。"""
+    raw: dict[int, object] = {}
+    for field_no, wire, value in _pb_fields(body):
+        raw[field_no] = value
+    robot_id = _half(raw.get(5))
+    if robot_id <= 0:
+        return None
+    map_code = _text(raw.get(1))
+    task_status = _half(raw.get(9))
+    sub_action = _half(raw.get(11))
+    action_text = AmrStatusType(str(sub_action), "2")[0]
+    task_uuid = _text(raw.get(2))
+    return {
+        "type": "TASK_INFO_REQ",
+        "source": "udp",
+        "map_code": map_code,
+        "RobotId": str(robot_id),
+        "TaskId": task_uuid,
+        "TaskUuid": task_uuid,
+        "GroupId": _half(raw.get(3)),
+        "RollerIndex": _half(raw.get(4)),
+        "Battery": _half(raw.get(6)),
+        "Mile": _half(raw.get(7)),
+        "Weight": _half(raw.get(8)),
+        "TaskStatus": task_status,
+        "TaskStatusText": _TASK_STATUS_LABELS.get(str(task_status), str(task_status)),
+        "SubTaskId": _half(raw.get(10)),
+        "SubTaskType": sub_action,
+        "TaskType": sub_action,
+        "ActionType": sub_action,
+        "ActionTypeText": action_text,
+        "SubTargetX": _half(raw.get(12)),
+        "SubTargetY": _half(raw.get(13)),
+        "PodId": _text(raw.get(14)),
+        "PodDir": _half(raw.get(15)),
+        "Status": _half(raw.get(16)),
+        "received_at": time.time(),
+    }
+
+
+def _parse_charger_msg(body: bytes) -> tuple[str, list[dict]]:
+    """解析 type=200 的充电桩状态（MonitorClient::ParseChargingPileStatus）。"""
+    map_code = ""
+    entries: list[bytes] = []
+    for field_no, wire, value in _pb_fields(body):
+        if field_no == 1 and wire == 2:
+            map_code = _text(value)
+        elif field_no == 2 and wire == 0:
+            pass
+        elif field_no == 3 and wire == 2:
+            entries.append(bytes(value))
+    chargers: list[dict] = []
+    for buf in entries:
+        raw: dict[int, object] = {}
+        strings: dict[int, str] = {}
+        for field_no, wire, value in _pb_fields(buf):
+            if wire == 2:
+                strings[field_no] = _text(value)
+            elif wire == 0:
+                raw[field_no] = value
+        charger_id = _half(raw.get(1))
+        ip = strings.get(2, "")
+        if not charger_id and not ip:
+            continue
+        chargers.append(
+            {
+                "chargerId": charger_id,
+                "id": str(charger_id),
+                "ip": ip,
+                "chargerType": _half(raw.get(3)),
+                "posX": _half(raw.get(4)),
+                "posY": _half(raw.get(5)),
+                "register": _flag(raw.get(6)),
+                "online": _flag(raw.get(7)),
+                "mode": _half(raw.get(8)),
+                "fullCharge": _flag(raw.get(9)),
+                "exclude": _flag(raw.get(10)),
+                "robotId": _half(raw.get(11)),
+                "voltage": _half(raw.get(12)),
+                "amphere": _half(raw.get(13)),
+                "ratedVoltage": _half(raw.get(14)),
+                "singleChargeTime": _half(raw.get(15)),
+                "singleChargeBattery": _half(raw.get(16)),
+                "temperature": _half(raw.get(17)),
+                "battery": _half(raw.get(18)),
+                "capacity": _half(raw.get(19)),
+                "status": _half(raw.get(20)),
+                "wifiOnline": _flag(raw.get(21)),
+                "taskUuid": strings.get(22, ""),
+                "batCount": _half(raw.get(23)),
+            }
+        )
+    return map_code, chargers
+
+
+def _parse_throughput_msg(body: bytes) -> tuple[str, int]:
+    """解析 type=400 的发布流量（MonitorClient::ParsePublishFlow）。"""
+    map_code = ""
+    throughput = 0
+    for field_no, wire, value in _pb_fields(body):
+        if field_no == 1 and wire == 2:
+            map_code = _text(value)
+        elif field_no == 2 and wire == 0:
+            throughput = _half(value)
+    return map_code, throughput
 
 
 def _write_robot_status(rdstag: str, record: dict) -> None:
@@ -1095,6 +1357,96 @@ def _cleanup_program_info(program_info_key: str, pid: int) -> None:
         pass
 
 
+def _write_trp_block_cells(
+    rdstag: str, map_code: str, robot_id: int, blocks: list[dict]
+) -> None:
+    """写入单台车（或 -2 道路封锁）的动态锁格快照。"""
+    key = f"{rdstag}:{normalize_map(map_code)}:TRP_BLOCK_CELL:{robot_id}"
+    try:
+        if not blocks:
+            r.delete(key)
+            return
+        payload = {
+            "type": "TRP_BLOCK_CELL",
+            "RobotId": str(robot_id),
+            "map_code": normalize_map(map_code),
+            "Blocks": blocks,
+            "received_at": time.time(),
+        }
+        r.set(key, orjson.dumps(payload), ex=TRP_BLOCK_TTL_SECONDS)
+    except Exception as exc:
+        _log_error(f"写入动态锁格失败: {exc}")
+
+
+def _sweep_stale_robots(rdstag: str, now: float) -> None:
+    """超过 10 秒未收到状态更新的 UDP 在线车判离线（与 MonitorClient 一致）。"""
+    try:
+        keys = r.keys(f"{rdstag}:*:ROBOT_STATUS")
+    except Exception:
+        return
+    for key in keys:
+        name = (
+            key.decode("utf-8", "ignore")
+            if isinstance(key, (bytes, bytearray))
+            else str(key)
+        )
+        parts = name.split(":")
+        map_code = parts[1] if len(parts) >= 3 and parts[2] == "ROBOT_STATUS" else ""
+        try:
+            entries = r.hgetall(key)
+        except Exception:
+            continue
+        for robot_key, raw in entries.items():
+            robot_id = (
+                robot_key.decode("utf-8", "ignore")
+                if isinstance(robot_key, (bytes, bytearray))
+                else str(robot_key)
+            )
+            if not robot_id.isdigit():
+                continue
+            try:
+                record = orjson.loads(raw)
+            except Exception:
+                continue
+            if not isinstance(record, dict):
+                continue
+            if str(record.get("online")) != "1":
+                continue
+            if (
+                str(record.get("source_protocol") or record.get("source") or "")
+                != "udp"
+            ):
+                continue
+            try:
+                last = float(record.get("received_at") or record.get("time") or 0)
+            except (TypeError, ValueError):
+                last = 0.0
+            if not last or now - last <= OFFLINE_TIMEOUT_SECONDS:
+                continue
+            current_map = str(record.get("map_code") or map_code or "").strip().upper()
+            hint = _map_switch_hint(rdstag, int(robot_id))
+            if hint and hint != current_map:
+                continue
+            pos = record.get("position") if isinstance(record.get("position"), dict) else {}
+            try:
+                item = {
+                    "map_code": record.get("map_code") or map_code,
+                    "robot_id": int(robot_id),
+                    "status_code": record.get("status_code", 0),
+                    "position": {
+                        "x": pos.get("x", 0) or 0,
+                        "y": pos.get("y", 0) or 0,
+                    },
+                    "direction": record.get("direction", 0) or 0,
+                    "battery": record.get("battery", 0) or 0,
+                    "remove": bool(record.get("remove")),
+                    "never_online": False,
+                }
+            except (TypeError, ValueError):
+                continue
+            _write_robot_offline(rdstag, item)
+
+
 def _run_udp_source(
     initial_targets: dict[str, tuple[str, int]],
     rdstag: str,
@@ -1105,6 +1457,7 @@ def _run_udp_source(
     last_data = time.monotonic()
     # 首轮先攒满一个刷新周期再写，避免开局只推送第一个区域
     last_flush = time.monotonic()
+    last_sweep = time.monotonic()
     last_write: dict[tuple[str, int], float] = {}
     # (mapCode, areaName) -> (最后出现时间, 区域)
     block_snapshot: dict[tuple[str, str], tuple[float, dict]] = {}
@@ -1147,6 +1500,9 @@ def _run_udp_source(
 
         while not stop_event.is_set():
             now = time.monotonic()
+            if now - last_sweep >= OFFLINE_SWEEP_INTERVAL_SECONDS:
+                last_sweep = now
+                _sweep_stale_robots(rdstag, time.time())
             if now - last_register >= SOURCE_REGISTER_INTERVAL_SECONDS:
                 refreshed = get_configured_targets(block=False)
                 if refreshed and refreshed != targets:
@@ -1168,14 +1524,15 @@ def _run_udp_source(
                 continue
             except OSError:
                 break
-            if len(data) < 80 or not data.startswith(b"RCS$"):
+            packet_info = _parse_rcs_packet(data)
+            if not packet_info:
                 continue
 
             last_data = time.monotonic()
             _bump("UDP_MESSAGES")
-            msg_type = struct.unpack_from(">H", data, 16)[0]
-            body = data[80:]
-            header_map = data[8:10].decode("utf-8", "ignore").strip("\x00")
+            msg_type = packet_info["type"]
+            body = packet_info["body"]
+            header_map = packet_info["map_code"]
             try:
                 if msg_type == ROBOT_STATUS_MESSAGE_TYPE:
                     record = _parse_robot_status_msg(body)
@@ -1203,10 +1560,12 @@ def _run_udp_source(
                         _write_robot_offline(rdstag, item)
                         _bump("ROBOT_OFFLINE")
                 elif msg_type == ROBOT_PATH_MESSAGE_TYPE:
-                    robot_id, path_num, points = _parse_robot_path_msg(body)
+                    path_map_code, robot_id, path_num, points = _parse_robot_path_msg(body)
                     if robot_id > 0:
                         path_map = normalize_map(
-                            header_map or get_robot_map(robot_id, rdstag)
+                            path_map_code
+                            or header_map
+                            or get_robot_map(robot_id, rdstag)
                         )
                         path_key = f"{rdstag}:{path_map}:ROBOT_PATH:{robot_id}"
                         if path_num <= 0 or not points:
@@ -1232,6 +1591,7 @@ def _run_udp_source(
                     r.set(
                         f"{rdstag}:{normalize_map(header_map)}:VALID_ROBOT_NUM",
                         orjson.dumps({"ValidRobots": {"@Count": str(count)}}),
+                        ex=VALID_ROBOT_TTL_SECONDS,
                     )
                     _bump("VALID_ROBOT_NUM")
                 elif msg_type == BLOCK_CELL_MESSAGE_TYPE:
@@ -1264,11 +1624,64 @@ def _run_udp_source(
                             )
                     _bump("BLOCK_CELL")
                 elif msg_type == TRP_BLOCK_CELL_MESSAGE_TYPE:
+                    lock_map, lock_robot, lock_blocks = _parse_trp_block_msg(body)
+                    if lock_robot != 0:
+                        _write_trp_block_cells(
+                            rdstag,
+                            str(lock_map or header_map or "").strip().upper(),
+                            lock_robot,
+                            lock_blocks,
+                        )
                     _bump("TRP_BLOCK_CELL")
+                elif msg_type == RCS_TASK_MESSAGE_TYPE:
+                    task = _parse_rcs_task_msg(body)
+                    if task:
+                        task_map = normalize_map(
+                            task.get("map_code") or header_map or ""
+                        )
+                        task_key = f"{rdstag}:{task_map}:TASK_INFO_REQ:{task['RobotId']}"
+                        if int(task.get("TaskStatus") or 0) in (1, 2):
+                            # 任务完成/取消：清掉设备当前任务号（与 MonitorClient 一致）
+                            r.delete(task_key)
+                        else:
+                            r.set(
+                                task_key,
+                                orjson.dumps(task),
+                                ex=RCS_TASK_TTL_SECONDS,
+                            )
+                    _bump("RCS_TASK")
+                elif msg_type == CHARGING_PILE_MESSAGE_TYPE:
+                    charger_map, chargers = _parse_charger_msg(body)
+                    cmap = normalize_map(charger_map or header_map or "")
+                    r.set(
+                        f"{rdstag}:{cmap}:CHARGER_STATUS",
+                        orjson.dumps(
+                            {
+                                "mapCode": cmap,
+                                "timestamp": time.time(),
+                                "chargers": chargers,
+                            }
+                        ),
+                        ex=CHARGER_STATUS_TTL_SECONDS,
+                    )
+                    _bump("CHARGER_STATUS")
                 elif msg_type == THROUGHPUT_MESSAGE_TYPE:
+                    flow_map, throughput = _parse_throughput_msg(body)
+                    fmap = normalize_map(flow_map or header_map or "")
+                    r.set(
+                        f"{rdstag}:{fmap}:THROUGHPUT",
+                        orjson.dumps(
+                            {
+                                "mapCode": fmap,
+                                "throughput": throughput,
+                                "timestamp": time.time(),
+                            }
+                        ),
+                        ex=THROUGHPUT_TTL_SECONDS,
+                    )
                     _bump("THROUGHPUT")
                 elif msg_type == AREA_INFO_MESSAGE_TYPE:
-                    pass
+                    _bump("AREA_INFO")
             except Exception as exc:
                 _bump("UDP_ERRORS")
                 _log_error(f"解析 RCS$ 报文(type={msg_type})失败: {exc}")

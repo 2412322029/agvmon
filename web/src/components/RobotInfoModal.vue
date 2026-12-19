@@ -39,6 +39,71 @@ const robotId = computed(() => String(props.robot?.id ?? props.robot?.RobotId ??
 const fallbackMapCode = computed(
   () => String(props.robot?.mapCode ?? props.robot?.map_code ?? ''),
 )
+const raw = computed(() => props.robot?.raw || {})
+const alarmText = computed(() => {
+  const alarm = props.robot?.alarm || {}
+  const main = String(alarm.main_name || '').trim()
+  const sub = String(alarm.sub_name || '').trim()
+  if (!main && !sub) return ''
+  return sub ? `${main} / ${sub}` : main
+})
+const currentTaskUid = computed(() => {
+  const info = props.robot?.taskinfo || {}
+  return String(
+    info.TaskId ??
+      info.TaskUuid ??
+      props.robot?.taskUuid ??
+      props.robot?.task_uuid ??
+      raw.value.task_uuid ??
+      '',
+  ).trim()
+})
+const currentTaskText = computed(() => {
+  const info = props.robot?.taskinfo || {}
+  const action = String(info.ActionTypeText || '').trim()
+  const status = String(info.TaskStatusText || info.TaskStatus || '').trim()
+  if (!currentTaskUid.value && !action) return ''
+  return [action, currentTaskUid.value, status].filter(Boolean).join(' · ')
+})
+// 仅 _CLS 结尾的监控客户端任务可以在监控客户端取消
+const canCancelTask = computed(() =>
+  currentTaskUid.value.toUpperCase().endsWith('_CLS'),
+)
+const extraRows = computed(() => {
+  const r = raw.value
+  const rows = []
+  const add = (label, value, suffix = '') => {
+    if (value === undefined || value === null || value === '') return
+    rows.push({ label, value: `${value}${suffix}` })
+  }
+  add('电池电压', r.battery_voltage, ' mV')
+  add('电池温度', r.battery_temp, ' ℃')
+  add('电池容量', r.battery_capacity)
+  if (r.tgt_x !== undefined && r.tgt_y !== undefined) {
+    add(
+      '目标位置',
+      `X ${(Number(r.tgt_x) / 1000).toFixed(3)} / Y ${(Number(r.tgt_y) / 1000).toFixed(3)} / H ${Math.round(Number(r.tgt_height) || 0)}`,
+    )
+  }
+  if (r.tgt_distance !== undefined) {
+    add('距目标距离', (Number(r.tgt_distance) / 1000).toFixed(2), ' m')
+  }
+  add('车体高度', r.height, ' mm')
+  add('载重', r.weight)
+  add('执行机构', r.actuator_index)
+  if (Number(r.congestion_leaf_amr_count) > 0) {
+    add(
+      '拥堵情况',
+      `根车 ${r.congestion_root_amr_id ?? '-'}，被堵 ${r.congestion_leaf_amr_count} 台`,
+    )
+  }
+  if (r.union_bind_robot_id && String(r.union_bind_robot_id) !== '-1') {
+    add('协同绑定车', `${r.union_bind_robot_id}（状态 ${r.union_bind_robot_status ?? '-'}）`)
+  }
+  if (r.stay !== undefined) add('Stay', r.stay ? '是' : '否')
+  if (r.shutdown_status !== undefined) add('关机状态', r.shutdown_status)
+  return rows
+})
 const amr = computed(() => detail.value?.data?.amr || {})
 const live = computed(() => detail.value?.data?.live || {})
 const liveMapCode = computed(() => String(live.value.mapCode || fallbackMapCode.value || ''))
@@ -404,6 +469,46 @@ async function sendFree() {
   }
 }
 
+async function sendCancelTask() {
+  if (!robotId.value || acting.value) return
+  acting.value = 'cancel'
+  try {
+    const resp = await fetch('/api/rcs_web/cancel_robot_task', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        amr_code: robotId.value,
+        task_uid: currentTaskUid.value || '',
+        map_code: fallbackMapCode.value || liveMapCode.value || '',
+      }),
+    })
+    const data = await resp.json()
+    if (data?.success || data?.taskGone) {
+      if (data.taskGone) message.info(data.message || '任务已不存在')
+      else message.success(data.message || '当前任务已取消')
+      emit('changed', { amrCode: robotId.value, action: 'cancel_task' })
+      await loadDetail()
+    } else {
+      message.error(data?.message || '取消任务失败')
+    }
+  } catch (error) {
+    message.error(`取消任务失败：${error.message}`)
+  } finally {
+    acting.value = ''
+  }
+}
+
+function confirmCancelTask() {
+  if (!robotId.value || acting.value) return
+  dialog.warning({
+    title: '取消当前任务',
+    content: `确认取消机器人 ${robotId.value} 的当前 RCS 任务？任务号 ${currentTaskUid.value || '-'}，取消后机器人会停止当前动作。`,
+    positiveText: '确认取消',
+    negativeText: '返回',
+    onPositiveClick: () => sendCancelTask(),
+  })
+}
+
 function confirmFree() {
   if (!robotId.value || acting.value) return
   dialog.warning({
@@ -513,10 +618,16 @@ watch(
             <div class="info-grid">
               <div class="info-item"><span class="label">在线状态</span><span class="value">{{ isOnline ? '在线' : '离线' }}</span></div>
               <div class="info-item"><span class="label">运行状态</span><span class="value">{{ statusText }}</span></div>
+              <div class="info-item"><span class="label">告警</span><span class="value" :class="{ 'alarm-text': Boolean(alarmText) }">{{ alarmText || '-' }}</span></div>
+              <div class="info-item"><span class="label">当前任务</span><span class="value mono">{{ currentTaskText || '-' }}</span></div>
               <div class="info-item"><span class="label">位置</span><span class="value mono">{{ positionText }}</span></div>
               <div class="info-item"><span class="label">电量</span><span class="value">{{ showValue(battery, '%') }}</span></div>
               <div class="info-item"><span class="label">速度</span><span class="value">{{ showValue(speed, ' mm/s') }}</span></div>
               <div class="info-item"><span class="label">暂停状态</span><span class="value">{{ isPaused ? '已暂停' : '运行中' }}</span></div>
+              <div v-for="row in extraRows" :key="row.label" class="info-item">
+                <span class="label">{{ row.label }}</span>
+                <span class="value mono">{{ row.value }}</span>
+              </div>
             </div>
             <div v-if="statusTags.length" class="status-tags">
               <NTag
@@ -613,6 +724,17 @@ watch(
           放下
         </NButton>
         <NButton
+          v-if="canCancelTask"
+          size="small"
+          type="error"
+          secondary
+          :disabled="Boolean(acting)"
+          :loading="acting === 'cancel'"
+          @click="confirmCancelTask"
+        >
+          取消任务
+        </NButton>
+        <NButton
           size="small"
           type="error"
           secondary
@@ -681,6 +803,11 @@ watch(
   flex: 1;
   min-width: 0;
   word-break: break-all;
+}
+
+.alarm-text {
+  color: #ef4444;
+  font-weight: 600;
 }
 
 .status-tags {

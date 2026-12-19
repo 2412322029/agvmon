@@ -84,6 +84,12 @@ const refreshingBlockCells = ref(false)
 // 本系统最近下发的移动任务（后端 Redis 记录，刷新页面后仍可取消）
 const moveTask = ref(null)
 const cancelTaskLoading = ref(false)
+// RCS 4.x 监控 UDP 额外数据（按地图代码存储）
+const chargersByMap = ref({})
+const throughputByMap = ref({})
+const validRobotNumByMap = ref({})
+const roadLockCellsByMap = ref({})
+const robotFilter = ref('all')
 
 let robotWs = null
 let reconnectTimer = 0
@@ -103,11 +109,96 @@ const visibleBlockCells = computed(() => {
   )
 })
 
+const ROBOT_FILTERS = [
+  { value: 'all', label: '全部' },
+  { value: 'online', label: '在线' },
+  { value: 'offline', label: '离线' },
+  { value: 'abnormal', label: '异常' },
+  { value: 'exclude', label: '排除' },
+]
+
+function robotCategory(robot) {
+  if (robot.remove) return 'exclude'
+  if (robot.abnormal) return 'abnormal'
+  if (robot.online === false) return 'offline'
+  return 'online'
+}
+
+const robotCounts = computed(() => {
+  const counts = { all: 0, online: 0, offline: 0, abnormal: 0, exclude: 0 }
+  for (const robot of visibleRobots.value) {
+    counts.all += 1
+    counts[robotCategory(robot)] += 1
+  }
+  return counts
+})
+
+const filteredRobots = computed(() => {
+  if (robotFilter.value === 'all') return visibleRobots.value
+  return visibleRobots.value.filter((robot) => robotCategory(robot) === robotFilter.value)
+})
+
+const currentMapChargers = computed(() => {
+  const map = mapCodeUpper.value
+  const snapshot = map ? chargersByMap.value?.[map] : null
+  const list = snapshot?.chargers
+  return Array.isArray(list) ? list : []
+})
+const currentThroughput = computed(() => {
+  const map = mapCodeUpper.value
+  const entry = map ? throughputByMap.value?.[map] : null
+  const value = entry?.throughput
+  return Number.isFinite(Number(value)) ? Number(value) : null
+})
+const currentValidRobotNum = computed(() => {
+  const map = mapCodeUpper.value
+  const entry = map ? validRobotNumByMap.value?.[map] : null
+  const value = entry?.ValidRobots?.['@Count'] ?? entry?.['@Count']
+  return value === undefined || value === null || value === '' ? null : String(value)
+})
+const currentRoadLockCells = computed(() => {
+  const map = mapCodeUpper.value
+  return map ? roadLockCellsByMap.value?.[map] || null : null
+})
+
 const selectedRobot = computed(
   () => robots.value.find((robot) => robot.id === selectedRobotId.value) ?? null,
 )
 // 只有 LMR 潜伏机器人支持举升/下降
 const selectedIsLmr = computed(() => isLmrRobot(selectedRobot.value, amrTypes.value))
+
+/** 当前可取消的任务：优先实时推送的任务号，其次本系统记录的移动任务。 */
+const currentTask = computed(() => {
+  const robot = selectedRobot.value
+  if (!robot) return null
+  const info = robot.taskinfo && typeof robot.taskinfo === 'object' ? robot.taskinfo : {}
+  const liveUid = robotTaskUid(robot)
+  const local = moveTask.value || {}
+  const localUid = String(local.taskUid || '').trim()
+  const uid = liveUid || localUid
+  if (!uid) return null
+  const cancellable =
+    uid.toUpperCase().endsWith('_CLS') || (Boolean(localUid) && uid === localUid)
+  const tx = Number(info.SubTargetX ?? robot.raw?.tgt_x)
+  const ty = Number(info.SubTargetY ?? robot.raw?.tgt_y)
+  const hasGoal = Number.isFinite(tx) && Number.isFinite(ty) && (tx || ty)
+  return {
+    taskUid: uid,
+    cancellable,
+    fromLive: Boolean(liveUid),
+    action: String(info.ActionTypeText || '').trim(),
+    statusText: String(info.TaskStatusText || info.TaskStatus || '').trim(),
+    podId: String(info.PodId || robot.pod?.id || '').trim(),
+    xMm: hasGoal ? tx : local.xMm,
+    yMm: hasGoal ? ty : local.yMm,
+    sentAtText: local.sentAtText || '',
+    mapCode: robot.mapCode || local.mapCode || mapCode.value,
+  }
+})
+const hasCancellableTask = computed(
+  () => Boolean(currentTask.value?.taskUid && currentTask.value?.cancellable),
+)
+
 // AMR 信息弹窗
 const showRobotModal = ref(false)
 const modalRobotId = ref('')
@@ -411,6 +502,64 @@ function robotStatusText(robot) {
   return robot.online === false ? '离线' : '-'
 }
 
+function normalizeRobotAlarm(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { main_code: '', main_name: '', sub_code: '', sub_name: '', solution: '' }
+  }
+  return {
+    main_code: String(raw.main_code ?? raw.mainCode ?? ''),
+    main_name: String(raw.main_name ?? raw.mainName ?? ''),
+    sub_code: String(raw.sub_code ?? raw.subCode ?? ''),
+    sub_name: String(raw.sub_name ?? raw.subName ?? ''),
+    solution: String(raw.solution ?? ''),
+  }
+}
+
+function robotAlarmText(robot) {
+  const alarm = robot?.alarm || {}
+  const main = String(alarm.main_name || '').trim()
+  const sub = String(alarm.sub_name || '').trim()
+  if (!main && !sub) return ''
+  return sub ? `${main} / ${sub}` : main
+}
+
+function robotTaskUid(robot) {
+  if (!robot) return ''
+  const info = robot.taskinfo && typeof robot.taskinfo === 'object' ? robot.taskinfo : {}
+  return String(
+    info.TaskId ?? info.TaskUuid ?? robot.taskUuid ?? robot.raw?.task_uuid ?? '',
+  ).trim()
+}
+
+function robotTaskText(robot) {
+  if (!robot) return ''
+  const info = robot.taskinfo && typeof robot.taskinfo === 'object' ? robot.taskinfo : {}
+  const uid = robotTaskUid(robot)
+  const action = String(info.ActionTypeText || '').trim()
+  if (action && uid) return `${action} · ${uid}`
+  return action || uid
+}
+
+function robotTaskStatusText(robot) {
+  const info = robot?.taskinfo && typeof robot.taskinfo === 'object' ? robot.taskinfo : {}
+  return String(info.TaskStatusText || info.TaskStatus || '').trim()
+}
+
+function chargerStatusText(charger) {
+  if (!charger) return '-'
+  if (!charger.online) return '离线'
+  if (charger.exclude) return '禁用'
+  if (Number(charger.robotId) > 0) return '充电中'
+  return '空闲'
+}
+
+function chargerStatusType(charger) {
+  if (!charger) return 'default'
+  if (!charger.online || charger.exclude) return 'error'
+  if (Number(charger.robotId) > 0) return 'info'
+  return 'success'
+}
+
 function robotTypeName(robot) {
   const info = amrTypes.value[String(robot?.amrType ?? '')]
   return info?.name || robot?.amrTypeName || robot?.amrType || '-'
@@ -665,6 +814,8 @@ const palette = computed(() =>
         pathSelected: '#22d3ee', pathOther: 'rgba(96,165,250,0.45)', iconBg: 'rgba(15,20,26,0.78)',
         blockFill: 'rgba(244,63,94,0.20)', blockStroke: 'rgba(248,113,113,0.95)',
         blockHatch: 'rgba(248,113,113,0.38)', blockLabel: '#fff1f2', blockLabelBg: 'rgba(190,18,60,0.92)',
+        lockFill: 'rgba(56,189,248,0.16)', lockStroke: 'rgba(56,189,248,0.85)',
+        roadLockFill: 'rgba(245,158,11,0.16)', roadLockStroke: 'rgba(245,158,11,0.9)',
       }
     : {
         bg: '#ffffff', grid: 'rgba(15,23,42,0.05)', axis: 'rgba(15,23,42,0.28)',
@@ -674,6 +825,8 @@ const palette = computed(() =>
         pathSelected: '#0891b2', pathOther: 'rgba(37,99,235,0.38)', iconBg: 'rgba(255,255,255,0.82)',
         blockFill: 'rgba(244,63,94,0.14)', blockStroke: 'rgba(225,29,72,0.85)',
         blockHatch: 'rgba(244,63,94,0.28)', blockLabel: '#fff1f2', blockLabelBg: 'rgba(190,18,60,0.9)',
+        lockFill: 'rgba(8,145,178,0.12)', lockStroke: 'rgba(8,145,178,0.75)',
+        roadLockFill: 'rgba(217,119,6,0.12)', roadLockStroke: 'rgba(217,119,6,0.8)',
       },
 )
 
@@ -721,10 +874,136 @@ function draw() {
   drawLinks(ctx, t)
   drawNodes(ctx, t)
   drawPaths(ctx)
+  drawLockCells(ctx)
   drawBlockLabels(ctx)
   drawAreaLabels(ctx, t)
+  drawRobotGoal(ctx)
   drawTarget(ctx)
   drawRobots(ctx)
+}
+
+/** 锁格/TRP 封锁（RCS$ type=5）：按 form 画矩形、圆形或扇形。 */
+function drawLockCells(ctx) {
+  const c = palette.value
+  const groups = []
+  for (const robot of visibleRobots.value) {
+    const blocks = robot.blockCell?.Blocks
+    if (Array.isArray(blocks) && blocks.length) {
+      groups.push({ road: false, blocks })
+    }
+  }
+  const roadBlocks = currentRoadLockCells.value?.Blocks
+  if (Array.isArray(roadBlocks) && roadBlocks.length) {
+    groups.push({ road: true, blocks: roadBlocks })
+  }
+  if (!groups.length) return
+  ctx.save()
+  for (const group of groups) {
+    ctx.fillStyle = group.road ? c.roadLockFill : c.lockFill
+    ctx.strokeStyle = group.road ? c.roadLockStroke : c.lockStroke
+    ctx.lineWidth = 1.1
+    for (const block of group.blocks) {
+      const form = Number(block['@form'] ?? 0)
+      const len = Number(block['@length'] ?? 0) / 1000
+      const wid = Number(block['@width'] ?? 0) / 1000
+      const cx = Number(block['@x'] ?? 0) / 1000
+      const cy = Number(block['@y'] ?? 0) / 1000
+      const theta = Number(block['@theta'] ?? 0)
+      const thetaEnd = Number(block['@thetaEnd'] ?? 0)
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue
+      if (!len && !wid) continue
+      if (form === 1) {
+        const radius = (len || wid) / 2
+        if (radius <= 0) continue
+        const p = toScreen(cx, cy)
+        const r = radius * view.scale
+        if (r < 0.5) continue
+        ctx.beginPath()
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+        continue
+      }
+      if (form === 2) {
+        const radius = (len || wid) / 2
+        if (radius <= 0) continue
+        let start = theta
+        let end = thetaEnd
+        if (!Number.isFinite(end) || end === 0 || end === start) {
+          if (theta === 360) {
+            start = 0
+            end = 360
+          } else {
+            end = start + 360
+          }
+        } else if (end < start) {
+          end += 360
+        }
+        const steps = Math.max(8, Math.min(48, Math.ceil(Math.abs(end - start) / 10)))
+        ctx.beginPath()
+        for (let i = 0; i <= steps; i += 1) {
+          const angle = ((start + ((end - start) * i) / steps) * Math.PI) / 180
+          const p = toScreen(cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius)
+          if (i === 0) ctx.moveTo(p.x, p.y)
+          else ctx.lineTo(p.x, p.y)
+        }
+        ctx.closePath()
+        ctx.fill()
+        ctx.stroke()
+        continue
+      }
+      // form=0 矩形：中心在 (cx, cy)，长边沿 theta 方向
+      const halfL = len / 2
+      const halfW = wid / 2
+      if (halfL <= 0 || halfW <= 0) continue
+      const rad = (theta * Math.PI) / 180
+      const cos = Math.cos(rad)
+      const sin = Math.sin(rad)
+      const corners = [
+        [halfL, halfW],
+        [-halfL, halfW],
+        [-halfL, -halfW],
+        [halfL, -halfW],
+      ]
+      ctx.beginPath()
+      corners.forEach(([dx, dy], index) => {
+        const wx = cx + dx * cos - dy * sin
+        const wy = cy + dx * sin + dy * cos
+        const p = toScreen(wx, wy)
+        if (index === 0) ctx.moveTo(p.x, p.y)
+        else ctx.lineTo(p.x, p.y)
+      })
+      ctx.closePath()
+      ctx.fill()
+      ctx.stroke()
+    }
+  }
+  ctx.restore()
+}
+
+/** 选中机器人的目标点（RCS$ 状态里的 tgt_x/tgt_y）。 */
+function drawRobotGoal(ctx) {
+  const robot = selectedRobot.value
+  if (!robot) return
+  const raw = robot.raw || {}
+  const tx = Number(raw.tgt_x ?? raw.tgtX)
+  const ty = Number(raw.tgt_y ?? raw.tgtY)
+  if (!Number.isFinite(tx) || !Number.isFinite(ty) || (!tx && !ty)) return
+  const p = toScreen(tx / 1000, ty / 1000)
+  const c = palette.value
+  ctx.save()
+  ctx.strokeStyle = c.target
+  ctx.lineWidth = 1.4
+  ctx.beginPath()
+  ctx.arc(p.x, p.y, 6, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.moveTo(p.x - 3, p.y)
+  ctx.lineTo(p.x + 3, p.y)
+  ctx.moveTo(p.x, p.y - 3)
+  ctx.lineTo(p.x, p.y + 3)
+  ctx.stroke()
+  ctx.restore()
 }
 
 /** 封锁区底色 / 斜线 / 虚线边框，绘制在地图节点下方。 */
@@ -1090,9 +1369,16 @@ function normalizeRobot(key, payload) {
     status: payload.status ?? '',
     statusCode: payload.status_code,
     abnormal: Boolean(payload.abnormal),
+    alarm: normalizeRobotAlarm(payload.alarm),
     stop: Boolean(payload.stop),
+    stay: Boolean(payload.stay),
     remove: Boolean(payload.remove),
     online,
+    taskUuid: String(payload.task_uuid ?? payload.taskUuid ?? '').trim(),
+    taskinfo:
+      payload.taskinfo && typeof payload.taskinfo === 'object' ? payload.taskinfo : null,
+    blockCell:
+      payload.block_cell && typeof payload.block_cell === 'object' ? payload.block_cell : null,
     time: Number(payload.time) || 0,
     receivedAt: Number(payload.received_at) || 0,
     path: extractPath(payload.paths ?? payload.Paths ?? payload.path ?? payload.Path),
@@ -1778,6 +2064,19 @@ function connectRobotWs() {
         } else if (Object.prototype.hasOwnProperty.call(payload, 'blockCells')) {
           applyBlockCells(payload.blockCells)
         }
+        if (payload.chargersByMap && typeof payload.chargersByMap === 'object') {
+          chargersByMap.value = payload.chargersByMap
+        }
+        if (payload.throughputByMap && typeof payload.throughputByMap === 'object') {
+          throughputByMap.value = payload.throughputByMap
+        }
+        if (payload.validRobotNumByMap && typeof payload.validRobotNumByMap === 'object') {
+          validRobotNumByMap.value = payload.validRobotNumByMap
+        }
+        if (payload.roadLockCellsByMap && typeof payload.roadLockCellsByMap === 'object') {
+          roadLockCellsByMap.value = payload.roadLockCellsByMap
+          scheduleDraw()
+        }
         const raw = payload.data
         if (!raw || typeof raw !== 'object') return
         const list = []
@@ -1904,15 +2203,21 @@ async function sendMove() {
 
 function confirmCancelMove() {
   const robot = selectedRobot.value
-  const task = moveTask.value
+  const task = currentTask.value
   if (!robot || cancelTaskLoading.value) return
   if (!task?.taskUid) {
-    message.info('当前没有可取消的移动任务')
+    message.info('当前没有可取消的任务')
+    return
+  }
+  if (!task.cancellable) {
+    message.warning('该任务是平台任务，不能在监控客户端取消，请在平台任务列表中处理')
     return
   }
   dialog.warning({
-    title: '取消移动任务',
-    content: `确认取消机器人 ${robot.id} 的移动任务？任务号 ${task.taskUid}，取消后机器人会停止当前移动。`,
+    title: '取消当前任务',
+    content: `确认取消机器人 ${robot.id} 的当前 RCS 任务？任务号 ${task.taskUid}${
+      task.action ? `（${task.action}）` : ''
+    }，取消后机器人会停止当前动作。`,
     positiveText: '确认取消',
     negativeText: '返回',
     onPositiveClick: () => cancelMoveTask(),
@@ -1921,11 +2226,11 @@ function confirmCancelMove() {
 
 async function cancelMoveTask() {
   const robot = selectedRobot.value
-  const task = moveTask.value
+  const task = currentTask.value
   if (!robot || !task?.taskUid || cancelTaskLoading.value) return
   cancelTaskLoading.value = true
   try {
-    const resp = await fetch('/api/rcs_web/cancel_move_robot', {
+    const resp = await fetch('/api/rcs_web/cancel_robot_task', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1936,15 +2241,23 @@ async function cancelMoveTask() {
     })
     const data = await resp.json()
     if (data?.success || data?.taskGone) {
-      // 任务已结束时后端会返回 taskGone：同样移除当前移动任务卡片
+      // 任务已结束时后端会返回 taskGone：同样移除当前任务卡片
       moveTask.value = null
-      if (data.taskGone) message.info(data.message || '移动任务已不存在，已移除当前移动任务')
-      else message.success(data.message || '移动任务已取消')
+      if (robot.taskUuid === task.taskUid) robot.taskUuid = ''
+      const info = robot.taskinfo
+      if (
+        info &&
+        String(info.TaskId ?? info.TaskUuid ?? '') === task.taskUid
+      ) {
+        robot.taskinfo = null
+      }
+      if (data.taskGone) message.info(data.message || '任务已不存在，已移除当前任务')
+      else message.success(data.message || '当前任务已取消')
     } else {
-      message.error(data?.message || '取消移动任务失败')
+      message.error(data?.message || '取消任务失败')
     }
   } catch (e) {
-    message.error(`取消移动任务失败：${e.message}`)
+    message.error(`取消任务失败：${e.message}`)
   } finally {
     cancelTaskLoading.value = false
   }
@@ -2350,6 +2663,12 @@ onBeforeUnmount(() => {
           <NTag v-if="visibleBlockCells.length" size="small" :bordered="false" type="error">
             封锁区 {{ visibleBlockCells.length }}
           </NTag>
+          <NTag v-if="currentValidRobotNum !== null" size="small" :bordered="false">
+            有效车 {{ currentValidRobotNum }}
+          </NTag>
+          <NTag v-if="currentThroughput !== null" size="small" :bordered="false" type="info">
+            流量 {{ currentThroughput }}
+          </NTag>
         </div>
       </template>
 
@@ -2443,7 +2762,7 @@ onBeforeUnmount(() => {
             {{ selectedPaused ? '继续' : '暂停' }}
           </NButton>
           <NButton
-            v-if="moveTask"
+            v-if="hasCancellableTask"
             size="tiny"
             class="mmb-action mmb-cancel-task"
             type="error"
@@ -2452,7 +2771,7 @@ onBeforeUnmount(() => {
             :loading="cancelTaskLoading"
             @click="confirmCancelMove"
           >
-            取消移动
+            取消任务
           </NButton>
           <NButton
             v-if="selectedIsLmr"
@@ -2590,11 +2909,23 @@ onBeforeUnmount(() => {
         <div class="side">
           <div class="side-head">
             <span>机器人 <b>{{ visibleRobots.length }}</b></span>
-            <NTag size="small" :bordered="false" type="success">RCS 4.x 移动</NTag>
+            <NTag size="small" :bordered="false" type="success">RCS 4.x 监控</NTag>
+          </div>
+          <div class="robot-filters">
+            <button
+              v-for="item in ROBOT_FILTERS"
+              :key="item.value"
+              type="button"
+              class="robot-filter"
+              :class="{ active: robotFilter === item.value }"
+              @click="robotFilter = item.value"
+            >
+              {{ item.label }} {{ robotCounts[item.value] ?? 0 }}
+            </button>
           </div>
           <div class="robot-list">
             <button
-              v-for="robot in visibleRobots"
+              v-for="robot in filteredRobots"
               :key="robot.id"
               type="button"
               class="robot-row"
@@ -2604,18 +2935,26 @@ onBeforeUnmount(() => {
               <span class="dot" :style="{ background: robotColor(robot) }" />
               <span class="robot-main">
                 <span class="robot-id">{{ robot.id }}</span>
-                <span class="robot-status">{{ robotStatusText(robot) }}</span>
+                <span class="robot-status">
+                  {{ robot.online === false ? '离线' : robotStatusText(robot) }}
+                  <template v-if="robotAlarmText(robot)"> · {{ robotAlarmText(robot) }}</template>
+                </span>
                 <span
                   class="robot-cargo"
                   :class="{ loaded: robotCargoInfo(robot).loaded && robot.online !== false }"
                 >{{ cargoTextOf(robot) }}</span>
+                <span v-if="robotTaskText(robot)" class="robot-task" :title="robotTaskText(robot)">
+                  {{ robotTaskText(robot) }}
+                </span>
               </span>
               <span class="robot-meta">
                 <span>{{ robot.battery === undefined || robot.battery === null ? '-' : `${robot.battery}%` }}</span>
                 <span class="mono">X {{ formatMeters(robot.x) }} / Y {{ formatMeters(robot.y) }}</span>
               </span>
             </button>
-            <NText v-if="!visibleRobots.length" depth="3" class="empty-text">暂无实时机器人数据</NText>
+            <NText v-if="!filteredRobots.length" depth="3" class="empty-text">
+              {{ visibleRobots.length ? '当前筛选下没有机器人' : '暂无实时机器人数据' }}
+            </NText>
           </div>
 
           <div v-if="selectedRobot" class="panel selected-panel">
@@ -2625,6 +2964,11 @@ onBeforeUnmount(() => {
             </div>
             <div class="kv">
               <span>状态</span><b>{{ robotStatusText(selectedRobot) }}</b>
+              <span>告警</span><b :class="{ 'alarm-text': Boolean(robotAlarmText(selectedRobot)) }">{{ robotAlarmText(selectedRobot) || '-' }}</b>
+              <span>当前任务</span><b class="mono">{{ robotTaskText(selectedRobot) || '-' }}</b>
+              <template v-if="robotTaskStatusText(selectedRobot)">
+                <span>任务状态</span><b>{{ robotTaskStatusText(selectedRobot) }}</b>
+              </template>
               <span>机型</span><b>{{ robotTypeName(selectedRobot) }}</b>
               <span>类别</span><b>{{ robotCategoryLabel(selectedRobot, amrTypes) || '-' }}</b>
               <span>载货</span><b>{{ cargoTextOf(selectedRobot) }}</b>
@@ -2632,13 +2976,44 @@ onBeforeUnmount(() => {
               <span>位置</span><b class="mono">X {{ formatMeters(selectedRobot.x) }} / Y {{ formatMeters(selectedRobot.y) }}</b>
               <span>方向</span><b>{{ Math.round(selectedRobot.h) }}°</b>
               <span>电量</span><b>{{ selectedRobot.battery ?? '-' }}%</b>
+              <template v-if="selectedRobot.raw?.battery_voltage !== undefined">
+                <span>电压</span><b>{{ selectedRobot.raw.battery_voltage }} mV</b>
+              </template>
+              <template v-if="selectedRobot.raw?.battery_temp !== undefined">
+                <span>电池温度</span><b>{{ selectedRobot.raw.battery_temp }} ℃</b>
+              </template>
               <span>速度</span><b>{{ selectedRobot.speed ?? '-' }}</b>
+              <template v-if="selectedRobot.raw?.tgt_distance !== undefined">
+                <span>距目标</span><b>{{ formatMeters(Number(selectedRobot.raw.tgt_distance) / 1000) }} m</b>
+              </template>
+              <template v-if="selectedRobot.raw?.tgt_x || selectedRobot.raw?.tgt_y">
+                <span>目标坐标</span>
+                <b class="mono">X {{ formatMeters(Number(selectedRobot.raw.tgt_x) / 1000) }} / Y {{ formatMeters(Number(selectedRobot.raw.tgt_y) / 1000) }}</b>
+              </template>
+              <template v-if="selectedRobot.pod?.liftHeight">
+                <span>举升高度</span><b>{{ selectedRobot.pod.liftHeight }} mm</b>
+              </template>
+              <template v-if="Number(selectedRobot.raw?.congestion_leaf_amr_count) > 0">
+                <span>拥堵</span>
+                <b>根车 {{ selectedRobot.raw?.congestion_root_amr_id ?? '-' }} · 被堵 {{ selectedRobot.raw?.congestion_leaf_amr_count }}</b>
+              </template>
               <span>规划路径</span><b>{{ selectedRobot.path.length }} 点</b>
               <span>更新时间</span><b>{{ formatTime(selectedRobot.receivedAt || selectedRobot.time) }}</b>
             </div>
             <NSpace size="small" style="margin-top: 8px" wrap>
               <NButton size="tiny" secondary type="info" @click="openRobotModal()">
                 AMR 信息
+              </NButton>
+              <NButton
+                v-if="hasCancellableTask"
+                size="tiny"
+                type="error"
+                secondary
+                :disabled="actionBusy"
+                :loading="cancelTaskLoading"
+                @click="confirmCancelMove"
+              >
+                取消任务
               </NButton>
               <NButton
                 size="tiny"
@@ -2695,6 +3070,27 @@ onBeforeUnmount(() => {
             </NSpace>
           </div>
 
+          <div v-if="currentMapChargers.length" class="panel charger-panel">
+            <div class="panel-title">
+              <span>充电桩 <b>{{ currentMapChargers.length }}</b></span>
+              <NTag size="tiny" :bordered="false">RCS 4.x</NTag>
+            </div>
+            <div class="charger-list">
+              <div v-for="charger in currentMapChargers" :key="charger.id || charger.ip" class="charger-row">
+                <span class="mono charger-id">{{ charger.id || '-' }}</span>
+                <NTag size="tiny" :bordered="false" :type="chargerStatusType(charger)">
+                  {{ chargerStatusText(charger) }}
+                </NTag>
+                <span class="charger-meta">
+                  <template v-if="Number(charger.robotId) > 0">车 {{ charger.robotId }} · </template>
+                  电量 {{ charger.battery ?? '-' }}%
+                  <template v-if="charger.voltage"> · {{ charger.voltage }}V</template>
+                  <template v-if="charger.amphere"> / {{ charger.amphere }}A</template>
+                </span>
+              </div>
+            </div>
+          </div>
+
           <div class="panel move-panel">
             <div class="panel-title">
               <span>移动控制</span>
@@ -2710,19 +3106,25 @@ onBeforeUnmount(() => {
             >
               该机器人当前上报为离线，不能下发移动。
             </NText>
-            <div v-if="moveTask" class="move-task-card">
+            <div v-if="currentTask" class="move-task-card">
               <div class="move-task-head">
-                <span>当前移动任务</span>
-                <NTag size="tiny" :bordered="false" type="error">可取消</NTag>
+                <span>当前任务</span>
+                <NTag size="tiny" :bordered="false" :type="currentTask.cancellable ? 'error' : 'warning'">
+                  {{ currentTask.cancellable ? '可取消' : '平台任务' }}
+                </NTag>
               </div>
-              <div class="move-task-uid mono" :title="moveTask.taskUid">{{ moveTask.taskUid }}</div>
+              <div class="move-task-uid mono" :title="currentTask.taskUid">{{ currentTask.taskUid }}</div>
               <div class="move-task-meta">
-                <template v-if="Number.isFinite(Number(moveTask.xMm))">
-                  目标 X {{ formatMeters(Number(moveTask.xMm) / 1000) }} / Y {{ formatMeters(Number(moveTask.yMm) / 1000) }} m
+                <template v-if="currentTask.action">{{ currentTask.action }}</template>
+                <template v-if="currentTask.statusText"> · {{ currentTask.statusText }}</template>
+                <template v-if="currentTask.podId"> · 货架 {{ currentTask.podId }}</template>
+                <template v-if="Number.isFinite(Number(currentTask.xMm))">
+                  <br />目标 X {{ formatMeters(Number(currentTask.xMm) / 1000) }} / Y {{ formatMeters(Number(currentTask.yMm) / 1000) }} m
                 </template>
-                <template v-if="moveTask.sentAtText"> · {{ moveTask.sentAtText }}</template>
+                <template v-if="currentTask.sentAtText"> · {{ currentTask.sentAtText }}</template>
               </div>
               <NButton
+                v-if="currentTask.cancellable"
                 size="small"
                 type="error"
                 secondary
@@ -2730,8 +3132,11 @@ onBeforeUnmount(() => {
                 :disabled="actionBusy"
                 @click="confirmCancelMove"
               >
-                取消移动任务
+                取消当前任务
               </NButton>
+              <NText v-else depth="3" style="font-size: 11px">
+                平台任务不能在监控客户端取消，请在平台任务列表中处理。
+              </NText>
             </div>
             <template v-if="target">
               <div class="target-card">
@@ -3072,6 +3477,69 @@ onBeforeUnmount(() => {
   gap: 4px;
   max-height: 300px;
   overflow: auto;
+}
+
+.robot-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.robot-filter {
+  padding: 2px 8px;
+  border: 1px solid rgba(125, 125, 125, 0.25);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--n-text-color-3, #666);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.robot-filter.active {
+  border-color: #38bdf8;
+  color: #0284c7;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.robot-task {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #0891b2;
+  font-size: 11px;
+}
+
+.alarm-text {
+  color: #ef4444;
+}
+
+.charger-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.charger-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(125, 125, 125, 0.06);
+  font-size: 12px;
+}
+
+.charger-id {
+  font-weight: 600;
+}
+
+.charger-meta {
+  color: var(--n-text-color-3, #666);
+  font-size: 11px;
 }
 
 .robot-row {
