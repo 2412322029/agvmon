@@ -104,6 +104,13 @@
                         @click="handleDecodeImage(selectedFile.path)" type="success" size="small">
                         识别图片
                     </n-button>
+                    <n-button
+                        v-if="selectedFile && !selectedFile.is_directory && !selectedFile.is_link && isLidarLogFile(selectedFile.name)"
+                        @click="handleImportLaser(selectedFile.path)" type="success" size="small"
+                        :loading="importingLaser && importingPath === selectedFile.path"
+                        title="下载到服务器激光日志目录，可直接在 HK 地图日志回放中使用">
+                        保存到激光日志
+                    </n-button>
                     <n-button v-if="selectedFile && !selectedFile.is_directory && !selectedFile.is_link"
                         @click="handleDownload(selectedFile.path)" type="primary" size="small">
                         下载
@@ -310,6 +317,8 @@ const mobileMaxHeight = computed(() => {
 // 文件详情
 const selectedFile = ref(null)
 const showFileInfo = ref(false)
+const importingLaser = ref(false)
+const importingPath = ref('')
 
 
 // 表单引用
@@ -553,19 +562,31 @@ const columns = computed(() => {
         baseColumns.push({
             title: '操作',
             key: 'actions',
-            width: 100,
+            width: 180,
             render(row) {
+                const actions = [
+                    h(NButton, {
+                        size: 'small',
+                        type: 'primary',
+                        secondary: true,
+                        onClick: () => showFileDetails(row)
+                    }, {
+                        default: () => '详情'
+                    })
+                ]
+                if (!row.is_directory && !row.is_link && isLidarLogFile(row.name)) {
+                    actions.push(h(NButton, {
+                        size: 'small',
+                        type: 'success',
+                        secondary: true,
+                        loading: importingLaser.value && importingPath.value === row.path,
+                        onClick: () => handleImportLaser(row.path)
+                    }, {
+                        default: () => '存日志'
+                    }))
+                }
                 return h(NSpace, null, {
-                    default: () => [
-                        h(NButton, {
-                            size: 'small',
-                            type: 'primary',
-                            secondary: true,
-                            onClick: () => showFileDetails(row)
-                        }, {
-                            default: () => '详情'
-                        })
-                    ]
+                    default: () => actions
                 })
             }
         });
@@ -707,6 +728,33 @@ const handleDownload = async (filePath) => {
         showProgressModal.value = false;
         message.error(error.response?.data?.error || error.message || '下载失败');
         console.error('下载失败:', error);
+    }
+}
+
+// 是否为可保存到 HK 地图回放目录的激光日志
+const isLidarLogFile = (name) =>
+    typeof name === 'string' && name.toLowerCase().startsWith('lidar')
+
+// 把远程 lidar 日志直接保存到服务器激光日志目录
+const handleImportLaser = async (filePath) => {
+    if (importingLaser.value) return
+    importingLaser.value = true
+    importingPath.value = filePath
+    try {
+        const { data } = await axios.post('/agv/import_laser_log', {
+            id: sshId.value,
+            filepath: filePath
+        }, { timeout: 0 })
+        if (data.success) {
+            message.success(data.message || `已保存到激光日志目录: ${filePath.split('/').pop()}`)
+        } else {
+            message.error(data.error || '保存到激光日志失败')
+        }
+    } catch (error) {
+        message.error(error.response?.data?.error || error.message || '保存到激光日志失败')
+    } finally {
+        importingLaser.value = false
+        importingPath.value = ''
     }
 }
 

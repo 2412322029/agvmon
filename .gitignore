@@ -14,6 +14,8 @@ wheels/
 util/data/cache.zip
 log/*
 util/data/upload/*
+util/data/hk/
+util/data/hk_laser/
 node_modules/*
 /mobile/node_modules/
 /mobile/build/

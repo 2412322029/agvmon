@@ -265,6 +265,12 @@ const menuOptions = computed(() => [
         icon: renderIcon(QrcodeOutlined),
         onClick: () => router.push('/dmdtx-decode')
       },
+      {
+        label: 'HK 地图',
+        key: '/hk-map',
+        icon: renderIcon(MapMarkedAlt),
+        onClick: () => router.push('/hk-map')
+      },
       ...(shellStore.enabled.value ? [{
         label: 'Web Shell',
         key: '/shell',

@@ -68,6 +68,15 @@ const router = createRouter({
       },
       component: () => import('../views/Map3DView.vue'),
     },
+    // 海康 SLAM 激光地图包（.hk）预览 / 关键帧激光回放
+    {
+      path: '/hk-map',
+      name: 'hk-map',
+      meta: {
+        disc: 'HK 地图',
+      },
+      component: () => import('../views/HkMapView.vue'),
+    },
     // 任务派发（绑定解绑 / 生成任务）
     {
       path: '/task-dispatch',

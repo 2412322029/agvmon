@@ -18,6 +18,7 @@ from backend.api.agv_control import agv_control_router, websocket_agv_control_en
 from backend.api.agvssh import agv_web_router
 from backend.api.assistant import ai_router
 from backend.api.gossip import gossip_router, websocket_gossip_endpoint
+from backend.api.hk_map import hk_router
 from backend.api.json_topology import json_topology_router
 from backend.api.store_cache import store_cache_router
 from backend.api.log_parser import log_parser_router
@@ -196,6 +197,9 @@ app.include_router(log_parser_router, prefix="/api")
 
 # 包含GossipApi路由
 app.include_router(gossip_router, prefix="/api")
+
+# 包含海康 SLAM 激光地图包（.hk）查看 / 回放路由
+app.include_router(hk_router, prefix="/api")
 
 # 包含拓扑地图（MapCfg XML）路由
 app.include_router(map_topology_router, prefix="/api")

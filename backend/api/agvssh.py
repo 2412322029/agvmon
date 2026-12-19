@@ -202,6 +202,35 @@ async def stream_download_file(id: str = Body(...), filepath: str = Body(...)):
     )
 
 
+@agv_web_router.post("/import_laser_log")
+async def import_laser_log(id: str = Body(...), filepath: str = Body(...)):
+    """把远程 lidar 激光日志直接下载到 HK 地图回放使用的激光日志目录。"""
+    ssh_manager = _ssh.SSHManager.get_ssh_manager(id)
+    if not ssh_manager:
+        return {"success": False, "error": "连接失败, id不存在"}
+    if not _ssh.validate_remote_path(filepath):
+        return {"success": False, "error": f"无效的路径: {filepath}"}
+    filename = pathlib.PurePath(filepath).name
+    if not filename.lower().startswith("lidar"):
+        return {"success": False, "error": "仅支持文件名以 lidar 开头的激光日志文件"}
+
+    from backend.api import hk_map as hk_map_api
+
+    async def chunks():
+        async for chunk in ssh_manager.stream_file(filepath):
+            yield chunk
+
+    try:
+        result = await hk_map_api.import_laser_log_stream(filename, chunks())
+    except Exception as e:
+        return {"success": False, "error": f"保存到激光日志失败: {e}"}
+    if result.get("duplicated"):
+        msg = f"相同日志已存在，已复用：{result['name']}"
+    else:
+        msg = f"已保存到激光日志目录：{result['name']}"
+    return {"success": True, "data": result, "message": msg}
+
+
 @agv_web_router.get("/download_info")
 async def get_download_info():
     """获取全部下载信息"""
