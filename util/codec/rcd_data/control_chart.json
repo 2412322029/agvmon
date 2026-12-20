@@ -1,14 +1,39 @@
 {
   "chart_info": [
     {
-      "name": "运行轨迹（车体位置）",
+      "name": "运行轨迹（实际 / SLAM / 扫码）",
+      "description": "【看走偏、扭动、入码跳变、定位跳变】对比 FLC 实际位置（车体定位）、SLAM 定位位置、扫码车体位置三条轨迹。鼠标滚轮放大、按住拖拽平移、双击或点“重置缩放”复位。",
       "series": [
         {
           "titleX": "flc_out_gpse.x",
           "unitX": "位置x(mm)",
           "titleY": "flc_out_gpse.y",
           "unitY": "位置y(mm)",
-          "meaningY": "车体位置",
+          "meaningY": "实际位置（车体定位）",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 2
+        },
+        {
+          "obv": {"tag": "LL", "gorl": "g", "porv": "p"},
+          "titleX": "obvd.x",
+          "unitX": "位置x(mm)",
+          "titleY": "obvd.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "SLAM定位位置",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.3
+        },
+        {
+          "obv": {"tag": "DM", "gorl": "g", "porv": "p"},
+          "titleX": "obvd.x",
+          "unitX": "位置x(mm)",
+          "titleY": "obvd.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "扫码车体位置",
           "zoomY": 1,
           "translationY": 0,
           "type": 0,
@@ -17,7 +42,169 @@
       ]
     },
     {
+      "name": "运行轨迹（里程计 / 纹理 / SLAM 对比）",
+      "description": "【看轨迹偏移与扭动来源】对比 FLC 实际位置、里程计积分轨迹(OD gp)、纹理定位轨迹(TX gp)、SLAM 定位轨迹(LL gp)。里程计轨迹偏向一侧说明标定或舵轮零位问题；纹理轨迹滞后会造成“定位多往前走一段”；二维码与 SLAM 轨迹差异大说明混合导航坐标未统一。",
+      "series": [
+        {
+          "titleX": "flc_out_gpse.x",
+          "unitX": "位置x(mm)",
+          "titleY": "flc_out_gpse.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "实际位置（车体定位）",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 2
+        },
+        {
+          "obv": {"tag": "OD", "gorl": "g", "porv": "p"},
+          "titleX": "obvd.x",
+          "unitX": "位置x(mm)",
+          "titleY": "obvd.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "里程计积分位置",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.2
+        },
+        {
+          "obv": {"tag": "TX", "gorl": "g", "porv": "p"},
+          "titleX": "obvd.x",
+          "unitX": "位置x(mm)",
+          "titleY": "obvd.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "纹理定位位置",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.2
+        },
+        {
+          "obv": {"tag": "LL", "gorl": "g", "porv": "p"},
+          "titleX": "obvd.x",
+          "unitX": "位置x(mm)",
+          "titleY": "obvd.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "SLAM定位位置",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.2
+        }
+      ]
+    },
+    {
+      "name": "地码位置偏差",
+      "description": "【看地码位置偏差与定位库即时坐标】叠加下读码头 X/Y 方向偏差、角度偏差（cam0_tdcl_worldX / worldY / worldAngle）与定位库小车即时坐标（car_odom_rbt.x / y），X 轴为时间。用于排查地码解码跳变、地码偏差过大及定位走偏。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cam0_tdcl_worldX",
+          "unitY": "1/1000 mm",
+          "meaningY": "地码货码-地码 X 轴方向偏差",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.2
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_tdcl_worldY",
+          "meaningY": "地码货码-地码 Y 轴方向偏差",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.2
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_tdcl_worldAngle",
+          "meaningY": "地码货码-地码角度偏差",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.2
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "car_odom_rbt.x",
+          "unitY": "mm",
+          "meaningY": "定位库小车即时X坐标",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.2
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "car_odom_rbt.y",
+          "meaningY": "定位库小车即时Y坐标",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.2
+        }
+      ]
+    },
+    {
+      "name": "车、货架位置",
+      "description": "【看车体与货架相对位置】对比车体定位与货架定位轨迹，用于检查取放货时货架定位是否偏移。",
+      "series": [
+        {
+          "titleX": "flc_out_gpse.x",
+          "unitX": "位置x(mm)",
+          "titleY": "flc_out_gpse.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "车体定位",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.5
+        },
+        {
+          "titleX": "plc_out_pod_pos_world.x",
+          "unitX": "位置x(mm)",
+          "titleY": "plc_out_pod_pos_world.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "货架定位",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 1,
+          "penWidth": 1.3
+        }
+      ]
+    },
+    {
+      "name": "车、货架角度",
+      "description": "【看车体与货架角度】对比车体定位角度与货架角度变化。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_gpse.theta",
+          "unitY": "角度(度)",
+          "meaningY": "车体角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.3
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "plc_out_pod_pos_world.theta",
+          "meaningY": "货架角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 1,
+          "penWidth": 2
+        }
+      ]
+    },
+    {
       "name": "车体定位角度",
+      "description": "【看车体定位角度跳变/走扭】FLC 输出的车体定位角度（范围 -180°~180°）。定位角度逐渐跟向扫码角度或发生跳变时，结合“定位角度对比”判断观测角度差是否超过 10°。",
       "series": [
         {
           "titleX": "time_ts",
@@ -33,7 +220,55 @@
       ]
     },
     {
+      "name": "定位角度对比（扫码 / SLAM / 纹理）",
+      "description": "【看观测角度与定位角度差】叠加车体定位角度、扫码角度(DM gp)、SLAM 角度(LL gp)、纹理角度(TX gp)。任一观测与当前定位角度差异大于 10° 会触发地码偏差过大或混合导航坐标差异过大告警。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_gpse.theta",
+          "unitY": "角度(度)",
+          "meaningY": "车体定位角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.8
+        },
+        {
+          "obv": {"tag": "DM", "gorl": "g", "porv": "p"},
+          "titleX": "time_ts",
+          "titleY": "obvd.theta",
+          "meaningY": "扫码角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.3
+        },
+        {
+          "obv": {"tag": "LL", "gorl": "g", "porv": "p"},
+          "titleX": "time_ts",
+          "titleY": "obvd.theta",
+          "meaningY": "SLAM定位角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.3
+        },
+        {
+          "obv": {"tag": "TX", "gorl": "g", "porv": "p"},
+          "titleX": "time_ts",
+          "titleY": "obvd.theta",
+          "meaningY": "纹理定位角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.3
+        }
+      ]
+    },
+    {
       "name": "里程计、陀螺仪、FLC融合积分角度",
+      "description": "【看打滑与里程计卡拍】对比里程计积分角度、陀螺仪积分角度、FLC 融合积分角度。三者明显分离说明车体打滑；里程计角度恒定不变而陀螺仪角度还在变化说明里程计卡拍。",
       "series": [
         {
           "titleX": "time_ts",
@@ -67,99 +302,8 @@
       ]
     },
     {
-      "name": "底盘子状态",
-      "series": [
-        {
-          "titleX": "time_ts",
-          "unitX": "时间戳(ms)",
-          "titleY": "mc_out_debug_int32_int[6]",
-          "unitY": "值",
-          "meaningY": "底盘子状态",
-          "zoomY": 1,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
-        }
-      ]
-    },
-    {
-      "name": "底盘速度控制(x轴)",
-      "series": [
-        {
-          "titleX": "time_ts",
-          "unitX": "时间戳(ms)",
-          "titleY": "mc_out_debug_float_float[25]",
-          "meaningY": "期望速度",
-          "unitY": "速度(mm/s)",
-          "zoomY": 1,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
-        },
-        {
-          "titleX": "time_ts",
-          "titleY": "flc_out_vel_x",
-          "meaningY": "实际速度",
-          "zoomY": 1,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
-        }
-      ]
-    },
-    {
-      "name": "底盘速度控制(y轴)",
-      "series": [
-        {
-          "titleX": "time_ts",
-          "unitX": "时间戳(ms)",
-          "titleY": "mc_out_debug_float_float[26]",
-          "unitY": "速度(mm/s)",
-          "meaningY": "期望速度",
-          "zoomY": 1,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
-        },
-        {
-          "titleX": "time_ts",
-          "titleY": "flc_out_vel_y",
-          "meaningY": "实际速度",
-          "zoomY": 1,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
-        }
-      ]
-    },
-    {
-      "titleX": "time_ts",
-      "name": "底盘角速度控制",
-      "series": [
-        {
-          "titleX": "time_ts",
-          "unitX": "时间戳(ms)",
-          "titleY": "mc_out_debug_float_float[27]",
-          "unitY": "角速度(度/s)",
-          "meaningY": "期望角速度",
-          "zoomY": 1,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
-        },
-        {
-          "titleX": "time_ts",
-          "titleY": "flc_out_rot",
-          "meaningY": "实际角速度",
-          "zoomY": 0.001,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
-        }
-      ]
-    },
-    {
       "name": "底盘、里程计、陀螺仪角速度",
+      "description": "【看旋转打滑/陀螺仪异常】对比底盘当前角速度、里程计角速度、陀螺仪角速度。里程计与陀螺仪明显分离说明旋转打滑；陀螺仪角速度频繁跳变且某段恒定、起止突变多为陀螺仪硬件异常。",
       "series": [
         {
           "titleX": "time_ts",
@@ -193,14 +337,79 @@
       ]
     },
     {
-      "name": "FLC位置置信度",
+      "name": "里程计观测时戳（卡拍检测）",
+      "description": "【看里程计是否卡拍】flc_in_obv0_obv_time 为里程计观测时戳。时戳持续不变（平线）而车在运动说明里程计卡拍；此时里程计角速度/积分角度恒定但陀螺仪仍在变化，再次扫到码时会触发地码偏差过大。",
       "series": [
         {
           "titleX": "time_ts",
           "unitX": "时间戳(ms)",
-          "titleY": "flc_out_gsigm.x",
-          "unitY": "置信度(mm)",
-          "meaningY": "X置信度",
+          "titleY": "flc_in_obv0_obv_time",
+          "unitY": "时戳(ms)",
+          "meaningY": "里程计观测时戳",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "观测时戳对比（里程计 / SLAM / 扫码）",
+      "description": "【看时戳滞后与校时】对比里程计、SLAM、扫码观测时戳及下读码头时间戳。纹理/SLAM 时戳滞后里程计大于 1000ms 会导致纹理不上线；SLAM 时戳滞后里程计大于 200ms 会使时延补偿失效，导致定位跳变。",
+      "series": [
+        {
+          "obv": {"tag": "OD", "gorl": "g", "porv": "p"},
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "obv_time",
+          "unitY": "时戳(ms)",
+          "meaningY": "里程计观测时戳",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "obv": {"tag": "LL", "gorl": "g", "porv": "p"},
+          "titleX": "time_ts",
+          "titleY": "obv_time",
+          "meaningY": "SLAM观测时戳",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "obv": {"tag": "DM", "gorl": "g", "porv": "p"},
+          "titleX": "time_ts",
+          "titleY": "obv_time",
+          "meaningY": "扫码观测时戳",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_tdcl_timeStamp",
+          "meaningY": "下读码头时间戳",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "底盘速度控制(x轴)",
+      "description": "【看 x 轴速度跟随】对比底盘期望 x 轴速度与实际速度，排查底盘响应异常。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "mc_out_debug_float_float[25]",
+          "meaningY": "期望速度",
+          "unitY": "速度(mm/s)",
           "zoomY": 1,
           "translationY": 0,
           "type": 0,
@@ -208,8 +417,8 @@
         },
         {
           "titleX": "time_ts",
-          "titleY": "flc_out_gsigm.y",
-          "meaningY": "Y置信度",
+          "titleY": "flc_out_vel_x",
+          "meaningY": "实际速度",
           "zoomY": 1,
           "translationY": 0,
           "type": 0,
@@ -218,14 +427,50 @@
       ]
     },
     {
-      "name": "FLC角度置信度",
+      "name": "底盘速度控制(y轴)",
+      "description": "【看 y 轴速度跟随】对比底盘期望 y 轴速度与实际速度，用于全向/舵轮车型平移异常排查。",
       "series": [
         {
           "titleX": "time_ts",
           "unitX": "时间戳(ms)",
-          "titleY": "flc_out_gsigm.theta",
-          "unitY": "置信度(度)",
-          "meaningY": "角度置信度",
+          "titleY": "mc_out_debug_float_float[26]",
+          "unitY": "速度(mm/s)",
+          "meaningY": "期望速度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_vel_y",
+          "meaningY": "实际速度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "底盘角速度控制",
+      "description": "【看角速度跟随】对比期望角速度与实际底盘角速度，检查底盘旋转响应。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "mc_out_debug_float_float[27]",
+          "unitY": "角速度(度/s)",
+          "meaningY": "期望角速度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_rot",
+          "meaningY": "实际角速度",
           "zoomY": 0.001,
           "translationY": 0,
           "type": 0,
@@ -234,7 +479,110 @@
       ]
     },
     {
+      "name": "底盘子状态",
+      "description": "【看底盘子状态】mc_out_debug_int32_int[6] 为底盘子状态，结合底盘速度/角速度判断是否底盘侧问题。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "mc_out_debug_int32_int[6]",
+          "unitY": "值",
+          "meaningY": "底盘子状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "导航告警值（alarm1）",
+      "description": "【看 FLC 导航告警】flc_out_alarm1 为 FLC 告警码，告警出现时对照时间点判断告警类型；配合“FLC异常标志（alarm0）”一起看。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_alarm1",
+          "unitY": "值",
+          "meaningY": "FLC告警码",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "FLC异常标志（alarm0）",
+      "description": "【看 FLC 异常位掩码】flc_out_alarm0 为 FLC 异常状态位掩码（bit N 对应告警码 1000+N），非 0 表示存在定位异常标志。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_alarm0",
+          "unitY": "位掩码",
+          "meaningY": "FLC异常标志",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "FLC定位使能",
+      "description": "【看定位开关配置】flc_in_obv_enable 表示 FLC 开启了哪些定位方式（qr二维码、slam激光、tex纹理、line巡线、odo里程计、gyro陀螺仪）。混合导航持续无定位时先确认二维码/巡线开关是否开启。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_in_obv_enable",
+          "unitY": "值",
+          "meaningY": "定位使能位掩码",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "FLC参与定位状态",
+      "description": "【看当前实际参与融合的定位源】flc_out_obv_vld 表示当前拍实际用了哪些定位信息（qr/slam/tex/line/odo/gyro）。与“FLC定位使能”对比可判断是否识别到但未被使用。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_obv_vld",
+          "unitY": "值",
+          "meaningY": "参与定位状态位掩码",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "FLC定位初始化状态",
+      "description": "【看上线/初始化状态】flc_out_stat 为 FLC 定位初始化状态，辅助排查上线位置错误、重启或 FLC 重置。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_stat",
+          "unitY": "值",
+          "meaningY": "FLC定位初始化状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
       "name": "无全局观测距离",
+      "description": "【看持续无定位风险】flc_out_nobv_dis 为无全局观测累计距离。阈值：安全等级高 0.2m、中 2m、低 4.5m（叉车安全等级配置错误会在出码 0.2m 就告警持续无定位）；混合导航到二维码区 4.5m 后告警时对照“定位使能/参与定位状态”。",
       "series": [
         {
           "titleX": "time_ts",
@@ -245,12 +593,13 @@
           "zoomY": 1,
           "translationY": 0,
           "type": 0,
-          "penWidth": 0.4
+          "penWidth": 0.8
         }
       ]
     },
     {
       "name": "无全局观测角度",
+      "description": "【看无全局观测累计角度】flc_out_nobv_th 为无全局观测累计角度，安全等级高时角度阈值约 5°；与无全局观测距离配合排查持续无定位告警。",
       "series": [
         {
           "titleX": "time_ts",
@@ -261,105 +610,549 @@
           "zoomY": 0.001,
           "translationY": 0,
           "type": 0,
-          "penWidth": 0.4
+          "penWidth": 0.8
         }
       ]
     },
     {
-      "name": "导航告警值",
+      "name": "FLC位置置信度",
+      "description": "【看位置置信度】flc_out_gsigm.x/y 为定位 x/y 置信度。置信度差会产生“导航不可信”置信度低告警，融合定位输出位置误差大于 40mm 会告警停车。",
       "series": [
         {
           "titleX": "time_ts",
           "unitX": "时间戳(ms)",
-          "titleY": "flc_out_alarm1",
-          "unitY": "值",
-          "meaningY": "FLC异常状态值",
+          "titleY": "flc_out_gsigm.x",
+          "unitY": "置信度",
+          "meaningY": "X置信度",
           "zoomY": 1,
           "translationY": 0,
           "type": 0,
-          "penWidth": 0.4
-        }
-      ]
-    },
-    {
-      "name": "FLC定位使能",
-      "series": [
-        {
-          "titleX": "time_ts",
-          "unitX": "时间戳(ms)",
-          "titleY": "flc_in_obv_enable",
-          "unitY": "值",
-          "meaningY": "",
-          "zoomY": 1,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
-        }
-      ]
-    },
-    {
-      "name": "FLC参与定位状态",
-      "series": [
-        {
-          "titleX": "time_ts",
-          "unitX": "时间戳(ms)",
-          "titleY": "flc_out_obv_vld",
-          "unitY": "值",
-          "meaningY": "",
-          "zoomY": 1,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
-        }
-      ]
-    },
-    {
-      "name": "车、货架位置",
-      "series": [
-        {
-          "titleX": "flc_out_gpse.x",
-          "unitX": "位置x(mm)",
-          "titleY": "flc_out_gpse.y",
-          "unitY": "位置y(mm)",
-          "meaningY": "车体定位",
-          "zoomY": 1,
-          "translationY": 0,
-          "type": 0,
-          "penWidth": 0.4
+          "penWidth": 0.6
         },
         {
-          "titleX": "plc_out_pod_pos_world.x",
-          "titleY": "plc_out_pod_pos_world.y",
-          "meaningY": "货架定位",
+          "titleX": "time_ts",
+          "titleY": "flc_out_gsigm.y",
+          "meaningY": "Y置信度",
           "zoomY": 1,
           "translationY": 0,
-          "type": 1,
-          "penWidth": 0.4
+          "type": 0,
+          "penWidth": 0.6
         }
       ]
     },
     {
-      "name": "车、货架角度",
+      "name": "FLC角度置信度",
+      "description": "【看角度置信度】flc_out_gsigm.theta 为定位角度置信度，置信度低类告警时与位置置信度一起查看。",
       "series": [
         {
           "titleX": "time_ts",
           "unitX": "时间戳(ms)",
-          "titleY": "flc_out_gpse.theta",
+          "titleY": "flc_out_gsigm.theta",
+          "unitY": "置信度(度)",
+          "meaningY": "角度置信度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.6
+        }
+      ]
+    },
+    {
+      "name": "SLAM定位误差（sigm）",
+      "description": "【看 SLAM 位置/角度误差】从 SLAM 观测 flc_in_obv(LL gp) 中取 sigm.x/y/theta（flc_in_obv1_sigm）。SLAM 置信度差或位置误差大于 40mm 会触发置信度低/停车告警。",
+      "series": [
+        {
+          "obv": {"tag": "LL", "gorl": "g", "porv": "p"},
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "sigm.x",
+          "unitY": "误差",
+          "meaningY": "SLAM X误差",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.7
+        },
+        {
+          "obv": {"tag": "LL", "gorl": "g", "porv": "p"},
+          "titleX": "time_ts",
+          "titleY": "sigm.y",
+          "meaningY": "SLAM Y误差",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.7
+        },
+        {
+          "obv": {"tag": "LL", "gorl": "g", "porv": "p"},
+          "titleX": "time_ts",
+          "titleY": "sigm.theta",
+          "meaningY": "SLAM角度误差",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.7
+        }
+      ]
+    },
+    {
+      "name": "读码头解码角度",
+      "description": "【看扫码角度是否跳变】下读码头原始解码角度 cam0_tdcl_worldAngle（0.001°）。地码污损或贴歪会导致角度跳变（如 6° 左右），进而引发地码偏差过大或定位走偏。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cam0_tdcl_worldAngle",
           "unitY": "角度(度)",
-          "meaningY": "车体角度",
+          "meaningY": "读码头解码角度",
           "zoomY": 0.001,
           "translationY": 0,
           "type": 0,
-          "penWidth": 0.4
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "读码头解码坐标",
+      "description": "【看扫码原始物理坐标是否异常】cam0_tdcl_worldX/Y 为下读码头解码物理坐标；数值异常大可能引发地码偏差过大，可升级 CAP/FLC 对解码异常进行过滤。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cam0_tdcl_worldX",
+          "unitY": "坐标(mm)",
+          "meaningY": "解码物理坐标X",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
         },
         {
           "titleX": "time_ts",
-          "titleY": "plc_out_pod_pos_world.theta",
-          "meaningY": "货架角度",
+          "titleY": "cam0_tdcl_worldY",
+          "meaningY": "解码物理坐标Y",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "读码头译码状态",
+      "description": "【看译码是否成功】cam0_tdcl_decodeFlag=1 表示译码成功。若外圆像素坐标 cam0_tdcl_radiuX/Y 有值但 decodeFlag=0，说明看到码但译码失败，通常为地码污损，需检查地码。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cam0_tdcl_decodeFlag",
+          "unitY": "标志",
+          "meaningY": "译码成功标志",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "读码头外圆像素坐标",
+      "description": "【看是否检测到码外圆】cam0_tdcl_radiuX/Y 为识别到的码外圆像素坐标（0.001 像素）；有值代表看到码外圆，配合 decodeFlag 判断是否污损导致译码失败。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cam0_tdcl_radiuX",
+          "unitY": "像素",
+          "meaningY": "外圆像素坐标X",
           "zoomY": 0.001,
           "translationY": 0,
-          "type": 1,
-          "penWidth": 2
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_tdcl_radiuY",
+          "meaningY": "外圆像素坐标Y",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "CAP返回状态与异常",
+      "description": "【看 CAP 库状态】cap_vmap_sts 为负值表示 CAP 算法库告警（如地码解析异常，需在 AGV 日志搜索 MRACAP_PRC_TYPE_VSLAM_MAP status abnormal 排查参数/版本）；cap_vmap_debug[7] 为异常状态。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cap_vmap_sts",
+          "unitY": "值",
+          "meaningY": "CAP返回状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cap_vmap_debug[7]",
+          "meaningY": "CAP异常状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "CAP调试状态（路径/类型/无码距离）",
+      "description": "【看 CAP 内部调试状态】cap_vmap_debug[3] 路径 id、[4] CAP 定位类型、[5] 无码无线距离、[6] 拓扑更新标志、[7] 异常状态，用于排查二维码/十字缺失、二次建图与上线异常。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cap_vmap_debug[3]",
+          "unitY": "值",
+          "meaningY": "路径id",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cap_vmap_debug[4]",
+          "meaningY": "CAP定位类型",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cap_vmap_debug[5]",
+          "meaningY": "无码无线距离",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cap_vmap_debug[6]",
+          "meaningY": "拓扑更新标志",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cap_vmap_debug[7]",
+          "meaningY": "异常状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "CAP调用计数",
+      "description": "【看 CAP 调用计数】cap_vmap_debug[0] 为 CAP 调用次数，持续递增；清零或跳变表示 CAP 重新初始化/重置。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cap_vmap_debug[0]",
+          "unitY": "次数",
+          "meaningY": "CAP调用次数",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "CAP十字上线位姿",
+      "description": "【看十字上线初始位姿】cap_vmap_cros_init_pos.x/y/theta 为十字上线给定位姿；上线位置错误或十字上线偶发位姿不更新时，结合“CAP十字上线标志”查看。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cap_vmap_cros_init_pos.x",
+          "unitY": "坐标(mm)",
+          "meaningY": "十字上线x",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cap_vmap_cros_init_pos.y",
+          "meaningY": "十字上线y",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cap_vmap_cros_init_pos.theta",
+          "meaningY": "十字上线角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "CAP十字上线标志",
+      "description": "【看十字上线标志】cap_vmap_cros_init_flag 为十字初始化标志，cap_vmap_debug[2] 为输入的 FLC 初始化成功状态；重置 CAP 那一拍若初始位姿未更新下发会导致上线位姿不更新。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cap_vmap_cros_init_flag",
+          "unitY": "标志",
+          "meaningY": "十字初始化标志",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cap_vmap_debug[2]",
+          "meaningY": "FLC初始化成功状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "FLC重置与里程计尺度",
+      "description": "【看 FLC 重置与尺度系数】flc_out_lsigm.y 为重置标志、flc_out_lsigm.theta 为里程计尺度系数、flc_out_lsigm.x 为调用计数/调试值。重置会使算法库重新初始化、调用计数清零、里程计输出不连续；slam 重定位、纹理建图切换、码间距切换都会触发。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_lsigm.x",
+          "unitY": "值",
+          "meaningY": "调用计数/调试值",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_lsigm.y",
+          "meaningY": "重置标志",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_lsigm.theta",
+          "meaningY": "里程计尺度系数",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "牵引车舵轮角度",
+      "description": "【看舵轮角度与定位角度】car_odom_au_the_R 为舵轮角度。带舵轮编码器的牵引车定位反馈车壳角度 = 相机扫码定位角度 - 舵轮角度；舵轮实际在转但该角度持续不变，说明处于开机找零状态，定位角度会异常。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "car_odom_au_the_R",
+          "unitY": "角度(度)",
+          "meaningY": "舵轮角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_gpse.theta",
+          "meaningY": "车体定位角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "巡线/十字识别标志",
+      "description": "【看巡线与十字是否识别】cam0_ld_line_flag 为巡线识别标志、cam0_ld_cross_flag 为十字识别标志。巡线不识别或十字缺失时先看此图，再结合巡线偏差和 CAP 状态排查。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cam0_ld_line_flag",
+          "unitY": "标志",
+          "meaningY": "巡线识别标志",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_ld_cross_flag",
+          "meaningY": "十字识别标志",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "巡线偏差与角度",
+      "description": "【看巡线偏差/走扭】cam0_ld_offset_x/y 为巡线局部偏移，cam0_ld_theta 为巡线角度（0.001°），用于判断巡线是否识别到线以及是否走扭。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cam0_ld_offset_x",
+          "unitY": "偏移",
+          "meaningY": "巡线x偏移",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_ld_offset_y",
+          "meaningY": "巡线y偏移",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_ld_theta",
+          "meaningY": "巡线角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "纹理相机识别与定位标志",
+      "description": "【看纹理是否识别/定位】连续纹理 cam0_vl（loc_flag 定位标志、algo_sts 算法状态）与离散纹理 cam0_tl（find_flag 识别标志、algo_sts、confidence 置信度）状态；纹理不上线或纹理偏差过大时查看。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cam0_vl_loc_flag",
+          "unitY": "值",
+          "meaningY": "连续纹理定位标志",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_vl_algo_sts",
+          "meaningY": "连续纹理算法状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_tl_find_flag",
+          "meaningY": "离散纹理识别标志",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_tl_algo_sts",
+          "meaningY": "离散纹理算法状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "cam0_tl_confidence",
+          "meaningY": "离散纹理置信度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "纹理累计丢失距离",
+      "description": "【看连续纹理丢失距离】cam0_vl_acc_lost_dist 为连续纹理定位累计丢失距离，判断纹理是否持续失锁。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "cam0_vl_acc_lost_dist",
+          "unitY": "距离(mm)",
+          "meaningY": "纹理累计丢失距离",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        }
+      ]
+    },
+    {
+      "name": "陀螺仪状态与有效位",
+      "description": "【看陀螺仪状态】ipa_out_stat / ipa_out_vld 为陀螺仪状态与有效位；旋转打滑或陀螺仪异常时配合角速度/积分角度曲线排查硬件。",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "ipa_out_stat",
+          "unitY": "值",
+          "meaningY": "陀螺仪状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "ipa_out_vld",
+          "meaningY": "陀螺仪有效位",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.8
         }
       ]
     }

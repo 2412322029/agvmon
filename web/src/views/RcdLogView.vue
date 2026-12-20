@@ -480,14 +480,21 @@
               size="small"
               type="primary"
               :loading="chartLoading"
-              :disabled="chartMode === 'xy' ? !chartXyGroup : !chartFieldKeys.length"
+              :disabled="chartMode === 'xy' ? !chartXyPairs.length : !chartFieldKeys.length"
               @click="drawChart"
             >
               绘制曲线
             </n-button>
+            <n-button size="small" secondary @click="openCustomPresetModal">
+              自定义预设
+            </n-button>
             <span v-if="chartMode === 'xy' ? chartXySeries.length : chartSeries.length" class="muted">
               {{ chartSeriesSummary }}
             </span>
+          </div>
+          <div v-if="activeChartHint" class="chart-preset-hint">
+            <span class="chart-preset-hint-title">{{ activeChartHint.title }}</span>
+            <span class="chart-preset-hint-text">{{ activeChartHint.text }}</span>
           </div>
           <div v-if="hiddenPresetNote" class="chart-hidden-note muted">{{ hiddenPresetNote }}</div>
         </div>
@@ -730,6 +737,93 @@
       </div>
     </template>
 
+    <n-modal
+      v-model:show="customPresetModal"
+      preset="card"
+      class="custom-preset-modal"
+      :mask-closable="true"
+      style="width: min(620px, 94vw)"
+      title="自定义图表预设"
+    >
+      <div class="cp-form">
+        <div class="cp-tip muted">
+          选择 X、Y 字段保存为预设；X 选「时间戳(time_ts)」时绘制时间曲线，选其他字段时绘制 XY 轨迹图（支持滚轮缩放、拖拽平移）。可在下方列表中对已有预设点「编辑」修改。
+        </div>
+        <div class="cp-tip muted">
+          提示：系统时戳字段（time_ts）会在时间曲线中自动作为 X 轴使用。
+        </div>
+        <div v-if="customEditingId" class="cp-editing">
+          正在编辑：<b>{{ customEditingName }}</b>
+        </div>
+        <div class="cp-row">
+          <label class="cp-label">预设名称</label>
+          <n-input
+            v-model:value="customForm.name"
+            size="small"
+            maxlength="40"
+            placeholder="例如：实际位置 vs 扫码位置"
+          />
+        </div>
+        <div class="cp-row">
+          <label class="cp-label">X 字段</label>
+          <n-select
+            v-model:value="customForm.x"
+            size="small"
+            filterable
+            :options="customXOptions"
+            placeholder="选择 X 字段或时间戳"
+          />
+        </div>
+        <div class="cp-row">
+          <label class="cp-label">Y 字段</label>
+          <n-select
+            v-model:value="customForm.y"
+            size="small"
+            multiple
+            filterable
+            :options="customYOptions"
+            :max-tag-count="4"
+            placeholder="选择一个或多个 Y 字段"
+          />
+        </div>
+        <div class="cp-actions">
+          <n-button v-if="customEditingId" size="small" secondary @click="cancelCustomEdit">
+            取消编辑
+          </n-button>
+          <n-button size="small" secondary @click="closeCustomPresetModal">关闭</n-button>
+          <n-button size="small" type="primary" @click="saveCustomPreset">
+            {{ customEditingId ? '更新预设' : '保存预设' }}
+          </n-button>
+        </div>
+        <div class="cp-list-title">已保存的自定义预设（{{ customPresets.length }}）</div>
+        <div v-if="customPresets.length" class="cp-list">
+          <div
+            v-for="p in customPresets"
+            :key="p.id"
+            class="cp-item"
+            :class="{ editing: customEditingId === p.id }"
+          >
+            <div class="cp-item-main">
+              <div class="cp-item-name">{{ p.name }}</div>
+              <div class="cp-item-desc muted">{{ customPresetSummary(p) }}</div>
+            </div>
+            <div class="cp-item-actions">
+              <n-button size="tiny" secondary @click="startEditCustomPreset(p)">
+                编辑
+              </n-button>
+              <n-button size="tiny" secondary type="primary" @click="applyCustomPresetFromModal(p)">
+                应用
+              </n-button>
+              <n-button size="tiny" secondary type="error" @click="removeCustomPreset(p.id)">
+                删除
+              </n-button>
+            </div>
+          </div>
+        </div>
+        <div v-else class="cp-empty muted">还没有自定义预设，填写上方内容后点击「保存预设」。</div>
+      </div>
+    </n-modal>
+
     <div v-if="draggingOver" class="drop-mask">
       <div class="drop-mask-inner">松开上传 RCD 日志</div>
     </div>
@@ -743,6 +837,7 @@ import {
   NDataTable,
   NInput,
   NInputNumber,
+  NModal,
   NPopconfirm,
   NSelect,
   NSpin,
@@ -868,13 +963,22 @@ const chartControlPreset = ref(null)
 const chartControlMeta = ref({})
 const chartFieldKeys = ref([])
 const chartAxisMap = ref({})
+const chartRequests = ref({})
 const chartSeries = ref([])
 const chartMode = ref('fields')
 const chartXyGroup = ref(null)
 const chartXySeries = ref([])
+const chartXyPairs = ref([])
+const chartCustomId = ref(null)
 const chartLoading = ref(false)
 const chartError = ref('')
 let chartDrawTimer = null
+
+const CUSTOM_PRESET_KEY = 'agvmon_rcd_custom_chart_presets_v1'
+const customPresetModal = ref(false)
+const customPresets = ref([])
+const customForm = ref({ name: '', x: 'time_ts', y: [] })
+const customEditingId = ref(null)
 
 const anPreset = ref(null)
 const anFieldKey = ref(null)
@@ -1253,12 +1357,71 @@ const chartGroupOptions = computed(() =>
     value: g.name,
   })),
 )
-const controlChartOptions = computed(() =>
-  availableControlCharts.value.map((g) => ({
+const controlChartOptions = computed(() => {
+  const builtin = availableControlCharts.value.map((g) => ({
     label: g.xy ? `${g.name} · XY 轨迹` : g.name,
     value: g.name,
+  }))
+  if (!customPresets.value.length) return builtin
+  return [
+    {
+      type: 'group',
+      label: '自定义预设',
+      key: 'custom-presets',
+      children: customPresets.value.map((p) => ({
+        label: `${p.name} · 自定义`,
+        value: `custom:${p.id}`,
+      })),
+    },
+    ...builtin,
+  ]
+})
+const customFieldOptions = computed(() =>
+  (catalog.value.fields || []).map((f) => ({
+    value: `${f.topic_id}:${f.label}`,
+    label: `${f.tip || f.title}  ·  ${f.title}`,
   })),
 )
+const customXOptions = computed(() => [
+  { label: '时间戳(time_ts) · 时间曲线', value: 'time_ts' },
+  ...customFieldOptions.value.filter((o) => !isTimeAxisKey(o.value)),
+])
+const customYOptions = computed(() => customFieldOptions.value)
+const customEditingName = computed(() => {
+  if (!customEditingId.value) return ''
+  const p = customPresets.value.find((item) => item.id === customEditingId.value)
+  return p?.name || ''
+})
+const activeChartHint = computed(() => {
+  if (chartCustomId.value) {
+    const p = customPresets.value.find((item) => item.id === chartCustomId.value)
+    if (!p) return null
+    const timeAxis = isTimeAxisKey(p.x)
+    const xLabel = customFieldLabel(p.x)
+    const yLabels = (p.y || []).map((key) => customFieldLabel(key)).join('、')
+    return {
+      title: `自定义：${p.name}`,
+      text: timeAxis
+        ? `X：时间轴；Y：${yLabels}。曲线图可用滚轮缩放、拖拽平移，可点「自定义预设」编辑。`
+        : `X：${xLabel}；Y：${yLabels}。XY 轨迹图可用滚轮缩放、拖拽平移、双击重置，可点「自定义预设」编辑。`,
+    }
+  }
+  if (chartControlPreset.value) {
+    const g = (catalog.value.control_charts || []).find((item) => item.name === chartControlPreset.value)
+    if (g && g.description) return { title: g.name, text: g.description }
+  }
+  if (chartPreset.value) {
+    const g = (catalog.value.chart_groups || []).find((item) => item.name === chartPreset.value)
+    if (g) return { title: g.name, text: '主字段显示在左轴、副字段显示在右轴（RCD 分析预设）。' }
+  }
+  return null
+})
+const customPresetSummary = (p) => {
+  const timeAxis = isTimeAxisKey(p.x)
+  const x = customFieldLabel(p.x)
+  const ys = (p.y || []).map((key) => customFieldLabel(key)).join('、')
+  return `${timeAxis ? '时间轴' : x} → ${ys || '—'}`
+}
 const hiddenPresetNote = computed(() => {
   const hiddenGroups = (catalog.value.chart_groups || []).filter((g) => !g.available).length
   const hiddenControl = (catalog.value.control_charts || []).filter(
@@ -1543,13 +1706,16 @@ function resetDetail() {
   fieldsError.value = ''
   chartPreset.value = null
   chartControlPreset.value = null
+  chartCustomId.value = null
   chartControlMeta.value = {}
   chartFieldKeys.value = []
   chartAxisMap.value = {}
+  chartRequests.value = {}
   chartSeries.value = []
   chartMode.value = 'fields'
   chartXyGroup.value = null
   chartXySeries.value = []
+  chartXyPairs.value = []
   chartLoading.value = false
   chartError.value = ''
   anPreset.value = null
@@ -1843,6 +2009,11 @@ async function loadFieldCatalog(force = false) {
 
 function autoSelectChartPreset() {
   if (chartFieldKeys.value.length || chartXyGroup.value || chartControlPreset.value) return
+  const defaultControl = availableControlCharts.value.find((g) => g.name === '地码位置偏差')
+  if (defaultControl) {
+    onControlChartChange(defaultControl.name)
+    return
+  }
   const groups = availableChartGroups.value
   if (groups.length) {
     const preferred =
@@ -1857,8 +2028,38 @@ function autoSelectChartPreset() {
   if (control) onControlChartChange(control.name)
 }
 
+function parseFieldKey(key) {
+  const pos = String(key).indexOf(':')
+  if (pos < 0) return null
+  const topic_id = Number(key.slice(0, pos))
+  const label = key.slice(pos + 1)
+  if (!Number.isFinite(topic_id) || !label) return null
+  return { topic_id, label }
+}
+
+function customFieldLabel(key) {
+  if (!key) return ''
+  if (key === 'time_ts') return '时间戳(time_ts)'
+  const f = (catalog.value.fields || []).find(
+    (item) => `${item.topic_id}:${item.label}` === key,
+  )
+  if (!f) return key
+  return f.tip ? `${f.tip} · ${f.title}` : f.title
+}
+
+function isTimeAxisKey(key) {
+  if (!key || key === 'time_ts') return true
+  const f = (catalog.value.fields || []).find(
+    (item) => `${item.topic_id}:${item.label}` === key,
+  )
+  if (!f) return false
+  return f.title === 'time_ts' || f.topic_name === 'time' || f.topic_name === 'time_ts'
+}
+
 function onChartPresetChange(name) {
   chartPreset.value = name || null
+  chartCustomId.value = null
+  chartXyPairs.value = []
   if (!name) return
   chartControlPreset.value = null
   chartControlMeta.value = {}
@@ -1875,6 +2076,7 @@ function onChartPresetChange(name) {
   )
   const keys = []
   const axes = {}
+  const reqs = {}
   const addGroup = (items, axis) => {
     for (const item of items || []) {
       if (!item.available || hideTitles.has(item.title)) continue
@@ -1882,21 +2084,149 @@ function onChartPresetChange(name) {
       if (axes[key]) continue
       keys.push(key)
       axes[key] = axis
+      reqs[key] = { topic_id: item.topic_id, label: item.label, key }
     }
   }
   addGroup(group.major, 'left')
   addGroup(group.vice, 'right')
   chartFieldKeys.value = keys
   chartAxisMap.value = axes
+  chartRequests.value = reqs
   chartError.value = ''
   if (keys.length) drawChart()
   else message.warning('该图表预设在当前日志中没有可用字段')
 }
 
+function buildControlChartPairs(group) {
+  const pairs = []
+  for (const s of group?.series || []) {
+    if (!s.available) continue
+    let x
+    let y
+    if (s.x_obv && s.x_field) {
+      x = { obv: s.x_obv, label: s.x_field, title: s.x_title }
+    } else if (s.x_topic_id != null && s.x_label != null) {
+      x = { topic_id: s.x_topic_id, label: s.x_label }
+    } else {
+      continue
+    }
+    if (s.y_obv && s.y_field) {
+      y = { obv: s.y_obv, label: s.y_field, title: s.title }
+    } else if (s.topic_id != null && s.label != null) {
+      y = { topic_id: s.topic_id, label: s.label }
+    } else {
+      continue
+    }
+    pairs.push({
+      x,
+      y,
+      name: s.meaningY || s.tip || s.title,
+      unit: s.unitY || s.unitX || '',
+      unit_x: s.unitX || '',
+      unit_y: s.unitY || '',
+    })
+  }
+  return pairs
+}
+
+function applyCustomPreset(p) {
+  if (!p) return
+  chartPreset.value = null
+  chartControlPreset.value = `custom:${p.id}`
+  chartCustomId.value = p.id
+  chartError.value = ''
+  const xKey = p.x || 'time_ts'
+  const timeAxis = isTimeAxisKey(xKey)
+  const yKeys = Array.isArray(p.y) ? p.y.filter((k) => typeof k === 'string') : []
+  if (!yKeys.length) {
+    message.warning('该自定义预设没有 Y 字段')
+    return
+  }
+  const availableY = yKeys.filter((key) =>
+    (catalog.value.fields || []).some((item) => `${item.topic_id}:${item.label}` === key),
+  )
+  const missingCount = yKeys.length - availableY.length + (!timeAxis && !parseFieldKey(xKey) ? 1 : 0)
+  if (!availableY.length) {
+    message.warning('自定义预设字段在当前日志中不存在')
+    return
+  }
+  if (missingCount > 0) message.warning(`部分自定义预设字段在当前日志中不存在，已忽略 ${missingCount} 个`)
+  if (timeAxis) {
+    chartMode.value = 'fields'
+    chartXyGroup.value = null
+    chartXySeries.value = []
+    chartXyPairs.value = []
+    const keys = availableY.slice(0, 12)
+    const axes = {}
+    const meta = {}
+    const reqs = {}
+    for (const key of keys) {
+      const spec = parseFieldKey(key)
+      if (!spec) continue
+      const f = (catalog.value.fields || []).find(
+        (item) => `${item.topic_id}:${item.label}` === key,
+      )
+      axes[key] = 'left'
+      reqs[key] = { ...spec, key }
+      meta[key] = {
+        scale: 1,
+        offset: 0,
+        name: f ? f.tip || f.title : key,
+        unit: f?.unit || '',
+        lineWidth: 1.5,
+      }
+    }
+    chartFieldKeys.value = keys
+    chartAxisMap.value = axes
+    chartControlMeta.value = meta
+    chartRequests.value = reqs
+    drawChart()
+    return
+  }
+  const xSpec = parseFieldKey(xKey)
+  if (!xSpec) {
+    message.warning('自定义预设的 X 字段无效')
+    return
+  }
+  chartMode.value = 'xy'
+  chartXyGroup.value = `自定义：${p.name}`
+  chartFieldKeys.value = []
+  chartAxisMap.value = {}
+  chartControlMeta.value = {}
+  chartRequests.value = {}
+  chartSeries.value = []
+  chartXySeries.value = []
+  chartXyPairs.value = availableY.slice(0, 6).map((key) => {
+    const ySpec = parseFieldKey(key) || xSpec
+    const f = (catalog.value.fields || []).find(
+      (item) => `${item.topic_id}:${item.label}` === key,
+    )
+    return {
+      x: { ...xSpec },
+      y: { ...ySpec },
+      name: f ? f.tip || f.title : key,
+      unit: f?.unit || '',
+      unit_x: '',
+      unit_y: f?.unit || '',
+    }
+  })
+  drawChart()
+}
+
 function onControlChartChange(name) {
   chartControlPreset.value = name || null
+  chartCustomId.value = null
+  chartXyPairs.value = []
   if (!name) {
     chartControlMeta.value = {}
+    chartRequests.value = {}
+    return
+  }
+  const nameStr = String(name)
+  if (nameStr.startsWith('custom:')) {
+    const p = customPresets.value.find((item) => item.id === nameStr.slice(7))
+    if (p) applyCustomPreset(p)
+    else message.warning('该自定义预设不存在，可能已被删除')
     return
   }
   const group = (catalog.value.control_charts || []).find((g) => g.name === name)
@@ -1911,26 +2241,44 @@ function onControlChartChange(name) {
     chartXyGroup.value = name
     chartFieldKeys.value = []
     chartAxisMap.value = {}
+    chartRequests.value = {}
     chartControlMeta.value = {}
     chartSeries.value = []
     chartXySeries.value = []
+    const pairs = buildControlChartPairs(group)
+    chartXyPairs.value = pairs
+    if (!pairs.length) {
+      message.warning('该控制图表在当前日志中没有可用曲线')
+      return
+    }
     drawChart()
     return
   }
   chartMode.value = 'fields'
   chartXyGroup.value = null
   chartXySeries.value = []
+  chartXyPairs.value = []
   const keys = []
   const axes = {}
   const meta = {}
+  const reqs = {}
   const fallbackUnit =
     (group.series || []).map((s) => s.unitY).find((u) => !!u) || ''
   for (const s of group.series || []) {
-    if (!s.available || s.topic_id == null || s.label == null) continue
-    const key = `${s.topic_id}:${s.label}`
-    if (meta[key]) continue
+    if (!s.available) continue
+    const key = s.key || `${s.topic_id}:${s.label}`
+    if (keys.includes(key)) continue
+    let req
+    if (s.y_obv && s.y_field) {
+      req = { obv: s.y_obv, label: s.y_field, title: s.title, key }
+    } else if (s.topic_id != null && s.label != null) {
+      req = { topic_id: s.topic_id, label: s.label, key }
+    } else {
+      continue
+    }
     keys.push(key)
     axes[key] = 'left'
+    reqs[key] = req
     meta[key] = {
       scale: Number.isFinite(Number(s.zoomY)) ? Number(s.zoomY) : 1,
       offset: Number.isFinite(Number(s.translationY)) ? Number(s.translationY) : 0,
@@ -1942,6 +2290,7 @@ function onControlChartChange(name) {
   chartFieldKeys.value = keys
   chartAxisMap.value = axes
   chartControlMeta.value = meta
+  chartRequests.value = reqs
   if (keys.length) drawChart()
   else message.warning('该控制图表在当前日志中没有可用曲线')
 }
@@ -1949,13 +2298,21 @@ function onControlChartChange(name) {
 function onChartFieldsChange(keys) {
   chartPreset.value = null
   chartControlPreset.value = null
+  chartCustomId.value = null
   chartControlMeta.value = {}
   chartMode.value = 'fields'
   chartXyGroup.value = null
   chartXySeries.value = []
+  chartXyPairs.value = []
   const axes = {}
-  for (const key of keys || []) axes[key] = 'left'
+  const reqs = {}
+  for (const key of keys || []) {
+    axes[key] = 'left'
+    const spec = parseFieldKey(key)
+    if (spec) reqs[key] = { ...spec, key }
+  }
   chartAxisMap.value = axes
+  chartRequests.value = reqs
   chartError.value = ''
   if (chartDrawTimer) clearTimeout(chartDrawTimer)
   chartDrawTimer = setTimeout(() => {
@@ -1968,29 +2325,7 @@ async function drawChart() {
   const id = currentId.value
   if (!id) return
   if (chartMode.value === 'xy') {
-    const group = (catalog.value.control_charts || []).find(
-      (g) => g.name === chartXyGroup.value,
-    )
-    const pairs = []
-    for (const s of group?.series || []) {
-      if (
-        !s.available ||
-        s.topic_id == null ||
-        s.label == null ||
-        s.x_topic_id == null ||
-        s.x_label == null
-      ) {
-        continue
-      }
-      pairs.push({
-        x: { topic_id: s.x_topic_id, label: s.x_label },
-        y: { topic_id: s.topic_id, label: s.label },
-        name: s.meaningY || s.tip || s.title,
-        unit: s.unitY || s.unitX || '',
-        unit_x: s.unitX || '',
-        unit_y: s.unitY || '',
-      })
-    }
+    const pairs = chartXyPairs.value || []
     if (!pairs.length) {
       chartError.value = '该 XY 轨迹在当前日志中没有可用字段'
       chartXySeries.value = []
@@ -2019,12 +2354,13 @@ async function drawChart() {
   }
   const fields = []
   for (const key of chartFieldKeys.value || []) {
-    const pos = String(key).indexOf(':')
-    if (pos < 0) continue
-    fields.push({
-      topic_id: Number(key.slice(0, pos)),
-      label: key.slice(pos + 1),
-    })
+    const req = chartRequests.value?.[key]
+    if (req) {
+      fields.push(req)
+      continue
+    }
+    const spec = parseFieldKey(key)
+    if (spec) fields.push({ ...spec, key })
   }
   if (!fields.length) {
     chartSeries.value = []
@@ -2043,12 +2379,12 @@ async function drawChart() {
     )
     if (token !== chartToken) return
     chartXySeries.value = []
-    const cmeta = chartControlPreset.value ? chartControlMeta.value : {}
+    const cmeta = chartControlMeta.value || {}
     chartSeries.value = (data.series || []).map((s) => {
-      const key = `${s.topic_id}:${s.label}`
+      const key = s.key || `${s.topic_id}:${s.label}`
       const axis = chartAxisMap.value[key] || s.axis || 'left'
       const meta = cmeta[key]
-      if (!meta) return { ...s, axis }
+      if (!meta) return { ...s, key, axis }
       const points = (s.points || []).map((pt) => [
         pt[0],
         Number(pt[1]) * meta.scale + meta.offset,
@@ -2062,6 +2398,7 @@ async function drawChart() {
       }
       return {
         ...s,
+        key,
         axis,
         points,
         min,
@@ -2078,6 +2415,127 @@ async function drawChart() {
   } finally {
     if (token === chartToken) chartLoading.value = false
   }
+}
+
+function loadCustomPresets() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_PRESET_KEY) || '[]')
+    if (!Array.isArray(raw)) return []
+    return raw
+      .filter(
+        (p) =>
+          p &&
+          typeof p.id === 'string' &&
+          typeof p.name === 'string' &&
+          typeof p.x === 'string' &&
+          Array.isArray(p.y),
+      )
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        x: p.x,
+        y: p.y.filter((k) => typeof k === 'string'),
+      }))
+  } catch {
+    return []
+  }
+}
+
+function persistCustomPresets() {
+  try {
+    localStorage.setItem(CUSTOM_PRESET_KEY, JSON.stringify(customPresets.value))
+  } catch {
+    /* ignore */
+  }
+}
+
+function openCustomPresetModal() {
+  loadFieldCatalog()
+  customEditingId.value = null
+  customForm.value = { name: '', x: 'time_ts', y: [] }
+  customPresetModal.value = true
+}
+
+function closeCustomPresetModal() {
+  customPresetModal.value = false
+  cancelCustomEdit()
+}
+
+function startEditCustomPreset(preset) {
+  if (!preset) return
+  customEditingId.value = preset.id
+  customForm.value = {
+    name: preset.name,
+    x: isTimeAxisKey(preset.x) ? 'time_ts' : preset.x,
+    y: [...(preset.y || [])],
+  }
+}
+
+function cancelCustomEdit() {
+  customEditingId.value = null
+  customForm.value = { name: '', x: 'time_ts', y: [] }
+}
+
+function saveCustomPreset() {
+  const name = String(customForm.value.name || '').trim()
+  if (!name) {
+    message.warning('请填写预设名称')
+    return
+  }
+  const rawX = customForm.value.x || 'time_ts'
+  const timeAxis = isTimeAxisKey(rawX)
+  const x = timeAxis ? 'time_ts' : rawX
+  const y = [...new Set((customForm.value.y || []).filter(Boolean))]
+  if (!y.length) {
+    message.warning('请至少选择一个 Y 字段')
+    return
+  }
+  const limit = timeAxis ? 12 : 6
+  if (y.length > limit) {
+    message.warning(timeAxis ? '时间曲线最多选择 12 个 Y 字段' : 'XY 轨迹最多选择 6 个 Y 字段')
+    return
+  }
+  const editingId = customEditingId.value
+  const preset = {
+    id: editingId || `cp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    x,
+    y,
+  }
+  if (editingId) {
+    customPresets.value = customPresets.value.map((item) =>
+      item.id === editingId ? preset : item,
+    )
+  } else {
+    customPresets.value = [preset, ...customPresets.value.filter((item) => item.name !== name)]
+  }
+  persistCustomPresets()
+  const wasApplied = chartCustomId.value === preset.id
+  customEditingId.value = null
+  customForm.value = { name: '', x: 'time_ts', y: [] }
+  if (wasApplied) applyCustomPreset(preset)
+  message.success(`${editingId ? '已更新' : '已保存'}自定义预设：${name}`)
+}
+
+function removeCustomPreset(id) {
+  customPresets.value = customPresets.value.filter((item) => item.id !== id)
+  persistCustomPresets()
+  if (customEditingId.value === id) cancelCustomEdit()
+  if (chartCustomId.value === id) {
+    chartCustomId.value = null
+    chartControlPreset.value = null
+    chartMode.value = 'fields'
+    chartSeries.value = []
+    chartXySeries.value = []
+    chartXyPairs.value = []
+    chartFieldKeys.value = []
+    chartRequests.value = {}
+  }
+}
+
+function applyCustomPresetFromModal(preset) {
+  customPresetModal.value = false
+  applyCustomPreset(preset)
 }
 
 function onPresetChange(name) {
@@ -2155,11 +2613,14 @@ function viewAnalysisFieldInChart() {
   chartMode.value = 'fields'
   chartPreset.value = null
   chartControlPreset.value = null
+  chartCustomId.value = null
   chartControlMeta.value = {}
   chartXyGroup.value = null
   chartXySeries.value = []
+  chartXyPairs.value = []
   chartFieldKeys.value = [key]
   chartAxisMap.value = { [key]: 'left' }
+  chartRequests.value = { [key]: { topic_id: f.topic_id, label: f.label, key } }
   chartError.value = ''
   tab.value = 'chart'
   loadFieldCatalog().then(() => drawChart())
@@ -2210,6 +2671,7 @@ watch(
 )
 
 onMounted(() => {
+  customPresets.value = loadCustomPresets()
   refreshFiles()
 })
 </script>
@@ -2782,6 +3244,122 @@ code {
 
 .chart-card {
   padding: 10px 12px;
+}
+
+.chart-preset-hint {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--rcd-border);
+  background: var(--rcd-sub);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.chart-preset-hint-title {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--rcd-accent);
+}
+
+.chart-preset-hint-text {
+  color: inherit;
+  word-break: break-word;
+}
+
+.cp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cp-tip {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.cp-editing {
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: rgba(24, 160, 88, 0.12);
+  color: var(--rcd-accent);
+  font-size: 12px;
+}
+
+.cp-item.editing {
+  border-color: var(--rcd-accent);
+  box-shadow: 0 0 0 1px rgba(24, 160, 88, 0.25);
+}
+
+.cp-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-label {
+  font-size: 12.5px;
+  color: var(--rcd-muted);
+}
+
+.cp-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.cp-list-title {
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.cp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.cp-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--rcd-border);
+  border-radius: 7px;
+  background: var(--rcd-sub);
+}
+
+.cp-item-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.cp-item-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.cp-item-desc {
+  font-size: 11.5px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.cp-item-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cp-empty {
+  font-size: 12px;
+  padding: 6px 0;
 }
 
 .an-preset {

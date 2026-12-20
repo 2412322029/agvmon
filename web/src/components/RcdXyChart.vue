@@ -6,16 +6,26 @@
         {{ s.name }}
       </span>
       <span v-if="unitText" class="muted">{{ unitText }}</span>
+      <span class="xy-legend-spacer"></span>
+      <span v-if="zoomText" class="xy-zoom-text">{{ zoomText }}</span>
+      <button class="xy-tool-btn" type="button" title="缩小" @click="zoomBy(1 / 1.5)">－</button>
+      <button class="xy-tool-btn" type="button" title="放大" @click="zoomBy(1.5)">＋</button>
+      <button class="xy-tool-btn" type="button" @click="resetView">重置缩放</button>
+      <span class="xy-hint">滚轮缩放 · 拖拽平移 · 双击重置</span>
     </div>
     <div class="xy-canvas-wrap" :style="{ height: height + 'px' }">
       <svg
         v-if="hasData"
         class="xy-svg"
+        :class="{ dragging }"
         :width="size.w"
         :height="height"
         :viewBox="`0 0 ${size.w} ${height}`"
         @mousemove="onMove"
-        @mouseleave="hover = null"
+        @mouseleave="onMouseLeave"
+        @mousedown="onMouseDown"
+        @wheel.prevent="onWheel"
+        @dblclick="resetView"
       >
         <g class="xy-grid">
           <line
@@ -123,7 +133,8 @@
           <span class="tt-val">
             X {{ fmt(hover.x) }} · Y {{ fmt(hover.y) }}
           </span>
-          <span v-if="unit" class="tt-meaning">{{ unit }}</span>
+          <span v-if="hover.t != null" class="tt-meaning">t = {{ hover.t.toFixed(3) }} s</span>
+          <span v-else-if="unit" class="tt-meaning">{{ unit }}</span>
         </div>
       </div>
     </div>
@@ -141,40 +152,98 @@ const props = defineProps({
 const PALETTE = ['#2563eb', '#16a34a', '#f59e0b', '#dc2626', '#9333ea', '#0891b2']
 const DARK_PALETTE = ['#60a5fa', '#4ade80', '#fbbf24', '#f87171', '#c084fc', '#22d3ee']
 const pad = { left: 64, right: 26, top: 20, bottom: 40 }
+const MAX_ZOOM = 500
 
 const wrapRef = ref(null)
 const size = ref({ w: 800 })
 const hover = ref(null)
 const isDark = ref(false)
+const view = ref({ cx: 0, cy: 0, zoom: 1 })
+const dragging = ref(false)
 let resizeObserver = null
 let themeObserver = null
+let dragState = null
+let drawTimer = 0
 
 function syncTheme() {
   isDark.value = document.documentElement.dataset.theme === 'dark'
 }
 
-const seriesView = computed(() => {
+const rawList = computed(() => {
   const raw = Array.isArray(props.series) ? props.series : []
   const nonZero = raw.filter((s) =>
     (s.points || []).some((p) => Array.isArray(p) && (Number(p[0]) !== 0 || Number(p[1]) !== 0)),
   )
-  const list = nonZero.length ? nonZero : raw
-  const bounds = globalBounds(list)
-  const w = Math.max(220, size.value.w)
-  const plotW = w - pad.left - pad.right
-  const plotH = Math.max(80, props.height - pad.top - pad.bottom)
-  const xspan = bounds.xmax - bounds.xmin || 1
-  const yspan = bounds.ymax - bounds.ymin || 1
-  const scale = Math.min(plotW / xspan, plotH / yspan)
-  const xMid = (bounds.xmin + bounds.xmax) / 2
-  const yMid = (bounds.ymin + bounds.ymax) / 2
-  const px = (x) => pad.left + plotW / 2 + (x - xMid) * scale
-  const py = (y) => pad.top + plotH / 2 - (y - yMid) * scale
-  return list.map((s, i) => {
+  return nonZero.length ? nonZero : raw
+})
+
+const bounds = computed(() => globalBounds(rawList.value))
+
+const plotW = computed(() => Math.max(60, size.value.w - pad.left - pad.right))
+const plotH = computed(() => Math.max(60, props.height - pad.top - pad.bottom))
+
+const baseScaleX = computed(() => {
+  const b = bounds.value
+  return (b.xmax - b.xmin || 1) / plotW.value
+})
+
+const baseScaleY = computed(() => {
+  const b = bounds.value
+  return (b.ymax - b.ymin || 1) / plotH.value
+})
+
+const viewState = computed(() => {
+  const b = bounds.value
+  const zoom = clamp(Number(view.value.zoom) || 1, 1, MAX_ZOOM)
+  const scaleX = baseScaleX.value / zoom
+  const scaleY = baseScaleY.value / zoom
+  const halfW = (plotW.value * scaleX) / 2
+  const halfH = (plotH.value * scaleY) / 2
+  const fullCx = (b.xmin + b.xmax) / 2
+  const fullCy = (b.ymin + b.ymax) / 2
+  const maxDx = Math.max(0, (b.xmax - b.xmin) / 2 - halfW)
+  const maxDy = Math.max(0, (b.ymax - b.ymin) / 2 - halfH)
+  const cx = zoom <= 1 ? fullCx : clamp(view.value.cx, fullCx - maxDx, fullCx + maxDx)
+  const cy = zoom <= 1 ? fullCy : clamp(view.value.cy, fullCy - maxDy, fullCy + maxDy)
+  return {
+    zoom,
+    scaleX,
+    scaleY,
+    cx,
+    cy,
+    xmin: cx - halfW,
+    xmax: cx + halfW,
+    ymin: cy - halfH,
+    ymax: cy + halfH,
+  }
+})
+
+const zoomText = computed(() =>
+  viewState.value.zoom > 1.01 ? `${viewState.value.zoom.toFixed(1)}×` : '',
+)
+
+function mapX(x) {
+  const v = viewState.value
+  return pad.left + plotW.value / 2 + (x - v.cx) / v.scaleX
+}
+
+function mapY(y) {
+  const v = viewState.value
+  return pad.top + plotH.value / 2 - (y - v.cy) / v.scaleY
+}
+
+const seriesView = computed(() => {
+  return rawList.value.map((s, i) => {
     const pts = Array.isArray(s.points) ? s.points : []
     const pxPoints = pts
       .filter((p) => Array.isArray(p) && p.length >= 2)
-      .map((p) => ({ x: px(Number(p[0])), y: py(Number(p[1])), dx: Number(p[0]), dy: Number(p[1]) }))
+      .map((p) => ({
+        x: mapX(Number(p[0])),
+        y: mapY(Number(p[1])),
+        dx: Number(p[0]),
+        dy: Number(p[1]),
+        dt: p.length >= 3 && Number.isFinite(Number(p[2])) ? Number(p[2]) : null,
+      }))
     return {
       key: `${s.name || s.title || i}-${i}`,
       ...s,
@@ -183,8 +252,6 @@ const seriesView = computed(() => {
       color: s.color || (isDark.value ? DARK_PALETTE : PALETTE)[i % PALETTE.length],
       lineWidth: Number(s.lineWidth) || 1.5,
       pxPoints,
-      px,
-      py,
     }
   })
 })
@@ -251,43 +318,53 @@ function globalBounds(list) {
   }
 }
 
+function fmt(v) {
+  if (v == null || !Number.isFinite(Number(v))) return ''
+  const n = Number(v)
+  const a = Math.abs(n)
+  if (a >= 10) return parseFloat(n.toFixed(2)).toString()
+  if (a >= 1) return parseFloat(n.toFixed(3)).toString()
+  return parseFloat(n.toPrecision(4)).toString()
+}
+
+function fmtTick(v, step) {
+  const digits = step >= 10 ? 0 : step >= 1 ? 1 : Math.min(4, Math.ceil(-Math.log10(step)) + 1)
+  return parseFloat(Number(v).toFixed(digits)).toString()
+}
+
 function niceTicks(min, max, count = 5) {
   const span = max - min
-  if (!Number.isFinite(span) || span <= 0) return [{ v: min, label: fmt(min) }]
+  if (!Number.isFinite(span) || span <= 0) return [{ v: min, label: fmtTick(min, span || 1) }]
   const raw = span / count
   const mag = Math.pow(10, Math.floor(Math.log10(raw)))
   const norm = raw / mag
   const step = (norm >= 5 ? 10 : norm >= 2 ? 5 : norm >= 1 ? 2 : 1) * mag
   const start = Math.ceil(min / step) * step
   const out = []
-  for (let v = start; v <= max + step * 0.001 && out.length < 12; v += step) {
-    out.push({ v, label: fmt(v) })
+  for (let v = start; v <= max + step * 0.001 && out.length < 14; v += step) {
+    out.push({ v, label: fmtTick(v, step) })
   }
   return out
 }
 
 const xTicks = computed(() => {
-  const list = seriesView.value
-  if (!list.length) return []
-  const b = globalBounds(list)
-  const s0 = list[0]
+  if (!seriesView.value.length) return []
+  const v = viewState.value
   const w = size.value.w
-  const plotW = w - pad.left - pad.right
-  const xspan = b.xmax - b.xmin || 1
-  return niceTicks(b.xmin, b.xmax).map((t) => ({
+  const count = Math.max(3, Math.floor(plotW.value / 90))
+  return niceTicks(v.xmin, v.xmax, count).map((t) => ({
     ...t,
-    px: clamp(s0.px(t.v), pad.left, w - pad.right),
+    px: clamp(mapX(t.v), pad.left, w - pad.right),
   }))
 })
 
 const yTicks = computed(() => {
-  const list = seriesView.value
-  if (!list.length) return []
-  const b = globalBounds(list)
-  const s0 = list[0]
-  return niceTicks(b.ymin, b.ymax).map((t) => ({
+  if (!seriesView.value.length) return []
+  const v = viewState.value
+  const count = Math.max(3, Math.floor(plotH.value / 50))
+  return niceTicks(v.ymin, v.ymax, count).map((t) => ({
     ...t,
-    py: clamp(s0.py(t.v), pad.top, props.height - pad.bottom),
+    py: clamp(mapY(t.v), pad.top, props.height - pad.bottom),
   }))
 })
 
@@ -295,21 +372,109 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v))
 }
 
-function fmt(v) {
-  if (v == null || !Number.isFinite(Number(v))) return ''
-  const n = Number(v)
-  const a = Math.abs(n)
-  if (a >= 100000) return n.toFixed(0)
-  if (a >= 10) return parseFloat(n.toFixed(1)).toString()
-  if (a >= 1) return parseFloat(n.toFixed(2)).toString()
-  return parseFloat(n.toPrecision(3)).toString()
+function resetView() {
+  view.value = { cx: 0, cy: 0, zoom: 1 }
+  hover.value = null
 }
 
-function onMove(evt) {
+function applyZoomAt(nextZoom, mx, my) {
+  if (!hasData.value) return
+  const b = bounds.value
+  const zoom = clamp(nextZoom, 1, MAX_ZOOM)
+  if (zoom <= 1.0001) {
+    view.value = { cx: (b.xmin + b.xmax) / 2, cy: (b.ymin + b.ymax) / 2, zoom: 1 }
+    hover.value = null
+    return
+  }
+  const cur = viewState.value
+  const newScaleX = baseScaleX.value / zoom
+  const newScaleY = baseScaleY.value / zoom
+  const dx = mx - (pad.left + plotW.value / 2)
+  const dy = my - (pad.top + plotH.value / 2)
+  const dataX = cur.cx + dx * cur.scaleX
+  const dataY = cur.cy - dy * cur.scaleY
+  view.value = {
+    cx: dataX - dx * newScaleX,
+    cy: dataY + dy * newScaleY,
+    zoom,
+  }
+  hover.value = null
+}
+
+function zoomBy(factor) {
+  applyZoomAt(
+    viewState.value.zoom * factor,
+    pad.left + plotW.value / 2,
+    pad.top + plotH.value / 2,
+  )
+}
+
+function onWheel(evt) {
+  if (!hasData.value) return
+  const rect = wrapRef.value?.getBoundingClientRect()
+  if (!rect) return
+  const mx = clamp(evt.clientX - rect.left, pad.left, size.value.w - pad.right)
+  const my = clamp(evt.clientY - rect.top, pad.top, props.height - pad.bottom)
+  const factor = evt.deltaY < 0 ? 1.25 : 1 / 1.25
+  applyZoomAt(viewState.value.zoom * factor, mx, my)
+}
+
+function onMouseDown(evt) {
+  if (evt.button !== 0 || !hasData.value) return
   const rect = wrapRef.value?.getBoundingClientRect()
   if (!rect) return
   const mx = evt.clientX - rect.left
   const my = evt.clientY - rect.top
+  if (mx < pad.left || mx > size.value.w - pad.right || my < pad.top || my > props.height - pad.bottom) {
+    return
+  }
+  dragState = {
+    startX: evt.clientX,
+    startY: evt.clientY,
+    cx: viewState.value.cx,
+    cy: viewState.value.cy,
+    scaleX: viewState.value.scaleX,
+    scaleY: viewState.value.scaleY,
+    moved: false,
+  }
+  window.addEventListener('mousemove', onWindowMouseMove)
+  window.addEventListener('mouseup', onWindowMouseUp)
+}
+
+function onWindowMouseMove(evt) {
+  if (!dragState) return
+  const dx = evt.clientX - dragState.startX
+  const dy = evt.clientY - dragState.startY
+  if (!dragState.moved && Math.abs(dx) + Math.abs(dy) > 2) {
+    dragState.moved = true
+    dragging.value = true
+  }
+  if (!dragState.moved || viewState.value.zoom <= 1.0001) return
+  view.value = {
+    cx: dragState.cx - dx * dragState.scaleX,
+    cy: dragState.cy + dy * dragState.scaleY,
+    zoom: viewState.value.zoom,
+  }
+  hover.value = null
+}
+
+function onWindowMouseUp() {
+  window.removeEventListener('mousemove', onWindowMouseMove)
+  window.removeEventListener('mouseup', onWindowMouseUp)
+  dragState = null
+  dragging.value = false
+}
+
+function onMove(evt) {
+  if (dragState && dragState.moved) return
+  const rect = wrapRef.value?.getBoundingClientRect()
+  if (!rect) return
+  const mx = evt.clientX - rect.left
+  const my = evt.clientY - rect.top
+  if (mx < pad.left || mx > size.value.w - pad.right || my < pad.top || my > props.height - pad.bottom) {
+    hover.value = null
+    return
+  }
   let best = null
   let bestD = 22 * 22
   for (const s of seriesView.value) {
@@ -334,6 +499,7 @@ function onMove(evt) {
     color: best.s.color,
     x: best.p.dx,
     y: best.p.dy,
+    t: best.p.dt,
     px: best.p.x,
     py: best.p.y,
     tipLeft,
@@ -341,7 +507,11 @@ function onMove(evt) {
   }
 }
 
-let drawTimer = 0
+function onMouseLeave() {
+  if (dragState && dragState.moved) return
+  hover.value = null
+}
+
 function refreshSize() {
   const el = wrapRef.value
   if (!el) return
@@ -374,12 +544,14 @@ onBeforeUnmount(() => {
   clearTimeout(drawTimer)
   if (resizeObserver) resizeObserver.disconnect()
   if (themeObserver) themeObserver.disconnect()
+  window.removeEventListener('mousemove', onWindowMouseMove)
+  window.removeEventListener('mouseup', onWindowMouseUp)
 })
 
 watch(
   () => props.series,
   () => {
-    hover.value = null
+    resetView()
     nextTick(refreshSize)
   },
   { deep: false },
@@ -401,7 +573,7 @@ watch(
 .xy-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 6px 12px;
   align-items: center;
   font-size: 12px;
 }
@@ -419,6 +591,37 @@ watch(
   display: inline-block;
 }
 
+.xy-legend-spacer {
+  flex: 1 1 auto;
+}
+
+.xy-tool-btn {
+  border: 1px solid var(--rcd-border, #e3e6ec);
+  background: var(--rcd-card, #fff);
+  color: var(--rcd-muted, #6b7280);
+  border-radius: 5px;
+  padding: 1px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.xy-tool-btn:hover {
+  color: var(--rcd-accent, #18a058);
+  border-color: var(--rcd-accent, #18a058);
+}
+
+.xy-zoom-text {
+  color: var(--rcd-accent, #18a058);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.xy-hint {
+  color: var(--rcd-muted, #6b7280);
+  font-size: 11px;
+}
+
 .xy-canvas-wrap {
   position: relative;
   width: 100%;
@@ -429,6 +632,11 @@ watch(
   display: block;
   max-width: 100%;
   user-select: none;
+  cursor: crosshair;
+}
+
+.xy-svg.dragging {
+  cursor: grabbing;
 }
 
 .xy-grid line {
@@ -485,6 +693,7 @@ watch(
 .tt-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

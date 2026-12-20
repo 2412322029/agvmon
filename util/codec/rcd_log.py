@@ -136,6 +136,8 @@ class RcdLog:
         self._title_index: dict[str, list[tuple[int, int]]] | None = None
         self._timeline_cache: tuple[list[dict], Counter, Counter] | None = None
         self._timeline_lock = threading.Lock()
+        self._obv_cache: dict[tuple, list] = {}
+        self._obv_tags_cache: set[tuple[str, str, str]] | None = None
 
     # ---- 基础访问 ---------------------------------------------------------
     def schema(self, sid: int) -> Schema:
@@ -314,6 +316,147 @@ class RcdLog:
             return s, ci, self._field_title(s, s.labels[ci])
         raise ValueError("需要指定字段（title 或 topic_id + label）")
 
+    # ---- 观测过滤（flc_in_obv* 按 tag/gorl/porv 过滤） ----------------------
+    @staticmethod
+    def _obv_token(value: object) -> str:
+        if isinstance(value, (bytes, bytearray)):
+            return bytes(value).split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
+        if value is None:
+            return ""
+        return str(value).split("\x00", 1)[0].strip()
+
+    @staticmethod
+    def normalize_obv(obv: object) -> dict[str, str] | None:
+        if not isinstance(obv, dict):
+            return None
+        out: dict[str, str] = {}
+        for key in ("tag", "gorl", "porv"):
+            value = obv.get(key)
+            if value is not None:
+                out[key] = str(value).strip()
+        return out or None
+
+    @staticmethod
+    def obv_key(obv: dict[str, str], field: str) -> str:
+        return f"obv:{obv.get('tag', '')}:{obv.get('gorl', '')}:{obv.get('porv', '')}:{field}"
+
+    def _obv_schemas(self, fields: list[str]) -> list[Schema]:
+        need = {"tag", "gorl", "porv", *fields}
+        out: list[Schema] = []
+        for s in sorted(self.schemas.values(), key=lambda x: x.id):
+            if not s.name.startswith("flc_in_obv") or not need.issubset(s.labels):
+                continue
+            ltypes = self._label_types(s)
+            ok = True
+            for f in fields:
+                ci = s.labels.index(f)
+                ch = ltypes[ci] if ci < len(ltypes) else ""
+                if ch in ("c", "Z", ""):
+                    ok = False
+                    break
+            if ok:
+                out.append(s)
+        return out
+
+    def _obv_present_tags(self) -> set[tuple[str, str, str]]:
+        if self._obv_tags_cache is None:
+            tags: set[tuple[str, str, str]] = set()
+            for s in sorted(self.schemas.values(), key=lambda x: x.id):
+                labels = s.labels
+                if not s.name.startswith("flc_in_obv") or not {
+                    "tag",
+                    "gorl",
+                    "porv",
+                }.issubset(labels):
+                    continue
+                ti = labels.index("tag")
+                gi_ = labels.index("gorl")
+                pi = labels.index("porv")
+                for raw_i in self.topic_indices(s.id):
+                    row = self.decode_row(int(raw_i), s)
+                    tags.add(
+                        (
+                            self._obv_token(row[ti]),
+                            self._obv_token(row[gi_]),
+                            self._obv_token(row[pi]),
+                        )
+                    )
+            self._obv_tags_cache = tags
+        return self._obv_tags_cache
+
+    def obv_available(self, obv: object, fields: list[str]) -> bool:
+        norm = self.normalize_obv(obv)
+        if not norm or not fields or not self._obv_schemas(fields):
+            return False
+        present = self._obv_present_tags()
+        if not present:
+            return True
+        keys = ("tag", "gorl", "porv")
+        for combo in present:
+            if all(
+                not norm.get(key) or combo[i] == norm[key]
+                for i, key in enumerate(keys)
+            ):
+                return True
+        return False
+
+    def _obv_rows(
+        self, obv: object, fields: list[str]
+    ) -> list[tuple[int, float | None, tuple[float, ...]]]:
+        norm = self.normalize_obv(obv)
+        if not norm or not fields:
+            return []
+        cache_key = (tuple(sorted(norm.items())), tuple(fields))
+        cached = self._obv_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        rows: list[tuple[int, float | None, tuple[float, ...]]] = []
+        for s in self._obv_schemas(fields):
+            labels = s.labels
+            ti = labels.index("tag")
+            go = labels.index("gorl")
+            po = labels.index("porv")
+            fis = [labels.index(f) for f in fields]
+            for raw_i in self.topic_indices(s.id):
+                gi = int(raw_i)
+                row = self.decode_row(gi, s)
+                if not all(
+                    not norm.get(key) or self._obv_token(row[idx]) == norm[key]
+                    for key, idx in (("tag", ti), ("gorl", go), ("porv", po))
+                ):
+                    continue
+                vals: list[float] = []
+                ok = True
+                for fi in fis:
+                    v = row[fi]
+                    if isinstance(v, bool) or not isinstance(v, (int, float)):
+                        ok = False
+                        break
+                    fv = float(v)
+                    if not math.isfinite(fv):
+                        ok = False
+                        break
+                    vals.append(fv)
+                if ok:
+                    rows.append((gi, self.time_at(gi), tuple(vals)))
+        if len(self._obv_cache) > 48:
+            self._obv_cache.clear()
+        self._obv_cache[cache_key] = rows
+        return rows
+
+    def obv_field_series(
+        self, obv: object, field: str
+    ) -> list[tuple[int, float | None, float]]:
+        return [(gi, t, vals[0]) for gi, t, vals in self._obv_rows(obv, [field])]
+
+    def obv_pose_series(
+        self, obv: object, x_field: str, y_field: str
+    ) -> list[tuple[int, float | None, float, float]]:
+        return [
+            (gi, t, vals[0], vals[1])
+            for gi, t, vals in self._obv_rows(obv, [x_field, y_field])
+        ]
+
     def field_catalog(self, *, keyword: str | None = None, numeric_only: bool = True) -> dict:
         """当前日志可用字段及映射信息、数据分析预设。"""
         mapping = get_mapping()
@@ -458,8 +601,21 @@ class RcdLog:
                     continue
                 tx = str(item.get("titleX") or "time_ts").strip()
                 ty = str(item.get("titleY") or "").strip()
+                time_axis = tx in ("", "time_ts", "time", "date_time", "timeStamp")
+                obv = self.normalize_obv(item.get("obv"))
 
                 def _resolve_one(ref: str) -> dict:
+                    if obv is not None:
+                        tag = f"{obv.get('tag', '')}/{obv.get('gorl', '')}/{obv.get('porv', '')}"
+                        return {
+                            "ref": self.obv_key(obv, ref),
+                            "title": f"观测[{tag}].{ref}",
+                            "topic_id": None,
+                            "label": ref,
+                            "tip": None,
+                            "obv": obv,
+                            "available": self.obv_available(obv, [ref]),
+                        }
                     matches_y = self._ensure_title_index().get(ref)
                     if matches_y:
                         sid_y, ci_y = matches_y[0]
@@ -471,6 +627,7 @@ class RcdLog:
                             "topic_id": sid_y,
                             "label": s_y.labels[ci_y],
                             "tip": fi_y.get("tip"),
+                            "obv": None,
                             "available": True,
                         }
                     return {
@@ -479,16 +636,27 @@ class RcdLog:
                         "topic_id": None,
                         "label": None,
                         "tip": None,
+                        "obv": None,
                         "available": False,
                     }
 
                 y_info = _resolve_one(ty)
-                time_axis = tx in ("", "time_ts", "time", "date_time", "timeStamp")
                 x_info = (
-                    {"ref": tx, "time_axis": True, "available": True}
+                    {
+                        "ref": tx,
+                        "time_axis": True,
+                        "available": True,
+                        "obv": None,
+                    }
                     if time_axis
                     else {**_resolve_one(tx), "time_axis": False}
                 )
+                if obv is not None:
+                    s_key = self.obv_key(obv, ty if time_axis else f"{tx}->{ty}")
+                elif y_info.get("topic_id") is not None:
+                    s_key = f"{y_info['topic_id']}:{y_info['label']}"
+                else:
+                    s_key = ty
                 try:
                     zoom = float(item.get("zoomY", 1))
                 except (TypeError, ValueError):
@@ -499,6 +667,7 @@ class RcdLog:
                     trans = 0.0
                 series_list.append(
                     {
+                        "key": s_key,
                         "titleX": tx,
                         "titleY": ty,
                         "topic_id": y_info["topic_id"],
@@ -508,6 +677,10 @@ class RcdLog:
                         "x_topic_id": x_info.get("topic_id"),
                         "x_label": x_info.get("label"),
                         "x_title": x_info.get("title"),
+                        "x_obv": x_info.get("obv") if not time_axis else None,
+                        "x_field": tx if (obv and not time_axis) else None,
+                        "y_obv": obv,
+                        "y_field": ty if obv else None,
                         "time_axis": time_axis,
                         "meaningY": item.get("meaningY") or None,
                         "unitX": item.get("unitX") or None,
@@ -524,6 +697,7 @@ class RcdLog:
             control_charts.append(
                 {
                     "name": group.get("name") or f"图表 {cidx + 1}",
+                    "description": str(group.get("description") or "").strip(),
                     "series": series_list,
                     "available": available,
                     "xy": xy,
@@ -556,8 +730,23 @@ class RcdLog:
         series_out: list[dict] = []
         seen: set[str] = set()
         for req in fields_req:
+            obv: dict[str, str] | None = None
+            obv_field = ""
+            req_key: str | None = None
             if isinstance(req, str):
                 schema, ci, field_title = self.resolve_field(title=req)
+            elif isinstance(req, dict) and isinstance(req.get("obv"), dict):
+                obv = self.normalize_obv(req.get("obv"))
+                obv_field = str(
+                    req.get("label") or req.get("field") or req.get("title") or ""
+                ).strip()
+                if not obv or not obv_field:
+                    raise ValueError("图表观测字段参数格式错误")
+                tag = f"{obv.get('tag', '')}/{obv.get('gorl', '')}/{obv.get('porv', '')}"
+                field_title = str(req.get("title") or f"观测[{tag}].{obv_field}")
+                req_key = str(req.get("key") or self.obv_key(obv, obv_field))
+                schema = None  # type: ignore[assignment]
+                ci = -1
             elif isinstance(req, dict):
                 schema, ci, field_title = self.resolve_field(
                     title=req.get("title"),
@@ -566,14 +755,20 @@ class RcdLog:
                 )
             else:
                 raise ValueError("图表字段参数格式错误")
-            if field_title in seen:
+            dedupe_key = req_key if obv is not None else field_title
+            if dedupe_key in seen:
                 continue
-            seen.add(field_title)
-            ltypes = self._label_types(schema)
-            ch = ltypes[ci] if ci < len(ltypes) else ""
-            if ch in ("c", "Z", ""):
-                raise ValueError(f"字段 {field_title} 不是数值类型，无法绘制曲线")
-            raw_points = self.field_series(schema, ci)
+            seen.add(dedupe_key)
+            if obv is not None:
+                raw_points = self.obv_field_series(obv, obv_field)
+                if not raw_points and not self._obv_schemas([obv_field]):
+                    raise ValueError(f"日志中不存在观测字段：{field_title}")
+            else:
+                ltypes = self._label_types(schema)
+                ch = ltypes[ci] if ci < len(ltypes) else ""
+                if ch in ("c", "Z", ""):
+                    raise ValueError(f"字段 {field_title} 不是数值类型，无法绘制曲线")
+                raw_points = self.field_series(schema, ci)
             points: list[tuple[float, float]] = []
             for _gi, t, v in raw_points:
                 if t is None:
@@ -585,37 +780,54 @@ class RcdLog:
                 points.append((t, v))
             total = len(points)
             shown = _downsample_m4(points, max_points)
-            info = self.field_info(schema.id)[ci]
-            spec = mapping.fields.get(field_title)
-            value_labels: dict[str, str] | None = None
-            if info.get("has_translation"):
-                labels: dict[str, str] = {}
-                for _t, v in points:
-                    key = _label_key(v)
-                    if key in labels:
-                        continue
-                    if len(labels) >= 128:
-                        break
-                    text = mapping.translate_value(field_title, v)
-                    if text is not None:
-                        labels[key] = text
-                value_labels = labels or None
-            step = bool(
-                spec
-                and (
-                    spec.special_state_type
-                    or spec.type in TRANSLATED_EVENT_TYPES
+            if obv is not None:
+                info = {
+                    "tip": req.get("tip") if isinstance(req, dict) else None,
+                    "module": "融合定位库",
+                    "type": None,
+                    "unit": req.get("unit") if isinstance(req, dict) else None,
+                }
+                spec = None
+                value_labels = None
+                step = False
+                raw_title = field_title
+                key_field = req_key
+            else:
+                info = self.field_info(schema.id)[ci]
+                spec = mapping.fields.get(field_title)
+                value_labels = None
+                if info.get("has_translation"):
+                    labels: dict[str, str] = {}
+                    for _t, v in points:
+                        label_key = _label_key(v)
+                        if label_key in labels:
+                            continue
+                        if len(labels) >= 128:
+                            break
+                        text = mapping.translate_value(field_title, v)
+                        if text is not None:
+                            labels[label_key] = text
+                    value_labels = labels or None
+                step = bool(
+                    spec
+                    and (
+                        spec.special_state_type
+                        or spec.type in TRANSLATED_EVENT_TYPES
+                    )
                 )
-            )
+                raw_title = f"{schema.name}_{schema.labels[ci]}"
+                key_field = f"{schema.id}:{schema.labels[ci]}"
             vals = [v for _, v in points]
             series_out.append(
                 {
+                    "key": key_field,
                     "title": field_title,
-                    "raw_title": f"{schema.name}_{schema.labels[ci]}",
-                    "topic_id": schema.id,
-                    "topic_id_hex": f"0x{schema.id:04x}",
-                    "topic_name": schema.name,
-                    "label": schema.labels[ci],
+                    "raw_title": raw_title,
+                    "topic_id": None if obv is not None else schema.id,
+                    "topic_id_hex": None if obv is not None else f"0x{schema.id:04x}",
+                    "topic_name": "flc_in_obv" if obv is not None else schema.name,
+                    "label": obv_field if obv is not None else schema.labels[ci],
+                    "obv": obv,
                     "tip": info.get("tip"),
                     "module": info.get("module"),
                     "type": info.get("type"),
@@ -637,6 +849,51 @@ class RcdLog:
             "series": series_out,
         }
 
+    @staticmethod
+    def _match_xy_time(
+        xs: list[tuple[float, float]], ys: list[tuple[float, float]]
+    ) -> list[tuple[float, float, float]]:
+        raw_pts: list[tuple[float, float, float]] = []
+        j = 0
+        for tx, vx in xs:
+            while j + 1 < len(ys) and abs(ys[j + 1][0] - tx) <= abs(ys[j][0] - tx):
+                j += 1
+            if ys and abs(ys[j][0] - tx) <= 0.05:
+                raw_pts.append((vx, ys[j][1], tx))
+        return raw_pts
+
+    def _xy_time_series(
+        self, req: dict, *, fallback_title: str
+    ) -> tuple[list[tuple[float, float]], str, str | None]:
+        """提取一个 XY 轴的时间序列；支持普通字段或带 obv 过滤的观测字段。"""
+        obv = self.normalize_obv(req.get("obv")) if req.get("obv") is not None else None
+        if obv is not None:
+            field = str(req.get("label") or req.get("field") or req.get("title") or "").strip()
+            if not field or not self._obv_schemas([field]):
+                raise ValueError(f"日志中不存在观测字段：{field or fallback_title}")
+            tag = f"{obv.get('tag', '')}/{obv.get('gorl', '')}/{obv.get('porv', '')}"
+            title = str(req.get("title") or f"观测[{tag}].{field}")
+            series = [
+                (t, v)
+                for _gi, t, v in self.obv_field_series(obv, field)
+                if t is not None
+            ]
+            return series, title, None
+        sx, cix, x_title = self.resolve_field(
+            title=req.get("title"),
+            topic_id=req.get("topic_id"),
+            label=req.get("label"),
+        )
+        xt = self._label_types(sx)
+        if (xt[cix] if cix < len(xt) else "") in ("c", "Z", ""):
+            raise ValueError("XY 轨迹字段必须是数值类型")
+        series = [
+            (t, v)
+            for _i, t, v in self.field_series(sx, cix)
+            if t is not None
+        ]
+        return series, x_title, sx.id
+
     def xy_chart_data(
         self,
         pairs: list[object],
@@ -657,77 +914,104 @@ class RcdLog:
             yreq = req.get("y") if isinstance(req.get("y"), dict) else {}
             if not (xreq or yreq):
                 xreq, yreq = req, req
-            sx, cix, x_title = self.resolve_field(
-                title=xreq.get("title"),
-                topic_id=xreq.get("topic_id"),
-                label=xreq.get("label"),
-            )
-            sy, ciy, y_title = self.resolve_field(
-                title=yreq.get("title"),
-                topic_id=yreq.get("topic_id"),
-                label=yreq.get("label"),
-            )
-            xt = self._label_types(sx)
-            yt = self._label_types(sy)
-            if (xt[cix] if cix < len(xt) else "") in ("c", "Z", "") or (
-                yt[ciy] if ciy < len(yt) else ""
-            ) in ("c", "Z", ""):
-                raise ValueError("XY 轨迹字段必须是数值类型")
-            raw_pts: list[tuple[float, float, float | None]] = []
-            if sx.id == sy.id:
-                labels = sx.labels
-                lix = labels[cix]
-                liy = labels[ciy]
-                for raw_i in self.topic_indices(sx.id):
-                    gi = int(raw_i)
-                    row = dict(zip(labels, self.decode_row(gi, sx)))
-                    xv, yv = row.get(lix), row.get(liy)
-                    if isinstance(xv, bool) or isinstance(yv, bool):
-                        continue
-                    if not isinstance(xv, (int, float)) or not isinstance(yv, (int, float)):
-                        continue
-                    fx, fy = float(xv), float(yv)
-                    if not (math.isfinite(fx) and math.isfinite(fy)):
-                        continue
-                    raw_pts.append((fx, fy, self.time_at(gi)))
+            x_obv = self.normalize_obv(xreq.get("obv")) if xreq.get("obv") is not None else None
+            y_obv = self.normalize_obv(yreq.get("obv")) if yreq.get("obv") is not None else None
+            tip: str | None = None
+            if x_obv is not None or y_obv is not None:
+                x_field = str(
+                    xreq.get("label") or xreq.get("field") or xreq.get("title") or ""
+                ).strip()
+                y_field = str(
+                    yreq.get("label") or yreq.get("field") or yreq.get("title") or ""
+                ).strip()
+                if x_obv is not None and y_obv is not None and x_obv == y_obv:
+                    if not x_field or not y_field or not self._obv_schemas([x_field, y_field]):
+                        raise ValueError("日志中不存在该观测轨迹字段")
+                    tag = f"{x_obv.get('tag', '')}/{x_obv.get('gorl', '')}/{x_obv.get('porv', '')}"
+                    x_title = str(xreq.get("title") or f"观测[{tag}].{x_field}")
+                    y_title = str(yreq.get("title") or f"观测[{tag}].{y_field}")
+                    raw_pts = [
+                        (fx, fy, t)
+                        for _gi, t, fx, fy in self.obv_pose_series(
+                            x_obv, x_field, y_field
+                        )
+                    ]
+                else:
+                    xs, x_title, _ = self._xy_time_series(xreq, fallback_title=req.get("x_title") or "X")
+                    ys, y_title, _ = self._xy_time_series(yreq, fallback_title=req.get("y_title") or "Y")
+                    raw_pts = self._match_xy_time(xs, ys)
+                tip = str(req.get("tip") or "").strip() or None
             else:
-                xs = [
-                    (t, v)
-                    for _i, t, v in self.field_series(sx, cix)
-                    if t is not None
-                ]
-                ys = [
-                    (t, v)
-                    for _i, t, v in self.field_series(sy, ciy)
-                    if t is not None
-                ]
-                j = 0
-                for tx, vx in xs:
-                    while j + 1 < len(ys) and abs(ys[j + 1][0] - tx) <= abs(ys[j][0] - tx):
-                        j += 1
-                    if ys and abs(ys[j][0] - tx) <= 0.05:
-                        raw_pts.append((vx, ys[j][1], tx))
+                sx, cix, x_title = self.resolve_field(
+                    title=xreq.get("title"),
+                    topic_id=xreq.get("topic_id"),
+                    label=xreq.get("label"),
+                )
+                sy, ciy, y_title = self.resolve_field(
+                    title=yreq.get("title"),
+                    topic_id=yreq.get("topic_id"),
+                    label=yreq.get("label"),
+                )
+                xt = self._label_types(sx)
+                yt = self._label_types(sy)
+                if (xt[cix] if cix < len(xt) else "") in ("c", "Z", "") or (
+                    yt[ciy] if ciy < len(yt) else ""
+                ) in ("c", "Z", ""):
+                    raise ValueError("XY 轨迹字段必须是数值类型")
+                raw_pts: list[tuple[float, float, float | None]] = []
+                if sx.id == sy.id:
+                    labels = sx.labels
+                    lix = labels[cix]
+                    liy = labels[ciy]
+                    for raw_i in self.topic_indices(sx.id):
+                        gi = int(raw_i)
+                        row = dict(zip(labels, self.decode_row(gi, sx)))
+                        xv, yv = row.get(lix), row.get(liy)
+                        if isinstance(xv, bool) or isinstance(yv, bool):
+                            continue
+                        if not isinstance(xv, (int, float)) or not isinstance(yv, (int, float)):
+                            continue
+                        fx, fy = float(xv), float(yv)
+                        if not (math.isfinite(fx) and math.isfinite(fy)):
+                            continue
+                        raw_pts.append((fx, fy, self.time_at(gi)))
+                else:
+                    xs = [
+                        (t, v)
+                        for _i, t, v in self.field_series(sx, cix)
+                        if t is not None
+                    ]
+                    ys = [
+                        (t, v)
+                        for _i, t, v in self.field_series(sy, ciy)
+                        if t is not None
+                    ]
+                    raw_pts = self._match_xy_time(xs, ys)
+                fi = self.field_info(sy.id)[ciy]
+                tip = fi.get("tip")
             total = len(raw_pts)
             if total > max_points:
-                step = max(1, total // max_points)
+                step = max(1, math.ceil(total / max_points))
                 shown = raw_pts[::step]
                 if shown and shown[-1] is not raw_pts[-1]:
                     shown.append(raw_pts[-1])
             else:
                 shown = raw_pts
-            fi = self.field_info(sy.id)[ciy]
-            name = req.get("name") or fi.get("tip") or y_title
+            name = req.get("name") or tip or y_title
             out.append(
                 {
                     "title": f"{x_title} / {y_title}",
                     "x_title": x_title,
                     "y_title": y_title,
                     "name": name,
-                    "tip": fi.get("tip"),
+                    "tip": tip,
                     "unit": req.get("unit") or "",
                     "unit_x": req.get("unit_x") or "",
                     "unit_y": req.get("unit_y") or "",
-                    "points": [[round(x, 4), round(y, 4)] for x, y, _t in shown],
+                    "points": [
+                        [round(x, 4), round(y, 4)] + ([] if t is None else [round(t, 4)])
+                        for x, y, t in shown
+                    ],
                     "total": total,
                     "downsampled": len(shown) < total,
                     "x_min": min((p[0] for p in shown), default=None),
