@@ -20,6 +20,7 @@ from util.logs.agvlog import (
     parse_agv_log,
     parse_time_from_filename,
 )
+from util.logs.agv_parse import parse_agv_log_files
 from util.core.logger import logger
 from util.logs.parse_wcs_log import MAX_FILES, WCSLOG_DIR, _collect_default_files, download_wcs_log, download_wcs_logbak, list_wcs_logbak, list_wcs_logs, parse
 from util.core.projects import project_data_dir
@@ -483,6 +484,73 @@ async def api_agvlog_pio_local(
         merged = await asyncio.to_thread(get_pio_result, filenames)
         return {"pio_groups": merged, "count": len(merged), "files": filenames}
     except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── AGV 通用日志解析（潜伏机器人 + 料箱机器人 CTU，含 PIO） ─────────────
+
+@log_parser_router.post("/agv_logs/analyze_remote")
+async def api_agvlog_analyze_remote(
+    ip_or_carid: str = Body(..., description="AGV IP address or car ID"),
+    filenames: list[str] = Body([], description="Specific filenames to download, empty = latest"),
+    count: int = Body(1, description="Number of latest files when filenames is empty"),
+):
+    """下载 AGV 日志并执行通用日志解析，SSE 返回进度 + 解析结果。"""
+    return StreamingResponse(
+        _sse_download_and_analyze(ip_or_carid, filenames, count),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _sse_download_and_analyze(ip_or_carid, filenames, count):
+    downloaded = []
+    had_error = False
+    async for event in _sse_download(
+        ip_or_carid, filenames, "/mnt/agv_log/", count,
+        is_agvlog=True, need_agv_prefix=True,
+    ):
+        forward = True
+        try:
+            _, data = event.split("data: ", 1)
+            msg = json.loads(data)
+            if msg.get("type") == "done":
+                downloaded = msg.get("files", [])
+                forward = False
+            elif msg.get("type") == "error":
+                had_error = True
+        except (ValueError, json.JSONDecodeError):
+            pass
+        if forward:
+            yield event
+
+    if not downloaded:
+        if not had_error:
+            yield _sse("error", "没有成功下载的文件，无法进行 AGV 日志解析")
+        return
+
+    yield _sse("status", f"开始解析 AGV 日志，文件: {downloaded}")
+    try:
+        report = await asyncio.to_thread(parse_agv_log_files, downloaded)
+        yield _sse("done", "", {"result": report, "files": downloaded})
+    except Exception as e:
+        logger.exception("AGV 日志解析失败")
+        yield _sse("error", f"AGV 日志解析失败: {e}")
+
+
+@log_parser_router.post("/agv_logs/analyze_local")
+async def api_agvlog_analyze_local(
+    filenames: list[str] = Body(..., description="本地 AGV 日志文件名列表"),
+):
+    """对本地已下载的 AGV 日志文件执行通用日志解析（包含 PIO 信号）。"""
+    try:
+        return await asyncio.to_thread(parse_agv_log_files, filenames)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.exception("AGV 日志解析失败")
         raise HTTPException(status_code=500, detail=str(e))
 
 

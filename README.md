@@ -58,6 +58,7 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 │   │   └── showrobot.py    # 机器人状态展示
 │   ├── logs/               # 日志解析
 │   │   ├── agvlog.py       # AGV 日志下载 / 解压 / PIO 分析（主入口）
+│   │   ├── agv_parse.py    # AGV 通用日志解析（潜伏/料箱 CTU + PIO）
 │   │   ├── parse_agvlog.py # 纯 Python zlib 解压（parsezlib exe 的等价重写）
 │   │   ├── parse_wcs_log.py# WCS 日志下载与解析
 │   │   └── clean.py        # 磁盘清理
@@ -410,12 +411,12 @@ curl http://127.0.0.1:8000/api/user-script/runtime
 `ok`、`lua`、`syntax`、`timeout`、`memory`、`result`、`payload`、`script`、`busy`、`crash`、`spawn`。
 
 ### 日志分析
-- **AGV 日志**：远程下载（SSE 实时进度）、本地管理、PIO 信号位对比分析
+- **AGV 日志**：远程下载（SSE 实时进度）、本地管理、潜伏/料箱机器人通用日志解析（任务、告警、状态、精度/激光方案、CTU 执行与识别、PIO 信号分析）
 - **WCS 日志**：按探测器短码 / TrayID 过滤，hover 协议解析（AGV 控制指令 + EQ 状态），TrayID 高亮
 - **日志清理**：AGV / WCS 日志目录批量管理
 
 ### 其他工具
-- AGV 日志下载与 PIO 分析
+- AGV 日志下载与通用日志解析（含 PIO 信号）
 - AGV / EQ 协议十六进制解析
 - RabbitMQ 消息消费
 - 文件上传管理（Redis + TTL）

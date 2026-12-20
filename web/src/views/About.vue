@@ -727,7 +727,7 @@ const moduleGroups = [
     items: [
       { name: '服务管理', to: '/service', desc: '查看 Redis 与服务状态，从缓存或原始数据重建模型、生成地图。' },
       { name: '异常记录', to: '/exception-records', desc: 'SQLite 持久化的异常事件，按时间与状态追溯现场发生过什么。' },
-      { name: '日志分析', to: '/log-parser', desc: '下载 AGV 日志、对比 PIO 位；WCS 日志过滤需现场有对应日志。' },
+      { name: '日志分析', to: '/log-parser', desc: '下载 AGV 日志并统一解析潜伏/料箱日志（含 PIO 信号）；WCS 日志过滤需现场有对应日志。' },
       { name: 'AGV-EQ 协议解析', to: '/agv-eq-protocol-parser', desc: '对已适配的 AGV / EQ 报文逐字段翻译，协议版本不同时可能需要调整。', tag: '按协议' },
       { name: '电梯报文工具', to: '/lift-protocol', desc: '针对 AB66 电梯报文提供解析、组包与模拟调试。', tag: 'AB66' },
     ],

@@ -192,6 +192,17 @@ DOCS: dict[str, dict[str, Any]] = {
         "use": "对本地已下载的日志做 PIO 分析",
         "needs": "body 传文件名数组",
     },
+    "/api/log_parser/agv_logs/analyze_remote": {
+        "use": "下载并执行 AGV 通用日志解析（潜伏/料箱机器人，包含任务、告警、状态、PIO、CTU 等）",
+        "when": "排查 AGV 任务执行、告警、状态、PIO 信号、CTU 执行机构/识别举升问题",
+        "needs": "ip_or_carid；结果通过 SSE 返回最终解析报告",
+        "core": True,
+    },
+    "/api/log_parser/agv_logs/analyze_local": {
+        "use": "对本地已下载的 AGV 日志执行通用日志解析（包含 PIO 信号）",
+        "needs": "body 传 AGV_ 开头的日志文件名数组",
+        "core": True,
+    },
     "/api/log_parser/wcs_logs/files": {
         "use": "列出本地 wcslog 目录下的文件名",
         "pair": ["/api/log_parser/wcs_logs/parse"],

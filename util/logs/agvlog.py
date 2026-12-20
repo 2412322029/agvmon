@@ -380,10 +380,12 @@ def merge_pio_logs(log_lines):
             f"解析日志行时，正则表达式发现 {len(parsed_logs)} 条有效记录，与包含指定关键字日志行数 {len(log_lines)} 不匹配"
         )
     # 按时间排序
-    # 按时间排序
-    parsed_logs.sort(key=lambda x: x["time"])
+    parsed_logs.sort(key=lambda x: x["time"] or "")
+    return merge_pio_records(parsed_logs)
 
-    # 合并相同result和pio_value的记录
+
+def merge_pio_records(parsed_logs):
+    """合并已解析的 PIO 记录（result 和 pio_value 相同的连续记录）。"""
     merged = []
     current_group = None
 

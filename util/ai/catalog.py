@@ -51,6 +51,7 @@ DEFAULT_READONLY_POST = (
     "*/remote_file_view", "*/usage", "*/map_elements", "*/amr_types",
     "*/valid_robot_num", "*/wcs_get_other_devices", "*/getPort", "*/sessions",
     "*/sessions/*", "*/local", "*/peers", "*/bssid-map", "*/pio", "*/pio_local",
+    "*/analyze_local", "*/analyze_remote",
     "*/wcs_task_state", "*/exception_logs/query", "*/system", "*/version",
 )
 DEFAULT_WRITE = ("*",)

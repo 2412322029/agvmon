@@ -3,7 +3,7 @@ import {
   NAutoComplete, NButton, NCard, NCheckbox, NCollapse, NCollapseItem, NDataTable,
   NDivider, NForm, NFormItem, NInput,
   NModal, NPopconfirm, NPagination, NRadioButton, NRadioGroup, NSelect, NSpace, NSpin, NTabPane,
-  NTabs, NTag, NText, useMessage
+  NTabs, NTag, NText, NVirtualList, useMessage
 } from 'naive-ui';
 import { computed, h, ref, shallowRef, watch } from 'vue';
 import AGVProtocolParser from './AGVProtocolParser.js';
@@ -51,7 +51,7 @@ const { main: initMainRaw, sub: initSub } = parseHash();
 const legacyWcsLogbak = initMainRaw === 'wcs' && initSub === 'logbak';
 const initMain = initMainRaw === 'clean' ? 'files' : legacyWcsLogbak ? 'files' : initMainRaw;
 const mainTab = ref(['agv', 'wcs', 'hk', 'files'].includes(initMain) ? initMain : 'agv');
-const agvTab = ref(initMain === 'agv' && ['download', 'rcd', 'evt_sens', 'wpa'].includes(initSub) ? initSub : 'download');
+const agvTab = ref(initMain === 'agv' && ['download', 'parse', 'rcd', 'evt_sens', 'wpa'].includes(initSub) ? initSub : 'download');
 const wcsTab = ref(initMain === 'wcs' && initSub === 'remote' ? 'remote' : 'local');
 const wcsRemoteSubTab = ref(initMain === 'wcs' && initSub === 'logbak' ? 'logbak' : 'default');
 const fileCategory = ref(
@@ -81,7 +81,17 @@ const agvDownloadFiles = ref([]);
 const agvForm = ref({ ip_or_carid: '', log_type: 'agv' });
 const agvRemoteFiles = ref([]);
 const agvRemoteLoading = ref(false);
-const agvSelectedFiles = ref([]);
+const agvDownloadSelected = ref([]);
+const agvParseSelected = ref([]);
+const agvParseLogs = ref([]);
+const agvParseFileOptions = computed(() =>
+  agvLocalFiles.value
+    .filter((f) => f.filename.startsWith('AGV_'))
+    .map((f) => ({
+      label: `${f.filename}  (${formatSize(f.size)}  ${(f.mtime || '').replace('T', ' ').slice(0, 19)})`,
+      value: f.filename,
+    }))
+);
 
 // ── AGV 车载日志类型（远程目录 → 服务端类型目录）────────────────────────
 const AGV_LOG_TYPE_FALLBACK = [
@@ -169,13 +179,163 @@ const agvTypeFileColumns = computed(() => [
   },
 ]);
 
-// ── PIO 分析 state ────────────────────────────────────────────────────
-const pioResult = ref(null);
-const pioLoading = ref(false);
+// ── AGV 日志解析 state ────────────────────────────────────────────────
+const agvParseResult = shallowRef(null);
+const agvParseLoading = ref(false);
+const agvParseTab = ref('timeline');
+const agvCtuTab = ref('task');
+const timelineSelectedCategories = ref([]);
+const timelineKeyword = ref('');
+const timelineOnlyIssues = ref(false);
+const timelineDetailModal = ref(false);
+const timelineCurrentEvent = ref(null);
+const agvParseTimeline = computed(() => agvParseResult.value?.timeline || []);
+const timelineCategories = computed(() => agvParseResult.value?.summary?.timeline_categories || []);
+const filteredTimeline = computed(() => {
+  const selected = new Set(timelineSelectedCategories.value);
+  const keyword = timelineKeyword.value.trim().toLowerCase();
+  const onlyIssues = timelineOnlyIssues.value;
+  return agvParseTimeline.value.filter((e) => {
+    if (!selected.has(e.category)) return false;
+    if (onlyIssues && !['warning', 'error'].includes(e.level)) return false;
+    if (!keyword) return true;
+    const hay = [
+      e.time, e.end_time, e.title, e.summary, e.category_label,
+      ...(e.fields || []).flatMap((f) => [String(f.label), String(f.value)]),
+    ].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(keyword);
+  });
+});
+
+function toggleTimelineCategory(key) {
+  const arr = timelineSelectedCategories.value;
+  timelineSelectedCategories.value = arr.includes(key)
+    ? arr.filter((k) => k !== key)
+    : [...arr, key];
+}
+function selectAllTimelineCategories() {
+  timelineSelectedCategories.value = timelineCategories.value.map((c) => c.key);
+}
+function resetTimelineFilter() {
+  selectAllTimelineCategories();
+  timelineKeyword.value = '';
+  timelineOnlyIssues.value = false;
+}
+function showTimelineDetail(event) {
+  timelineCurrentEvent.value = event;
+  timelineDetailModal.value = true;
+}
+function levelTagType(level) {
+  if (level === 'error') return 'error';
+  if (level === 'warning') return 'warning';
+  if (level === 'success') return 'success';
+  return 'info';
+}
+function levelLabel(level) {
+  return { error: '错误', warning: '警告', success: '成功' }[level] || '信息';
+}
 const pioDetailModal = ref(false);
 const pioCurrentGroup = ref(null);
-const pioSource = ref('remote');
 const pioInfoMap = ['正常状态', '上仓位', '下仓位', '上料请求', '下料请求', '滚动信号', '完成信号', 'tray盘大小'];
+
+const COL_LABELS = {
+  time: '时间', start_time: '开始时间', end_time: '结束时间', duration: '时长(s)', count: '次数/行数',
+  task_id: 'task_id', sub_task_id: 'sub_task_id', task_type: '类型值', task_type_label: '任务类型',
+  move_type: '动作值', move_type_label: '动作类型', t_x: '目标X', t_y: '目标Y', t_dir: '目标角度',
+  max_vel: '最大速度', tid: 'tid', stid: 'stid', cur_text: '当前位置(x,y,dir)',
+  target_text: '目标点(x,y,dir)', final_target_text: '最终目标(x,y,dir)',
+  mission_type: 'mission_type', mission_type_label: 'mission 类型', task_src: 'task_src',
+  task_src_label: '任务来源', rack_text: '货架信息',
+  m_type: '主类型', s_type: '子类型', grade: '等级', str: '描述', status_text: '状态',
+  code: '地码/退出码', label: '含义', ok: '成功', active: '活动', trig: 'trig',
+  status: '状态值', status_label: '状态含义', s_tid: 's_tid', lifter_status: '举升状态',
+  start_x: '起始X', start_y: '起始Y', end_x: '结束X', end_y: '结束Y',
+  start_theta: '起始角度', end_theta: '结束角度', soc_start: '起始电量', soc_end: '结束电量',
+  max_abs_vel: '最大|速度|', start_line: '起始行', end_line: '结束行',
+  pio_result: 'PIO Result', pio_value: 'PIO Value',
+  inway: '空车行进精度', outway: '空车非行进精度', dir: '空车角度精度',
+  rack_inway: '背货行进精度', rack_outway: '背货非行进精度', rack_dir: '背货角度精度',
+  put_inway: '放货行进精度', put_outway: '放货非行进精度',
+  lift_inway: '举升行进精度', lift_outway: '举升非行进精度',
+  threshold: '阈值', safe_dist: '安全距离', side_dec_dist: '侧向减速距离',
+  agv_obs_outp_log: '日志序号', work_mode: '工作模式', b_mirco: '微型避障',
+  b_main_disable: '主避障禁用', speed_limit: '限速', laser_sche: '激光方案',
+  b_rot_sw: '旋转避障', b_filter_pod_leg: '过滤货架腿', recover_obs_dly: '恢复避障延时',
+  action_type: '动作类型值', action_type_label: '动作类型', act: '执行机构动作',
+  act_label: '动作含义', seq: 'seq', bin_height: '仓位高度', bin_theta: '仓位角度',
+  bin_offset_low: '低位偏差', bin_offset_h: '高位偏差', ctnr_id: '料箱ID',
+  ctnr_length: '料箱长度', width: '宽', height: '高', sto_col: '储位列', sto_row: '储位层',
+  align_type: '对齐类型', b_cache_dock: '缓存对接', res_scene: '场景',
+  lift_height: '举升高度', shelf_height: '货架高度', shelf_depth: '货架深度',
+  bin_type: '仓位类型', ctnr_type: '容器类型', path_dir: '路径方向', mode: '模式',
+  ret: 'ret', run: 'run', advance_tsk: 'advance_tsk', task_seq: 'task_seq',
+  sid: 'sid', queue_idx: '队列索引', queue_num: '队列总数', cmd: 'cmd', cmd_label: '动作命令',
+  param: '参数', i: '动作索引', merge: 'merge', work_type: 'work_type',
+  state: '状态机状态', state_label: '状态含义', convert_state: '跳转状态',
+  convert_state_label: '跳转含义', goto: '强制退出', in_loop: '循环标志',
+  name: '名称', index: '索引', count: '次数', first_time: '首次时间', last_time: '末次时间',
+  act_cmd: 'act_cmd', ret_counts: 'ret 分布', latest: '最新值',
+  kind: '类别', param_switch_flag: '参数开关', plate_length_param: '实际伸缩距',
+  decode_depth_value: '景深', material_length: '料箱长度', cset_get_camera_plane_to_actuator: '镜头面到机构',
+  csec_get_get_material_target_offset: '取货伸缩增量', csec_get_put_material_target_offset: '放货伸缩增量',
+  reco_dock_depth: '识别码深度', lift_run_offset: '识别偏差补偿', code2shelf: '码到货架',
+  camera2plane: '相机到平面', vmd_adjust_axis_y_value: '镜头Y补偿', reco_sch: '识别方案',
+  dock_height: '对接高度', code_height: '码高度',
+  target_height: '目标高度', tmp_target_height: '临时目标高度', target_pos_param: '目标位置参数',
+  zero_height: '推算零位', lifter_zero_height: '举升零位',
+  reco_dock_sch: '识别对接方案', reco_dock_sch_label: '方案含义',
+  reco_dock_bin_height: '识别仓位高度', reco_dock_code_centre_height: '识别码中心高度',
+  reco_dock_actuator_height: '识别执行机构高度', reco_dock_x_offset: 'X偏移',
+  reco_dock_stereo: '双目', code_main_type: '码主类型', code_main_type_label: '码主类型含义',
+  code_sub_type: '码子类型', code_sub_type_label: '码子类型含义', code_size: '码L边',
+  edge_size: '棋盘格尺寸', cam_main_type: '相机主类型', cam_idx: '相机索引',
+  wait_camera_update_time: '等待相机更新', data_update_cnt: '更新次数', data_update_interval: '更新间隔',
+  cam_idx_: '相机索引',
+  depth: '景深', depth_y: 'Y向深度', axis_x: 'X偏差', axis_y: 'Y偏差', axis_z: 'Z偏差',
+  theta: '角度偏差', euler_yaw: '航向角', yaw: 'yaw', x_offset: 'X偏移', y_offset: 'Y偏移',
+  match_flag: '匹配标志', x: 'X', y: 'Y', reco_suc_flag: '识别成功标志', reco_flag: '识别标志',
+  reco_success: '识别成功', wait_cnt: '等待次数', cam_idx: '相机索引',
+  bin_business_type: '仓位业务类型', bin_type_code: '仓位类型编号', bin_loc_type: '二次定位类型',
+  off: '最大允许偏差', bin_l: '仓位深', bin_w: '仓位宽', bin_h: '仓位高',
+  code_type: '码类型', code_type_label: '码类型含义', sub_type: '码子类型',
+  code_z_type: '码高度类型', code_z_type_label: '码高度含义', pos_x: '码X', pos_y: '码Y', pos_z: '码Z',
+  size: '码L边', low_offset: '低位偏差', high_offset: '高位偏差',
+  bin_sway_key: '伸缩避障', grid: '信标格大小',
+  ctnr_business_type: '容器业务类型', ctnr_type_code: '容器类型编号',
+  size_l: '普通容器深', size_w: '普通容器宽', size_h: '普通容器高',
+  bot_size_l: '斜插料箱深', bot_size_w: '斜插料箱宽', loc: '定位开关',
+  code_pos_x: '容器码X', code_pos_y: '容器码Y', code_pos_z: '容器码Z',
+  ctnr_code_grid_size: '容器信标格大小', found: '匹配', type_code: '类型编号', match_idx: '匹配索引',
+  raw: '原始内容', target_state: '目标状态', cur_state: '当前/目标状态', check_method: '校验方式',
+  check_mask: '校验掩码', detail: '详情', storage_grid_exist: '储位存在',
+  act_exist: '执行机构料箱', act_material_id: '执行机构料箱ID',
+  material_exist_mask: '料箱存在掩码', material_info: '各层储位料箱',
+};
+
+function fmtCell(v) {
+  if (v === null || v === undefined || v === '') return '-';
+  if (typeof v === 'boolean') return v ? '是' : '否';
+  if (Array.isArray(v)) return v.length ? v.join(' / ') : '-';
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+
+function cols(rows, order = null, labels = COL_LABELS) {
+  const list = Array.isArray(rows) ? rows : [];
+  const keys = order && order.length
+    ? order
+    : Array.from(new Set(list.flatMap((r) => Object.keys(r || {}))));
+  return keys.map((k) => ({
+    title: labels[k] || k,
+    key: k,
+    ellipsis: { tooltip: true },
+    render: (row) => fmtCell(row?.[k]),
+  }));
+}
+
+function pageOpts(rows, pageSize = 15) {
+  return Array.isArray(rows) && rows.length > pageSize ? { pageSize } : false;
+}
 
 // ── WCS Logs state ────────────────────────────────────────────────────
 const wcsFiles = ref([]);
@@ -301,7 +461,7 @@ async function loadAgvRemoteFiles() {
     return;
   }
   agvRemoteLoading.value = true;
-  agvSelectedFiles.value = [];
+  agvDownloadSelected.value = [];
   try {
     const logType = encodeURIComponent(agvForm.value.log_type);
     const res = await fetch(`${apiBase}/agv_logs/remote_files?log_type=${logType}`, {
@@ -329,7 +489,7 @@ async function downloadAgvLogs() {
     message.warning('请输入AGV IP或carid');
     return;
   }
-  if (!agvSelectedFiles.value.length) {
+  if (!agvDownloadSelected.value.length) {
     message.warning('请选择要下载的文件');
     return;
   }
@@ -337,7 +497,7 @@ async function downloadAgvLogs() {
   agvDownloadLogs.value = [];
   agvDownloadFiles.value = [];
 
-  const filenames = [...agvSelectedFiles.value];
+  const filenames = [...agvDownloadSelected.value];
 
   const addLog = (text, type = 'info') => agvDownloadLogs.value.push({ text, type, time: Date.now() });
 
@@ -393,93 +553,63 @@ async function downloadAgvLogs() {
   }
 }
 
-// ── PIO 分析 (SSE) ────────────────────────────────────────────────────
-async function runPioAnalysis() {
-  if (!agvSelectedFiles.value.length) {
-    message.warning('请选择要分析的文件');
+// ── AGV 日志解析 (SSE) ────────────────────────────────────────────────
+function applyAgvParseResult(data) {
+  agvParseResult.value = data;
+  agvParseTab.value = 'timeline';
+  agvCtuTab.value = 'task';
+  timelineSelectedCategories.value = (data?.summary?.timeline_categories || []).map((c) => c.key);
+  timelineKeyword.value = '';
+  timelineOnlyIssues.value = false;
+  timelineDetailModal.value = false;
+  const s = data?.summary;
+  if (!s) return;
+  message.success(`AGV 日志解析完成：${s.robot_model}，${s.total_lines} 行`);
+  const counts = s.counts || {};
+  return `解析完成：${s.robot_model}，${s.total_lines} 行，` +
+    `时间线 ${counts.timeline_events ?? 0} 条，任务执行 ${counts.executions ?? 0}，` +
+    `告警 ${counts.alarms ?? 0}，PIO ${counts.pio_groups ?? 0} 组` +
+    (data?.ctu?.has_data ? `，CTU 动作 ${counts.ctu_actions ?? 0}` : '');
+}
+
+async function runAgvAnalysis() {
+  if (!agvParseSelected.value.length) {
+    message.warning('请选择要解析的 AGV 日志文件');
     return;
   }
-  if (!agvSelectedFiles.value.every(f => f.startsWith('AGV_'))) {
-    message.warning('PIO 分析仅支持 AGV_ 开头的 AGV 日志文件');
+  if (agvParseSelected.value.length > 5) {
+    message.warning('一次最多解析 5 个 AGV 日志文件');
     return;
   }
-  pioLoading.value = true;
-  pioResult.value = null;
-  agvDownloadLogs.value = [];
-
-  const filenames = [...agvSelectedFiles.value];
-
-  const addLog = (text, type = 'info') => agvDownloadLogs.value.push({ text, type, time: Date.now() });
-
-  const isLocal = pioSource.value === 'local';
-
+  if (!agvParseSelected.value.every(f => f.startsWith('AGV_'))) {
+    message.warning('AGV 日志解析仅支持 AGV_ 开头的 AGV 日志文件');
+    return;
+  }
+  agvParseLoading.value = true;
+  agvParseResult.value = null;
+  agvParseLogs.value = [];
+  const filenames = [...agvParseSelected.value];
+  const addLog = (text, type = 'info') => agvParseLogs.value.push({ text, type, time: Date.now() });
   try {
-    if (isLocal) {
-      addLog('开始本地PIO分析 ...');
-      const res = await fetch(`${apiBase}/agv_logs/pio_local`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(filenames),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        if (data.pio_groups?.length) {
-          pioResult.value = data.pio_groups;
-          message.success(`PIO分析完成，共 ${data.count} 组`);
-        }
-        addLog(`分析完成，共 ${data.count} 组`, 'success');
-      } else {
-        message.error(data.detail || 'PIO分析失败');
-        addLog(data.detail || 'PIO分析失败', 'error');
-      }
+    addLog(`开始解析 AGV 日志：${filenames.join(', ')}`);
+    const res = await fetch(`${apiBase}/agv_logs/analyze_local`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(filenames),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      const summary = applyAgvParseResult(data);
+      addLog(summary || '解析完成', 'success');
     } else {
-      const res = await fetch(`${apiBase}/agv_logs/pio`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ip_or_carid: agvForm.value.ip_or_carid,
-          filenames,
-          count: filenames.length,
-        }),
-      });
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n\n');
-        buffer = lines.pop();
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          try {
-            const event = JSON.parse(line.slice(6));
-            if (event.type === 'status') {
-              addLog(event.message);
-            } else if (event.type === 'progress') {
-              addLog(`${event.filename}: ${event.percentage}%`, 'progress');
-            } else if (event.type === 'done') {
-              if (event.pio_groups) {
-                pioResult.value = event.pio_groups;
-                message.success(`PIO分析完成，共 ${event.count} 组`);
-              }
-              addLog('分析完成', 'success');
-            } else if (event.type === 'error') {
-              addLog(event.message, 'error');
-              message.error(event.message);
-            }
-          } catch (e) { /* ignore */ }
-        }
-      }
+      message.error(data.detail || 'AGV 日志解析失败');
+      addLog(data.detail || 'AGV 日志解析失败', 'error');
     }
   } catch (e) {
-    message.error('PIO分析请求失败: ' + e.message);
+    message.error('AGV 日志解析请求失败: ' + e.message);
+    addLog('AGV 日志解析请求失败: ' + e.message, 'error');
   } finally {
-    pioLoading.value = false;
+    agvParseLoading.value = false;
     loadAgvLocalFiles();
   }
 }
@@ -1114,7 +1244,6 @@ async function loadCleanUsage() {
 watch(wcsRemoteSubTab, (val) => {
   if (val === 'logbak' && !bakRemoteFiles.value.length) loadBakRemoteFiles();
 });
-watch(pioSource, () => { agvSelectedFiles.value = []; });
 watch(wcsTab, (val) => {
   if (val === 'remote') {
     if (wcsRemoteSubTab.value === 'logbak') {
@@ -1400,7 +1529,7 @@ async function onFmUploadChange(e) {
 
 watch(fileCategory, () => { loadFileManager(); });
 watch(() => agvForm.value.log_type, () => {
-  agvSelectedFiles.value = [];
+  agvDownloadSelected.value = [];
   agvRemoteFiles.value = [];
   loadAgvLocalTypeFiles();
 });
@@ -1460,9 +1589,9 @@ loadFileManager();
       <!-- ═══ AGV 日志 ═══ -->
       <n-tab-pane name="agv" tab="AGV 日志">
         <n-tabs type="card" size="medium" v-model:value="agvTab" display-directive="show">
-          <!-- 下载 + PIO 分析 -->
-          <n-tab-pane name="download" tab="下载与 PIO 分析">
-            <n-card size="small" title="从 AGV 下载日志 / PIO 信号分析">
+          <!-- 日志下载 -->
+          <n-tab-pane name="download" tab="日志下载">
+            <n-card size="small" title="从 AGV 下载日志">
               <n-form :model="agvForm" label-placement="left" label-width="100">
                 <n-form-item label="IP / CarID" required>
                   <n-space>
@@ -1479,15 +1608,15 @@ loadFileManager();
                   </n-space>
                 </n-form-item>
                 <n-form-item v-if="agvRemoteFiles.length" label="选择文件">
-                  <n-select multiple v-model:value="agvSelectedFiles"
+                  <n-select multiple v-model:value="agvDownloadSelected"
                     :options="agvRemoteFiles.map(f => ({ label: `${f.name}  (${f.size_str}  ${f.mtime})`, value: f.name }))"
                     placeholder="选择要下载的文件（支持该目录下任意文件）" filterable clearable style="min-width:500px" />
                 </n-form-item>
                 <n-form-item v-if="agvRemoteFiles.length">
                   <n-space>
-                    <n-text depth="3">{{ agvSelectedFiles.length }} / {{ agvRemoteFiles.length }} 个文件</n-text>
+                    <n-text depth="3">{{ agvDownloadSelected.length }} / {{ agvRemoteFiles.length }} 个文件</n-text>
                     <n-button type="primary" @click="downloadAgvLogs" :loading="agvDownloading"
-                      :disabled="!agvSelectedFiles.length">
+                      :disabled="!agvDownloadSelected.length">
                       开始下载
                     </n-button>
                   </n-space>
@@ -1511,41 +1640,10 @@ loadFileManager();
                   </n-text>
                 </div>
 
-                <n-divider style="margin:10px 0">PIO 信号分析</n-divider>
-                <n-form-item label="文件来源">
-                  <n-radio-group v-model:value="pioSource" name="pioSource">
-                    <n-radio-button value="remote">远程 AGV</n-radio-button>
-                    <n-radio-button value="local">本地文件</n-radio-button>
-                  </n-radio-group>
-                </n-form-item>
-                <n-form-item v-if="pioSource === 'remote'">
-                  <n-text depth="3" style="font-size:12px">
-                    使用上方远程列表中选中的文件进行 PIO 分析（仅支持 AGV_ 开头的 AGV 日志）
-                  </n-text>
-                </n-form-item>
-                <template v-else>
-                  <n-form-item label="本地文件">
-                    <n-space>
-                      <n-select multiple v-model:value="agvSelectedFiles"
-                        :options="agvLocalFiles.filter(f => f.filename.startsWith('AGV_')).map(f => ({ label: `${f.filename}  (${formatSize(f.size)}  ${(f.mtime||'').replace('T',' ').slice(0,19)})`, value: f.filename }))"
-                        placeholder="选择本地AGV日志文件（仅原始 AGV_ 文件）" filterable clearable style="min-width:500px" />
-                      <n-button @click="loadAgvLocalFiles" :loading="agvLocalLoading" size="small" secondary>刷新</n-button>
-                    </n-space>
-                  </n-form-item>
-                </template>
-                <n-form-item v-if="agvSelectedFiles.length">
-                  <n-space>
-                    <n-text depth="3">{{ agvSelectedFiles.length }} 个文件</n-text>
-                    <n-button type="primary" @click="runPioAnalysis" :loading="pioLoading"
-                      :disabled="!agvSelectedFiles.length">
-                      开始分析
-                    </n-button>
-                  </n-space>
-                </n-form-item>
               </n-form>
 
               <div v-if="agvDownloadLogs.length" class="progress-area">
-                <n-spin v-if="agvDownloading || pioLoading" size="small" />
+                <n-spin v-if="agvDownloading" size="small" />
                 <div class="log-lines">
                   <div v-for="(entry, i) in agvDownloadLogs" :key="i"
                     :class="['log-line', entry.type]">
@@ -1559,20 +1657,404 @@ loadFileManager();
               <div v-if="agvDownloadFiles.length" class="download-result">
                 <n-tag v-for="f in agvDownloadFiles" :key="f" type="success" size="small">{{ f }}</n-tag>
               </div>
+            </n-card>
+          </n-tab-pane>
 
-              <!-- PIO 结果 -->
-              <div v-if="pioResult && pioResult.length" class="pio-result">
-                <n-divider>PIO 分析结果（{{ pioResult.length }} 组）</n-divider>
-                <n-dataTable
-                  :columns="[
-                    { title: '#', key: 'index', width: 50, render: (_, i) => i + 1 },
-                    { title: '时间段', key: 'time', render: (r) => `${r.start_time} ~ ${r.end_time}` },
-                    { title: 'PIO Result', key: 'pio_result', width: 100, render: (r) => '0x' + r.pio_result.toString(16).toUpperCase() },
-                    { title: 'PIO Value', key: 'pio_value', width: 100, render: (r) => '0x' + r.pio_value.toString(16).toUpperCase() },
-                    { title: '合并行数', key: 'count', width: 80 },
-                    { title: '操作', key: 'actions', width: 80, render: (r) => h(NButton, { size: 'tiny', onClick: () => showPioDetail(r) }, { default: () => '详情' }) },
-                  ]"
-                  :data="pioResult" size="small" :bordered="false" max-height="500" :scroll-x="560" />
+          <!-- 通用 AGV 日志解析 -->
+          <n-tab-pane name="parse" tab="AGV 日志解析">
+            <n-card size="small" title="AGV 日志解析（潜伏机器人 / 料箱 CTU，含 PIO 信号）">
+              <n-form label-placement="left" label-width="100">
+                <n-form-item label="日志文件">
+                  <n-space align="center">
+                    <n-select multiple v-model:value="agvParseSelected"
+                      :options="agvParseFileOptions"
+                      placeholder="选择已下载到服务器的 AGV_ 日志文件（可多选，同一车辆最多 5 个）"
+                      filterable clearable style="min-width:520px" :max-tag-count="3" />
+                    <n-button @click="loadAgvLocalFiles" :loading="agvLocalLoading" size="small" secondary>刷新</n-button>
+                  </n-space>
+                </n-form-item>
+                <n-form-item>
+                  <n-text depth="3" style="font-size:12px">
+                    仅支持 AGV_ 开头的 AGV 原始日志；请先在「日志下载」页下载，或在「文件管理」上传
+                  </n-text>
+                </n-form-item>
+                <n-form-item v-if="agvParseSelected.length">
+                  <n-space>
+                    <n-text depth="3">{{ agvParseSelected.length }} / 5 个文件</n-text>
+                    <n-button type="primary" @click="runAgvAnalysis" :loading="agvParseLoading"
+                      :disabled="!agvParseSelected.length">
+                      开始解析
+                    </n-button>
+                  </n-space>
+                </n-form-item>
+              </n-form>
+
+              <div v-if="agvParseLogs.length" class="progress-area">
+                <n-spin v-if="agvParseLoading" size="small" />
+                <div class="log-lines">
+                  <div v-for="(entry, i) in agvParseLogs" :key="i"
+                    :class="['log-line', entry.type]">
+                    <n-text :depth="entry.type === 'error' ? undefined : entry.type === 'success' ? undefined : 2"
+                      :type="entry.type === 'error' ? 'error' : entry.type === 'success' ? 'success' : undefined">
+                      {{ entry.text }}
+                    </n-text>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 统一 AGV 日志解析结果（含 PIO 信号） -->
+              <div v-if="agvParseResult" class="agv-parse-result">
+                <n-divider style="margin:12px 0 8px">AGV 日志解析结果</n-divider>
+                <n-tabs v-model:value="agvParseTab" type="line" size="small">
+                  <!-- 时间线（虚拟列表） -->
+                  <n-tab-pane name="timeline" :tab="`时间线（${agvParseTimeline.length}）`">
+                    <div class="tl-toolbar">
+                      <div class="tl-chips">
+                        <button type="button" class="tl-filter-chip"
+                          :class="{ on: timelineCategories.length > 0 && timelineSelectedCategories.length === timelineCategories.length }"
+                          @click="selectAllTimelineCategories">全部</button>
+                        <button v-for="c in timelineCategories" :key="c.key" type="button"
+                          :class="['tl-filter-chip', c.key, { on: timelineSelectedCategories.includes(c.key) }]"
+                          @click="toggleTimelineCategory(c.key)">
+                          {{ c.label }} {{ c.count }}
+                        </button>
+                        <button type="button" class="tl-filter-chip issue"
+                          :class="{ on: timelineOnlyIssues }"
+                          @click="timelineOnlyIssues = !timelineOnlyIssues">
+                          仅告警/异常
+                        </button>
+                      </div>
+                      <div class="tl-search">
+                        <n-input v-model:value="timelineKeyword" size="small" clearable
+                          placeholder="搜索时间、标题、内容或字段..." style="width:240px" />
+                        <n-button size="small" secondary @click="resetTimelineFilter">重置</n-button>
+                        <n-text depth="3" style="font-size:12px">
+                          显示 {{ filteredTimeline.length }} / {{ agvParseTimeline.length }} 条 · 点击事件查看详情
+                        </n-text>
+                      </div>
+                    </div>
+                    <div v-if="filteredTimeline.length" class="tl-list-wrap">
+                      <n-virtual-list
+                        style="height:600px;max-height:68vh"
+                        :items="filteredTimeline"
+                        :item-size="104"
+                        key-field="id">
+                        <template #default="{ item }">
+                          <div class="tl-item" @click="showTimelineDetail(item)">
+                            <div class="tl-time">
+                              <div class="tl-clock">{{ (item.time || '').slice(11) || '-' }}</div>
+                              <div class="tl-date">{{ (item.time || '').slice(0, 10) }}</div>
+                              <div v-if="item.end_time && item.end_time.slice(11) !== (item.time || '').slice(11)" class="tl-duration">→ {{ item.end_time.slice(11) }}</div>
+                              <div v-else-if="item.duration !== null && item.duration !== undefined" class="tl-duration">{{ item.duration }}s</div>
+                            </div>
+                            <div class="tl-axis">
+                              <span :class="['tl-dot', item.category, item.level]"></span>
+                            </div>
+                            <div :class="['tl-card', item.category, item.level]">
+                              <div class="tl-card-head">
+                                <span :class="['tl-cat', item.category]">{{ item.category_label }}</span>
+                                <span class="tl-title">{{ item.title }}</span>
+                                <span :class="['tl-level', item.level]">{{ levelLabel(item.level) }}</span>
+                              </div>
+                              <div class="tl-summary">{{ item.summary }}</div>
+                            </div>
+                          </div>
+                        </template>
+                      </n-virtual-list>
+                    </div>
+                    <n-text v-else depth="3">没有符合筛选条件的时间线事件</n-text>
+                  </n-tab-pane>
+
+                  <!-- 概览 -->
+                  <n-tab-pane name="overview" tab="概览">
+                    <div class="parse-summary">
+                      <div class="parse-stat"><span>车型</span><strong>{{ agvParseResult.summary.robot_model }}</strong></div>
+                      <div class="parse-stat"><span>CarID / RobotID</span><strong>{{ agvParseResult.summary.carid || '-' }} / {{ (agvParseResult.summary.robot_ids || []).join(', ') || '-' }}</strong></div>
+                      <div class="parse-stat"><span>时间范围</span><strong>{{ agvParseResult.summary.start_time || '-' }} ~ {{ agvParseResult.summary.end_time || '-' }}</strong></div>
+                      <div class="parse-stat"><span>总行数</span><strong>{{ agvParseResult.summary.total_lines }}</strong></div>
+                      <div class="parse-stat"><span>任务下发</span><strong>{{ agvParseResult.summary.counts.dispatch_lines }} 行 / {{ agvParseResult.summary.counts.dispatch_groups }} 组</strong></div>
+                      <div class="parse-stat"><span>任务执行</span><strong>{{ agvParseResult.summary.counts.executions }}</strong></div>
+                      <div class="parse-stat"><span>告警</span><strong>{{ agvParseResult.summary.counts.alarms }} 条（活动 {{ agvParseResult.summary.counts.alarms_active }}）</strong></div>
+                      <div class="parse-stat"><span>trig_event</span><strong>{{ agvParseResult.summary.counts.trig_events }}</strong></div>
+                      <div class="parse-stat"><span>状态上报</span><strong>{{ agvParseResult.summary.counts.status_lines }} 行 / {{ agvParseResult.summary.counts.status_segments }} 段</strong></div>
+                      <div class="parse-stat"><span>PIO 信号</span><strong>{{ agvParseResult.summary.counts.pio_groups }} 组 / {{ agvParseResult.summary.counts.pio_lines }} 行</strong></div>
+                      <div v-if="agvParseResult.ctu.has_data" class="parse-stat">
+                        <span>CTU 执行</span><strong>{{ agvParseResult.summary.counts.ctu_actions }} 动作 / {{ agvParseResult.summary.counts.ctu_exit_errors }} 异常退出</strong>
+                      </div>
+                    </div>
+                    <n-text depth="3" style="font-size:12px;display:block;margin-top:6px">
+                      特征识别：潜伏 {{ agvParseResult.summary.features.latent }} / 料箱 {{ agvParseResult.summary.features.ctu }}；
+                      文件：{{ (agvParseResult.summary.files || []).join(', ') }}
+                    </n-text>
+                    <div v-if="agvParseResult.status.latest" class="parse-latest">
+                      <n-divider orientation="left" style="margin:10px 0 6px">最新状态（Send up）</n-divider>
+                      <n-space size="small">
+                        <n-tag size="small" type="info">时间 {{ agvParseResult.status.latest.time }}</n-tag>
+                        <n-tag size="small">robotID {{ agvParseResult.status.latest.robot_id ?? '-' }}</n-tag>
+                        <n-tag size="small">tid {{ agvParseResult.status.latest.tid ?? '-' }} / s_tid {{ agvParseResult.status.latest.s_tid ?? '-' }}</n-tag>
+                        <n-tag size="small" type="warning">status {{ agvParseResult.status.latest.status_text }}<template v-if="agvParseResult.status.latest.status_label">（{{ agvParseResult.status.latest.status_label }}）</template></n-tag>
+                        <n-tag size="small">x {{ agvParseResult.status.latest.x ?? '-' }}，y {{ agvParseResult.status.latest.y ?? '-' }}，θ {{ agvParseResult.status.latest.theta ?? '-' }}</n-tag>
+                        <n-tag size="small">vel {{ agvParseResult.status.latest.vel ?? '-' }} / rot {{ agvParseResult.status.latest.rot ?? '-' }}</n-tag>
+                        <n-tag size="small" type="success">SOC {{ agvParseResult.status.latest.soc ?? '-' }}%</n-tag>
+                        <n-tag size="small">地码 {{ agvParseResult.status.latest.code || '-' }}</n-tag>
+                        <n-tag v-if="agvParseResult.status.latest.lifter_status !== undefined" size="small">举升 {{ agvParseResult.status.latest.lifter_status }}</n-tag>
+                      </n-space>
+                    </div>
+                  </n-tab-pane>
+
+                  <!-- 任务 -->
+                  <n-tab-pane name="tasks" tab="任务">
+                    <n-divider orientation="left" style="margin-top:0">
+                      任务下发（{{ agvParseResult.summary.counts.dispatch_lines }} 行 → {{ agvParseResult.tasks.dispatches.length }} 组）
+                    </n-divider>
+                    <n-data-table v-if="agvParseResult.tasks.dispatches.length" size="small" :bordered="false" :scroll-x="900"
+                      :pagination="pageOpts(agvParseResult.tasks.dispatches)"
+                      :columns="cols(agvParseResult.tasks.dispatches, ['time','end_time','duration','count','task_id','sub_task_id','task_type','task_type_label','move_type','move_type_label','t_x','t_y','t_dir','max_vel'])"
+                      :data="agvParseResult.tasks.dispatches" />
+                    <n-text v-else depth="3">无任务下发记录（send task to sched）</n-text>
+
+                    <n-divider orientation="left">任务执行（{{ agvParseResult.tasks.executions.length }}）</n-divider>
+                    <n-data-table v-if="agvParseResult.tasks.executions.length" size="small" :bordered="false" :scroll-x="1100"
+                      :pagination="pageOpts(agvParseResult.tasks.executions)"
+                      :columns="cols(agvParseResult.tasks.executions, ['time','tid','stid','task_type','task_type_label','move_type','move_type_label','cur_text','target_text','final_target_text','max_vel','mission_type','mission_type_label','task_src','task_src_label','rack_text'])"
+                      :data="agvParseResult.tasks.executions" />
+                    <n-text v-else depth="3">无任务执行记录（new_task）</n-text>
+                  </n-tab-pane>
+
+                  <!-- 告警 -->
+                  <n-tab-pane name="alarms" tab="告警">
+                    <n-divider orientation="left" style="margin-top:0">ALARM_PROC 告警（{{ agvParseResult.alarms.length }}）</n-divider>
+                    <n-data-table v-if="agvParseResult.alarms.length" size="small" :bordered="false" :scroll-x="900"
+                      :pagination="pageOpts(agvParseResult.alarms)"
+                      :columns="cols(agvParseResult.alarms, ['start_time','end_time','duration','m_type','s_type','grade','status_text','str'])"
+                      :data="agvParseResult.alarms" />
+                    <n-text v-else depth="3">无告警记录</n-text>
+                    <template v-if="agvParseResult.trig_events.length">
+                      <n-divider orientation="left">trig_event（{{ agvParseResult.trig_events.length }}）</n-divider>
+                      <n-data-table size="small" :bordered="false" :scroll-x="600"
+                        :pagination="pageOpts(agvParseResult.trig_events)"
+                        :columns="cols(agvParseResult.trig_events, ['time','m_type','s_type','code','trig'])"
+                        :data="agvParseResult.trig_events" />
+                    </template>
+                  </n-tab-pane>
+
+                  <!-- 状态 -->
+                  <n-tab-pane name="status" tab="状态">
+                    <n-divider orientation="left" style="margin-top:0">状态分布</n-divider>
+                    <n-data-table size="small" :bordered="false" :scroll-x="500"
+                      :columns="cols(agvParseResult.status.distribution, ['status_text','status','label','count'])"
+                      :data="agvParseResult.status.distribution" />
+                    <n-divider orientation="left">状态分段（{{ agvParseResult.status.segments.length }}）</n-divider>
+                    <n-data-table v-if="agvParseResult.status.segments.length" size="small" :bordered="false" :scroll-x="1300"
+                      :pagination="pageOpts(agvParseResult.status.segments)"
+                      :columns="cols(agvParseResult.status.segments, ['start_time','end_time','duration','status_text','status_label','tid','s_tid','code','lifter_status','start_x','start_y','start_theta','end_x','end_y','end_theta','soc_start','soc_end','max_abs_vel','count'])"
+                      :data="agvParseResult.status.segments" />
+                    <n-text v-else depth="3">无状态上报记录（Send up）</n-text>
+                  </n-tab-pane>
+
+                  <!-- 方案参数 -->
+                  <n-tab-pane name="schemes" tab="方案参数">
+                    <n-divider orientation="left" style="margin-top:0">精度方案（precs params）</n-divider>
+                    <n-data-table v-if="agvParseResult.schemes.precs_params.length" size="small" :bordered="false" :scroll-x="1100"
+                      :columns="cols(agvParseResult.schemes.precs_params, ['time','inway','outway','dir','rack_inway','rack_outway','rack_dir','put_inway','put_outway','lift_inway','lift_outway'])"
+                      :data="agvParseResult.schemes.precs_params" />
+                    <n-text v-else depth="3">无精度方案记录</n-text>
+
+                    <n-divider orientation="left">平台激光方案（set obs threshold / safe dist）</n-divider>
+                    <n-data-table v-if="agvParseResult.schemes.laser_plans.length" size="small" :bordered="false" :scroll-x="700"
+                      :columns="cols(agvParseResult.schemes.laser_plans, ['time','threshold','safe_dist','side_dec_dist'])"
+                      :data="agvParseResult.schemes.laser_plans" />
+                    <n-text v-else depth="3">无平台激光方案记录</n-text>
+
+                    <n-divider orientation="left">机器人激光方案输出（agv_obs_outp_log）</n-divider>
+                    <n-data-table v-if="agvParseResult.schemes.obs_outputs.length" size="small" :bordered="false" :scroll-x="1000"
+                      :pagination="pageOpts(agvParseResult.schemes.obs_outputs)"
+                      :columns="cols(agvParseResult.schemes.obs_outputs, ['time','agv_obs_outp_log','work_mode','b_mirco','b_main_disable','speed_limit','laser_sche','safe_dist','b_rot_sw','b_filter_pod_leg','recover_obs_dly'])"
+                      :data="agvParseResult.schemes.obs_outputs" />
+                    <n-text v-else depth="3">无激光方案输出记录</n-text>
+                  </n-tab-pane>
+
+                  <!-- PIO 信号（合并到统一解析结果中） -->
+                  <n-tab-pane name="pio" :tab="`PIO 信号（${agvParseResult.pio.groups.length}）`">
+                    <n-divider orientation="left" style="margin-top:0">PIO 位对比分析（agv_check_pio_input）</n-divider>
+                    <n-data-table v-if="agvParseResult.pio.groups.length"
+                      :columns="[
+                        { title: '#', key: 'index', width: 50, render: (_, i) => i + 1 },
+                        { title: '时间段', key: 'time', render: (r) => `${r.start_time} ~ ${r.end_time}` },
+                        { title: 'PIO Result', key: 'pio_result', width: 100, render: (r) => '0x' + r.pio_result.toString(16).toUpperCase() },
+                        { title: 'PIO Value', key: 'pio_value', width: 100, render: (r) => '0x' + r.pio_value.toString(16).toUpperCase() },
+                        { title: '合并行数', key: 'count', width: 80 },
+                        { title: '操作', key: 'actions', width: 80, render: (r) => h(NButton, { size: 'tiny', onClick: () => showPioDetail(r) }, { default: () => '详情' }) },
+                      ]"
+                      :data="agvParseResult.pio.groups" size="small" :bordered="false"
+                      :pagination="pageOpts(agvParseResult.pio.groups)" :scroll-x="620" />
+                    <n-text v-else depth="3">日志中未找到 PIO 信号记录</n-text>
+                  </n-tab-pane>
+
+                  <!-- 料箱机器人 CTU -->
+                  <n-tab-pane v-if="agvParseResult.ctu.has_data" name="ctu" tab="料箱 CTU">
+                    <n-tabs v-model:value="agvCtuTab" type="segment" size="small">
+                      <n-tab-pane name="task" tab="任务 / 流水">
+                        <template v-if="agvParseResult.ctu.move_reqs.length">
+                          <n-divider orientation="left" style="margin-top:0">平台移动请求（plat_move_req_v2）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1200"
+                            :columns="cols(agvParseResult.ctu.move_reqs, ['time','action_type','action_type_label','act','act_label','lift_height','shelf_height','shelf_depth','bin_type','ctnr_type','storage_floor','storage_dir','path_dir','pod_detect_type'])"
+                            :data="agvParseResult.ctu.move_reqs" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.act_sends.length">
+                          <n-divider orientation="left">任务分解动作下发（ctu_act_send）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1300"
+                            :columns="cols(agvParseResult.ctu.act_sends, ['time','act','act_label','seq','bin_height','bin_theta','bin_offset_low','bin_offset_h','ctnr_id','ctnr_length','width','height','sto_col','sto_row','align_type','b_cache_dock','res_scene','mode','ret','run','advance_tsk'])"
+                            :data="agvParseResult.ctu.act_sends" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.sm_posts.length">
+                          <n-divider orientation="left">动作发送确认（ctu_sm_post）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="600"
+                            :columns="cols(agvParseResult.ctu.sm_posts, ['time','task_seq','tid','sid','act','act_label'])"
+                            :data="agvParseResult.ctu.sm_posts" :pagination="pageOpts(agvParseResult.ctu.sm_posts)" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.decomps.length">
+                          <n-divider orientation="left">动作队列分解（CTU_SM act_queue，共 {{ agvParseResult.ctu.decomp_total }} 条）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="800"
+                            :columns="cols(agvParseResult.ctu.decomps, ['time','act','act_label','i','cmd','cmd_label','param','merge','work_type'])"
+                            :data="agvParseResult.ctu.decomps" :pagination="pageOpts(agvParseResult.ctu.decomps)" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.sm_states.length">
+                          <n-divider orientation="left">状态机跳转（ctu sm machine）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="800"
+                            :columns="cols(agvParseResult.ctu.sm_states, ['time','state','state_label','convert_state','convert_state_label','goto','in_loop'])"
+                            :data="agvParseResult.ctu.sm_states" :pagination="pageOpts(agvParseResult.ctu.sm_states)" />
+                        </template>
+                        <n-text v-if="!agvParseResult.ctu.move_reqs.length && !agvParseResult.ctu.act_sends.length && !agvParseResult.ctu.decomps.length && !agvParseResult.ctu.sm_states.length" depth="3">无 CTU 任务流水记录</n-text>
+                      </n-tab-pane>
+
+                      <n-tab-pane name="actions" tab="动作 / 校验">
+                        <template v-if="agvParseResult.ctu.exits.length">
+                          <n-divider orientation="left" style="margin-top:0">任务退出（ctu_run_exit）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="700"
+                            :columns="cols(agvParseResult.ctu.exits, ['time','code','label','ok'])"
+                            :data="agvParseResult.ctu.exits" :pagination="pageOpts(agvParseResult.ctu.exits)" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.actions.length">
+                          <n-divider orientation="left">动作执行（enter_ctu_run，共 {{ agvParseResult.ctu.action_total }} 条）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="700"
+                            :columns="cols(agvParseResult.ctu.actions, ['time','queue_idx','queue_num','cmd','cmd_label','param'])"
+                            :data="agvParseResult.ctu.actions" :pagination="pageOpts(agvParseResult.ctu.actions)" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.checks.length">
+                          <n-divider orientation="left">执行机构校验（ctu_sm_check_*）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1100"
+                            :columns="cols(agvParseResult.ctu.checks, ['label','name','act_cmd','count','first_time','last_time','ret','ret_counts','latest'])"
+                            :data="agvParseResult.ctu.checks" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.actuator_cmds.length">
+                          <n-divider orientation="left">控制命令下发（ctu ctrl tsk post，共 {{ agvParseResult.ctu.actuator_cmd_total }} 条）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="700"
+                            :columns="cols(agvParseResult.ctu.actuator_cmds, ['name','index','count','first_time','last_time'])"
+                            :data="agvParseResult.ctu.actuator_cmds" />
+                        </template>
+                        <n-text v-if="!agvParseResult.ctu.exits.length && !agvParseResult.ctu.actions.length && !agvParseResult.ctu.checks.length && !agvParseResult.ctu.actuator_cmds.length" depth="3">无动作/校验记录</n-text>
+                      </n-tab-pane>
+
+                      <n-tab-pane name="reco" tab="识别 / 举升">
+                        <template v-if="agvParseResult.ctu.params.reco_dock.length">
+                          <n-divider orientation="left" style="margin-top:0">识别对接参数（ctu_get_reco_dock_param）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1200"
+                            :columns="cols(agvParseResult.ctu.params.reco_dock)"
+                            :data="agvParseResult.ctu.params.reco_dock" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.params.reco_dock_code.length">
+                          <n-divider orientation="left">识别码/相机参数（code_info / cam_info）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1100"
+                            :columns="cols(agvParseResult.ctu.params.reco_dock_code, ['time','kind','index','code_main_type','code_main_type_label','code_sub_type','code_sub_type_label','code_size','edge_size','cam_main_type','cam_idx','wait_camera_update_time','data_update_cnt','data_update_interval'])"
+                            :data="agvParseResult.ctu.params.reco_dock_code" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.params.plate_calc.length">
+                          <n-divider orientation="left">伸缩参数计算（ctu_calc_plate_*）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1200"
+                            :columns="cols(agvParseResult.ctu.params.plate_calc)"
+                            :data="agvParseResult.ctu.params.plate_calc" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.params.lift_calc.length">
+                          <n-divider orientation="left">举升高度计算（ctu_calc_lift_updown_*）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1100"
+                            :columns="cols(agvParseResult.ctu.params.lift_calc)"
+                            :data="agvParseResult.ctu.params.lift_calc" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.params.lift_zero.length">
+                          <n-divider orientation="left">举升零位（target_height / lifter_zero_height）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="800"
+                            :columns="cols(agvParseResult.ctu.params.lift_zero)"
+                            :data="agvParseResult.ctu.params.lift_zero" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.reco_outputs.length">
+                          <n-divider orientation="left">相机识别结果（共 {{ agvParseResult.ctu.reco_output_total }} 条）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1200"
+                            :pagination="pageOpts(agvParseResult.ctu.reco_outputs)"
+                            :columns="cols(agvParseResult.ctu.reco_outputs)"
+                            :data="agvParseResult.ctu.reco_outputs" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.params.misc.length">
+                          <n-divider orientation="left">其他中间参数（MID_PARAM）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="900"
+                            :columns="cols(agvParseResult.ctu.params.misc, ['time','tag','raw'])"
+                            :data="agvParseResult.ctu.params.misc" :pagination="pageOpts(agvParseResult.ctu.params.misc)" />
+                        </template>
+                        <n-text v-if="!agvParseResult.ctu.params.reco_dock.length && !agvParseResult.ctu.params.plate_calc.length && !agvParseResult.ctu.params.lift_calc.length && !agvParseResult.ctu.params.lift_zero.length && !agvParseResult.ctu.reco_outputs.length" depth="3">无识别/举升记录</n-text>
+                      </n-tab-pane>
+
+                      <n-tab-pane name="config" tab="仓位 / 容器">
+                        <template v-if="agvParseResult.ctu.configs.bins.length">
+                          <n-divider orientation="left" style="margin-top:0">仓位配置（bin_load_cfg_xml_data）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1300"
+                            :columns="cols(agvParseResult.ctu.configs.bins, ['time','bin_type_code','name','bin_business_type','bin_loc_type','off','bin_l','bin_w','bin_h','code_type','code_type_label','sub_type','code_z_type','code_z_type_label','pos_x','pos_y','pos_z','size','low_offset','high_offset','bin_sway_key','grid'])"
+                            :data="agvParseResult.ctu.configs.bins" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.configs.ctnrs.length">
+                          <n-divider orientation="left">容器配置（ctnr_load_cfg_xml_data）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1300"
+                            :columns="cols(agvParseResult.ctu.configs.ctnrs, ['time','ctnr_type_code','name','ctnr_business_type','size_l','size_w','size_h','bot_size_l','bot_size_w','code_type','code_type_label','sub_type','loc','code_pos_x','code_pos_y','code_pos_z','size','ctnr_code_grid_size'])"
+                            :data="agvParseResult.ctu.configs.ctnrs" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.configs.bin_matches.length">
+                          <n-divider orientation="left">仓位类型匹配（search_bin_type_code）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="600"
+                            :columns="cols(agvParseResult.ctu.configs.bin_matches, ['time','found','type_code','match_idx','raw'])"
+                            :data="agvParseResult.ctu.configs.bin_matches" :pagination="pageOpts(agvParseResult.ctu.configs.bin_matches)" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.configs.ctnr_matches.length">
+                          <n-divider orientation="left">容器类型匹配（search_ctnr_type_code）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="600"
+                            :columns="cols(agvParseResult.ctu.configs.ctnr_matches, ['time','found','type_code','match_idx','raw'])"
+                            :data="agvParseResult.ctu.configs.ctnr_matches" :pagination="pageOpts(agvParseResult.ctu.configs.ctnr_matches)" />
+                        </template>
+                        <n-text v-if="!agvParseResult.ctu.configs.bins.length && !agvParseResult.ctu.configs.ctnrs.length && !agvParseResult.ctu.configs.bin_matches.length && !agvParseResult.ctu.configs.ctnr_matches.length" depth="3">无仓位/容器配置记录</n-text>
+                      </n-tab-pane>
+
+                      <n-tab-pane name="materials" tab="物料状态">
+                        <template v-if="agvParseResult.ctu.materials.clamp_states.length">
+                          <n-divider orientation="left" style="margin-top:0">执行机构料箱状态（ctu_check_clamp_material_state）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="800"
+                            :columns="cols(agvParseResult.ctu.materials.clamp_states, ['time','target_state','cur_state','check_method','check_mask','ret','wait_cnt'])"
+                            :data="agvParseResult.ctu.materials.clamp_states" :pagination="pageOpts(agvParseResult.ctu.materials.clamp_states)" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.materials.protrude_checks.length">
+                          <n-divider orientation="left">料箱突出检测（ctu_rt_storage_protrude_check）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="700"
+                            :columns="cols(agvParseResult.ctu.materials.protrude_checks, ['time','detail'])"
+                            :data="agvParseResult.ctu.materials.protrude_checks" :pagination="pageOpts(agvParseResult.ctu.materials.protrude_checks)" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.materials.storage_grids.length">
+                          <n-divider orientation="left">储格/料箱信息更新（storage_grid_exist）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="900"
+                            :columns="cols(agvParseResult.ctu.materials.storage_grids, ['time','storage_grid_exist','act_exist','act_material_id','material_exist_mask','material_info'])"
+                            :data="agvParseResult.ctu.materials.storage_grids" :pagination="pageOpts(agvParseResult.ctu.materials.storage_grids)" />
+                        </template>
+                        <n-text v-if="!agvParseResult.ctu.materials.clamp_states.length && !agvParseResult.ctu.materials.protrude_checks.length && !agvParseResult.ctu.materials.storage_grids.length" depth="3">无物料状态记录</n-text>
+                      </n-tab-pane>
+                    </n-tabs>
+                  </n-tab-pane>
+                </n-tabs>
               </div>
             </n-card>
           </n-tab-pane>
@@ -2042,6 +2524,27 @@ loadFileManager();
       </n-tab-pane>
     </n-tabs>
 
+    <!-- 时间线事件详情弹窗 -->
+    <n-modal v-model:show="timelineDetailModal" title="时间线事件详情" preset="card" style="width: min(640px, 94vw)">
+      <div v-if="timelineCurrentEvent">
+        <n-space size="small" style="margin-bottom:8px">
+          <n-tag size="small" :type="levelTagType(timelineCurrentEvent.level)">{{ levelLabel(timelineCurrentEvent.level) }}</n-tag>
+          <n-tag size="small">{{ timelineCurrentEvent.category_label }}</n-tag>
+          <n-tag size="small">{{ timelineCurrentEvent.title }}</n-tag>
+          <n-tag size="small" type="info">{{ timelineCurrentEvent.time }}</n-tag>
+          <n-tag v-if="timelineCurrentEvent.end_time" size="small">结束 {{ timelineCurrentEvent.end_time }}</n-tag>
+        </n-space>
+        <n-text depth="2" style="display:block;white-space:pre-wrap;word-break:break-all">{{ timelineCurrentEvent.summary }}</n-text>
+        <n-divider style="margin:10px 0" />
+        <div class="tl-detail-fields">
+          <div v-for="(f, i) in timelineCurrentEvent.fields" :key="i" class="tl-detail-row">
+            <span class="k">{{ f.label }}</span>
+            <span class="v">{{ fmtCell(f.value) }}</span>
+          </div>
+        </div>
+      </div>
+    </n-modal>
+
     <!-- PIO 详情弹窗 -->
     <n-modal v-model:show="pioDetailModal" title="PIO 位对比详情" preset="card" style="width: min(520px, 94vw)">
       <div v-if="pioCurrentGroup">
@@ -2131,6 +2634,36 @@ loadFileManager();
 }
 .pio-result, .wcs-result {
   margin-top: 8px;
+}
+.agv-parse-result {
+  margin-top: 8px;
+}
+.parse-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+.parse-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--n-border-color, #e0e0e0);
+  border-radius: 6px;
+  background: var(--n-color-embedded);
+  min-width: 0;
+}
+.parse-stat span {
+  font-size: 12px;
+  color: var(--n-text-color-3);
+}
+.parse-stat strong {
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-all;
+}
+.parse-latest {
+  margin-top: 4px;
 }
 .hover-bar {
   height: 28px;
@@ -2379,6 +2912,223 @@ loadFileManager();
 }
 .frame-act .act:hover {
   text-decoration: underline;
+}
+
+/* ── 时间线虚拟列表 ─────────────────────────────────────────── */
+.tl-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tl-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tl-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tl-filter-chip {
+  border: 1px solid var(--n-border-color, #ddd);
+  background: transparent;
+  color: var(--n-text-color-2);
+  border-radius: 14px;
+  padding: 2px 10px;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.tl-filter-chip:hover {
+  border-color: #2080f0;
+  color: #2080f0;
+}
+.tl-filter-chip.on {
+  background: var(--n-color-embedded);
+  border-color: #2080f0;
+  color: #2080f0;
+  font-weight: 600;
+}
+.tl-filter-chip.task.on { border-color: #2080f0; color: #2080f0; }
+.tl-filter-chip.alarm.on, .tl-filter-chip.issue.on { border-color: #d03050; color: #d03050; }
+.tl-filter-chip.status.on { border-color: #18a058; color: #18a058; }
+.tl-filter-chip.pio.on { border-color: #9254de; color: #9254de; }
+.tl-filter-chip.scheme.on { border-color: #f0a020; color: #f0a020; }
+.tl-filter-chip.ctu.on { border-color: #13a8a8; color: #13a8a8; }
+.tl-filter-chip.reco.on { border-color: #eb2f96; color: #eb2f96; }
+.tl-filter-chip.material.on { border-color: #8c8c8c; color: #8c8c8c; }
+.tl-list-wrap {
+  border: 1px solid var(--n-border-color, #e0e0e0);
+  border-radius: 8px;
+  padding: 4px 8px;
+  background: var(--n-color-embedded);
+}
+.tl-item {
+  height: 104px;
+  box-sizing: border-box;
+  display: flex;
+  gap: 8px;
+  padding: 6px 2px;
+  cursor: pointer;
+}
+.tl-time {
+  width: 76px;
+  flex-shrink: 0;
+  text-align: right;
+  padding-top: 8px;
+  font-family: Consolas, 'Courier New', monospace;
+}
+.tl-clock {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--n-text-color);
+}
+.tl-date {
+  font-size: 10px;
+  color: var(--n-text-color-3);
+  margin-top: 2px;
+}
+.tl-duration {
+  font-size: 10px;
+  color: var(--n-text-color-3);
+  margin-top: 3px;
+}
+.tl-axis {
+  position: relative;
+  width: 18px;
+  flex-shrink: 0;
+}
+.tl-axis::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--n-border-color, #e0e0e0);
+}
+.tl-dot {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  transform: translateX(-50%);
+  background: #2080f0;
+  box-shadow: 0 0 0 3px var(--n-color-embedded);
+  z-index: 1;
+}
+.tl-dot.task { background: #2080f0; }
+.tl-dot.alarm { background: #d03050; }
+.tl-dot.status { background: #18a058; }
+.tl-dot.pio { background: #9254de; }
+.tl-dot.scheme { background: #f0a020; }
+.tl-dot.ctu { background: #13a8a8; }
+.tl-dot.reco { background: #eb2f96; }
+.tl-dot.material { background: #8c8c8c; }
+.tl-dot.warning { background: #f0a020 !important; }
+.tl-dot.error { background: #d03050 !important; }
+.tl-dot.success { background: #18a058 !important; }
+.tl-card {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--n-border-color, #e0e0e0);
+  border-left: 3px solid #2080f0;
+  border-radius: 6px;
+  padding: 7px 10px;
+  background: var(--n-color, #fff);
+  overflow: hidden;
+  transition: box-shadow .15s, border-color .15s;
+}
+.tl-card:hover {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
+}
+.tl-card.task { border-left-color: #2080f0; }
+.tl-card.alarm { border-left-color: #d03050; }
+.tl-card.status { border-left-color: #18a058; }
+.tl-card.pio { border-left-color: #9254de; }
+.tl-card.scheme { border-left-color: #f0a020; }
+.tl-card.ctu { border-left-color: #13a8a8; }
+.tl-card.reco { border-left-color: #eb2f96; }
+.tl-card.material { border-left-color: #8c8c8c; }
+.tl-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.tl-cat {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--n-color-embedded);
+  color: var(--n-text-color-2);
+  flex-shrink: 0;
+}
+.tl-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--n-text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-level {
+  margin-left: auto;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  color: var(--n-text-color-3);
+  border: 1px solid var(--n-border-color, #e0e0e0);
+}
+.tl-level.warning { color: #f0a020; border-color: #f0a020; }
+.tl-level.error { color: #d03050; border-color: #d03050; }
+.tl-level.success { color: #18a058; border-color: #18a058; }
+.tl-summary {
+  font-size: 12px;
+  color: var(--n-text-color-2);
+  margin-top: 5px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+}
+.tl-detail-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.tl-detail-row {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.tl-detail-row .k {
+  width: 130px;
+  flex-shrink: 0;
+  color: var(--n-text-color-3);
+}
+.tl-detail-row .v {
+  flex: 1;
+  color: var(--n-text-color);
+  word-break: break-all;
+  white-space: pre-wrap;
 }
 
 /* ── 移动端适配 ─────────────────────────────────────────────── */

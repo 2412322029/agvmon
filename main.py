@@ -166,6 +166,11 @@ def main():
         help="解析pio日志，可选值: print(直接打印), browse(分页浏览)",
     )
     tools_agvlog_parser.add_argument(
+        "--parse",
+        action="store_true",
+        help="通用 AGV 日志解析（潜伏/料箱，包含 PIO 信号分析）",
+    )
+    tools_agvlog_parser.add_argument(
         "--download",
         action="store",
         help="下载文件，后面指定要下载的文件路径，--files 指定文件名",
@@ -462,7 +467,21 @@ def main():
                 print_merged_info,
             )
 
-            if args.pio:
+            if args.parse:
+                input_val = args.ip_or_carid
+                if args.files:
+                    files = asyncio.run(
+                        download_agv_logs(input_val, filenames=args.files)
+                    )
+                else:
+                    files = asyncio.run(
+                        download_agv_logs(input_val, new_count=args.count)
+                    )
+                from util.logs.agv_parse import parse_agv_log_files, format_report_text
+
+                report = parse_agv_log_files(files)
+                print(format_report_text(report))
+            elif args.pio:
                 input_val = args.ip_or_carid
                 if args.files:
                     files = asyncio.run(
