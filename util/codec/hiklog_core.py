@@ -104,19 +104,19 @@ class ChunkStream:
             out.extend(b)
         return bytes(out)
 
-    def read_remaining(self) -> bytes:
-        """读取当前缓冲剩余部分以及之后所有解压块。"""
-        parts: list[bytes] = []
+    def read_remaining(self) -> bytearray:
+        """读取当前缓冲剩余部分以及之后所有解压块（返回 bytearray 避免拼接时整份复制）。"""
+        out = bytearray()
         if self._avail() > 0:
-            parts.append(bytes(self._buf[self._off:]))
+            out.extend(self._buf[self._off:])
         self._buf.clear()
         self._off = 0
         while self._pull():
             if self._avail() > 0:
-                parts.append(bytes(self._buf[self._off:]))
+                out.extend(self._buf[self._off:])
                 self._buf.clear()
                 self._off = 0
-        return b"".join(parts)
+        return out
 
 
 # --------------------------------------------------------------------------- #

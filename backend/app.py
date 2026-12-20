@@ -44,6 +44,7 @@ from backend.api.webshell import shell_router, websocket_shell_endpoint, websock
 from backend.api.websocket import websocket_robot_status_endpoint
 from util.core.config import cfg
 from util.core.realtime_keys import project_tag
+from util.core.sysmon import mark_log_activity
 
 # 创建FastAPI应用
 app = FastAPI(
@@ -62,6 +63,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    mark_log_activity(request.url.path)
     # 调用下一个中间件或路由处理函数
     response = await call_next(request)
     # 添加安全头

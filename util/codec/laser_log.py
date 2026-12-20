@@ -217,7 +217,7 @@ def _schema_roles(schemas: dict[int, Schema]) -> dict[str, int | None]:
     return roles
 
 
-def _load_hiklog(path: Path) -> tuple[dict, bytes]:
+def _load_hiklog(path: Path, with_blob: bool = True) -> tuple[dict, bytes]:
     frame_sensor_ts: list[int | None] = []
     frame_local_ts: list[int | None] = []
     frame_beams: list[np.ndarray] = []
@@ -416,7 +416,7 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
         "bounds": bounds,
         "blob_layout": "times f32[n] + poses f32[n,3] + beams u16[n,beams]",
     }
-    blob = _pack_blob(rel_times, poses, beams)
+    blob = _pack_blob(rel_times, poses, beams) if with_blob else b""
     return meta, blob
 
 
@@ -466,7 +466,7 @@ def _slm_wall_start(path: Path, hdr_text: str) -> float:
     return path.stat().st_mtime * 1000.0
 
 
-def _load_slm(path: Path) -> tuple[dict, bytes]:
+def _load_slm(path: Path, with_blob: bool = True) -> tuple[dict, bytes]:
     # 先读 JSON 配置头
     raw_head = bytearray()
     mark_pos = -1
@@ -588,7 +588,7 @@ def _load_slm(path: Path) -> tuple[dict, bytes]:
         "blob_layout": "times f32[n] + poses f32[n,3] + beams u16[n,beams]",
         "note": "SLM 日志不含世界位姿，回放时以机器人/激光为中心显示",
     }
-    blob = _pack_blob(rel_times, poses, beams)
+    blob = _pack_blob(rel_times, poses, beams) if with_blob else b""
     return meta, blob
 
 
@@ -596,10 +596,10 @@ def _load_slm(path: Path) -> tuple[dict, bytes]:
 # 统一入口
 # --------------------------------------------------------------------------- #
 
-def load_laser_log(path: str | Path) -> tuple[dict, bytes]:
-    """解析日志并返回 ``(meta, blob)``。"""
+def load_laser_log(path: str | Path, *, with_blob: bool = True) -> tuple[dict, bytes]:
+    """解析日志并返回 ``(meta, blob)``；只要元信息时传 ``with_blob=False``。"""
     p = Path(path)
     kind = detect_type(p)
     if kind == "hiklog":
-        return _load_hiklog(p)
-    return _load_slm(p)
+        return _load_hiklog(p, with_blob=with_blob)
+    return _load_slm(p, with_blob=with_blob)

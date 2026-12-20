@@ -477,3 +477,178 @@ def service_components(rss_bytes: int = 0, limit: int = 4) -> list[dict]:
         if item["key"] in ("other_python", "runtime") or item["bytes"] >= 65536
     ]
     return top[: max(1, limit)]
+
+
+# --------------------------------------------------------------------------- #
+# 日志分析缓存与内存归还
+# --------------------------------------------------------------------------- #
+
+_LOG_ACTIVITY_PREFIXES = (
+    "/api/log_parser",
+    "/api/rcd",
+    "/api/evt_sens",
+    "/api/hk",
+    "/api/wpa",
+)
+_LOG_MEMORY = {"last_activity": 0.0, "last_trim": 0.0}
+DEFAULT_LOG_CACHE_IDLE_SECONDS = 180.0
+
+
+def log_cache_idle_seconds() -> float:
+    """日志缓存空闲回收阈值（秒），配置项 log_cache_idle_seconds；<=0 表示关闭自动回收。"""
+    try:
+        from util.core.config import cfg
+
+        raw = cfg.get("log_cache_idle_seconds")
+        if raw is None or raw == "":
+            return DEFAULT_LOG_CACHE_IDLE_SECONDS
+        return float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_LOG_CACHE_IDLE_SECONDS
+    except Exception:
+        return DEFAULT_LOG_CACHE_IDLE_SECONDS
+
+
+def ensure_log_cache_setting() -> bool:
+    """老配置缺少 log_cache_idle_seconds 时补默认值，让设置页可以直接改。"""
+    try:
+        from util.core.config import cfg
+
+        if cfg.get("log_cache_idle_seconds") is not None:
+            return False
+        cfg.set("log_cache_idle_seconds", int(DEFAULT_LOG_CACHE_IDLE_SECONDS))
+        cfg.save()
+        cfg.reload()
+        return True
+    except Exception:
+        return False
+
+
+def mark_log_activity(path: str) -> None:
+    """记录日志分析相关请求，供空闲回收任务判断是否仍在用。"""
+    if path and path.startswith(_LOG_ACTIVITY_PREFIXES):
+        _LOG_MEMORY["last_activity"] = time.monotonic()
+
+
+def _release_log_caches() -> bool:
+    """清空日志解析结果缓存；下次打开会重新解析，用时间换内存。"""
+    released = False
+
+    try:
+        from backend.api import evt_sens
+
+        with evt_sens._lock:
+            if evt_sens._cache or evt_sens._cache_sizes or evt_sens._laser_blob_cache:
+                evt_sens._cache.clear()
+                evt_sens._cache_sizes.clear()
+                evt_sens._laser_blob_cache.clear()
+                released = True
+    except Exception:
+        pass
+
+    try:
+        from backend.api import rcd_log as rcd_api
+
+        if rcd_api._handles:
+            rcd_api._handles.clear()
+            released = True
+    except Exception:
+        pass
+
+    try:
+        from backend.api import hk_map
+
+        if hk_map._handles:
+            for handle in list(hk_map._handles.values()):
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+            hk_map._handles.clear()
+            released = True
+        if hk_map._laser_handles:
+            hk_map._laser_handles.clear()
+            released = True
+    except Exception:
+        pass
+
+    try:
+        from backend.api import wpa_log
+
+        with wpa_log._lock:
+            if wpa_log._cache:
+                wpa_log._cache.clear()
+                released = True
+    except Exception:
+        pass
+
+    try:
+        from util.codec import evt_log, rcd_mapping
+
+        for mod, names in (
+            (rcd_mapping, ("_MAPPING", "_APP_CONFIG", "_TITLE_TRANSLATIONS", "_CONTROL_CHART", "_DIGIT_MEAN", "_WARNINGS")),
+            (evt_log, ("_WARNINGS", "_EMBEDDED")),
+        ):
+            for name in names:
+                if getattr(mod, name, None) is not None:
+                    setattr(mod, name, None)
+                    released = True
+    except Exception:
+        pass
+
+    return released
+
+
+def trim_process_memory() -> None:
+    """回收已释放的堆内存，并归还操作系统工作集。"""
+    gc.collect()
+    gc.collect()
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+            psapi.EmptyWorkingSet.restype = wintypes.BOOL
+            psapi.EmptyWorkingSet(kernel32.GetCurrentProcess())
+        except Exception:
+            pass
+    elif sys.platform.startswith("linux"):
+        try:
+            import ctypes
+
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim(0)
+        except Exception:
+            pass
+
+
+def release_log_memory() -> dict:
+    """清空日志分析缓存并立即释放内存；可在离开日志页或空闲时调用。"""
+    released = _release_log_caches()
+    trim_process_memory()
+    _LOG_MEMORY["last_trim"] = time.monotonic()
+    _COMPONENT_CACHE["data"] = None
+    return {"released": released}
+
+
+def maybe_release_idle_log_memory(idle_seconds: float | None = None) -> bool:
+    """日志分析请求空闲超过阈值（默认读取配置，默认 180 秒）后，自动清缓存并归还内存。"""
+    if idle_seconds is None:
+        idle_seconds = log_cache_idle_seconds()
+    try:
+        idle_seconds = float(idle_seconds)
+    except (TypeError, ValueError):
+        idle_seconds = DEFAULT_LOG_CACHE_IDLE_SECONDS
+    if idle_seconds <= 0:
+        return False
+    last = _LOG_MEMORY["last_activity"]
+    if last <= _LOG_MEMORY["last_trim"]:
+        return False
+    if time.monotonic() - last < idle_seconds:
+        return False
+    release_log_memory()
+    return True

@@ -127,9 +127,37 @@ const selectedRobotPaused = computed(() => {
   const robot = selectedRobot.value
   if (!robot) return false
   if (Number(robot.status_code ?? robot.statusCode) === 5) return true
-  if (robot.stop !== undefined) return Boolean(robot.stop)
+  if (robot.stop !== undefined && robot.stop !== null) return Boolean(robot.stop)
   return String(robot.status || '').includes('暂停')
 })
+function applyPauseLocal(amrCode, stop) {
+  const id = String(amrCode ?? '')
+  const target = robotData.value.find((item) => String(item.RobotId ?? item.id) === id)
+  if (!target) return
+  const code = Number(target.status_code ?? target.statusCode)
+  if (stop) {
+    if (code !== 5) {
+      target.prevPauseStatusCode = target.status_code
+      target.prevPauseStatus = target.status
+      target.status_code = 5
+      target.status = '机器人暂停'
+    }
+  } else if (code === 5) {
+    target.status_code = target.prevPauseStatusCode ?? 0
+    if (String(target.status || '').includes('暂停')) {
+      target.status = target.prevPauseStatus ?? ''
+    }
+  }
+  target.stop = Boolean(stop)
+  target.display_status = stop ? '暂停' : target.display_status === '暂停' ? '正常' : target.display_status
+  target.status_color = stop ? 'warning' : target.status_color === 'warning' ? 'success' : target.status_color
+  if (selectedRobot.value && String(selectedRobot.value.RobotId ?? selectedRobot.value.id) === id) {
+    selectedRobot.value = target
+  }
+}
+function onRobotControlChanged({ amrCode, stop } = {}) {
+  applyPauseLocal(amrCode, stop)
+}
 // 只有 LMR 潜伏机器人支持举升/下降
 const selectedRobotIsLmr = computed(() => isLmrRobot(selectedRobot.value, amrTypes.value))
 const selectedPathCount = computed(() => {
@@ -625,7 +653,7 @@ const connectWebSocket = () => {
             statusColor = 'error'
           }
           // 暂停状态判断
-          else if (item.stop) {
+          else if (item.stop || Number(item.status_code) === 5) {
             displayStatus = '暂停'
             statusColor = 'warning'
           }
@@ -796,6 +824,7 @@ const stopagv = async (agvcode = "", stop = false, mapcode = "") => {
   const data = await response.json()
 
   if (data.code == 0) {
+    applyPauseLocal(agvcode, stop)
     message.success(data.message || (stop ? '已暂停' : '已继续'))
   } else {
     message.error(data.message || '操作失败')
@@ -1509,7 +1538,7 @@ const confirmFreeagv = () => {
     </n-modal>
 
     <!-- AMR 信息 / 暂停继续 -->
-    <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" />
+    <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" @changed="onRobotControlChanged" />
 
     <!-- 切换地图 -->
     <NModal v-model:show="showMapSwitchModal" preset="card" title="切换地图"

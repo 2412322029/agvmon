@@ -1100,6 +1100,7 @@ async function resetBg() {
 // ── 字段元数据 ──────────────────────────────────────────────
 const FIELD_META = {
   'log_level': { label: '日志级别', desc: 'Python logging 输出等级', hint: 'DEBUG / INFO / WARNING / ERROR' },
+  'log_cache_idle_seconds': { label: '日志缓存空闲回收(秒)', desc: '日志分析相关请求空闲超过该秒数后，自动清空 RCD/EVT/SENS/HK/WPA 等解析缓存并归还工作集；设为 0 或负数可关闭自动回收', hint: '默认 180，建议 60 - 300' },
   'zmq_auto': { label: '实时数据自动启停', desc: '有 WebSocket 连接时自动启动当前配置的实时数据源，无连接超时后自动停止' },
   'zmq_auto_kill_timedelta': { label: '自动停止延迟', desc: '所有 WebSocket 断开后等待此分钟数，再终止实时数据进程' },
   'realtime.source': { label: '实时数据源', desc: 'EXMQ 走 MQTT；UDP 直接接收 RCS 监控流（封锁区/机器人状态，无需 MQTT 账号）；ZeroMQ 仅用于兼容旧 3.x 系统', hint: 'exmq / udp / zeromq' },
@@ -1400,6 +1401,7 @@ const FIELD_ORDER = {
   'redis.db': 42,
 
   'log_level': 50,
+  'log_cache_idle_seconds': 55,
   'agvlog.parser': 60,
 
   'update.update_url': 70,

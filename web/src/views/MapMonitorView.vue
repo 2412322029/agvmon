@@ -11,7 +11,7 @@
 import {
   NAlert, NButton, NCard, NModal, NSelect, NSpace, NSpin, NSwitch, NTag, NText, useDialog, useMessage,
 } from 'naive-ui'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, inject, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import RobotInfoModal from '../components/RobotInfoModal.vue'
 import {
   distanceToPolyline, formatMeters, makeGroundCode, RCS4_GROUND_PAD,
@@ -215,13 +215,56 @@ const controlLoading = ref('')
 const actionBusy = computed(
   () => Boolean(controlLoading.value) || moveLoading.value || cancelTaskLoading.value,
 )
-const selectedPaused = computed(() => {
-  const robot = selectedRobot.value
+function isRobotPaused(robot) {
   if (!robot) return false
-  if (Number(robot.statusCode) === 5) return true
-  if (robot.stop !== undefined) return Boolean(robot.stop)
+  if (Number(robot.statusCode ?? robot.status_code) === 5) return true
+  if (robot.stop !== undefined && robot.stop !== null) return Boolean(robot.stop)
   return String(robot.status || '').includes('暂停')
-})
+}
+const selectedPaused = computed(() => isRobotPaused(selectedRobot.value))
+// 控制接口返回后先本地生效，避免等下一次状态推送；实时状态确认后自动清除
+const pauseOverrides = new Map()
+const PAUSE_OVERRIDE_MS = 8000
+function applyPauseFields(robot, stop) {
+  if (!robot) return
+  const code = Number(robot.statusCode ?? robot.status_code)
+  if (typeof robot.statusCode !== 'undefined') {
+    if (stop) {
+      if (code !== 5) {
+        robot.prevPauseStatusCode = robot.statusCode
+        robot.prevPauseStatus = robot.status
+        robot.statusCode = 5
+        robot.status = '机器人暂停'
+      }
+    } else if (code === 5) {
+      robot.statusCode = robot.prevPauseStatusCode ?? 0
+      if (String(robot.status || '').includes('暂停')) {
+        robot.status = robot.prevPauseStatus ?? ''
+      }
+    }
+  }
+  robot.stop = Boolean(stop)
+  scheduleDraw()
+}
+function setPauseOverride(robot, stop) {
+  if (!robot) return
+  pauseOverrides.set(robot.id, { stop: Boolean(stop), at: Date.now() })
+  applyPauseFields(robot, stop)
+}
+function reconcilePauseOverride(robot) {
+  const override = pauseOverrides.get(robot.id)
+  if (!override) return
+  const actualPaused = isRobotPaused(robot)
+  if (actualPaused === override.stop || Date.now() - override.at > PAUSE_OVERRIDE_MS) {
+    pauseOverrides.delete(robot.id)
+    return
+  }
+  applyPauseFields(robot, override.stop)
+}
+function onRobotControlChanged({ amrCode, stop } = {}) {
+  const robot = robotById.get(String(amrCode ?? ''))
+  if (robot) setPauseOverride(robot, stop)
+}
 async function pauseSelected(stop) {
   const robot = selectedRobot.value
   if (!robot || controlLoading.value) return
@@ -238,6 +281,7 @@ async function pauseSelected(stop) {
     })
     const data = await resp.json()
     if (data?.code === 0 || data?.success) {
+      setPauseOverride(robot, stop)
       message.success(data.message || (stop ? '已暂停' : '已继续'))
     } else {
       message.error(data?.message || '操作失败')
@@ -487,7 +531,7 @@ function shouldDrawElement(node) {
 
 function robotColor(robot) {
   if (robot.abnormal) return '#ef4444'
-  if (robot.stop) return '#f59e0b'
+  if (isRobotPaused(robot)) return '#f59e0b'
   if (robot.remove) return '#a855f7'
   if (robot.online === false) return '#94a3b8'
   return '#22c55e'
@@ -620,7 +664,7 @@ function robotImageFile(robot) {
 
 function robotBadgeFile(robot) {
   if (robot.remove) return ROBOT_BADGES.exclude
-  if (robot.stop) return ROBOT_BADGES.stop
+  if (isRobotPaused(robot)) return ROBOT_BADGES.stop
   if (Number(robot.statusCode) === 7) return ROBOT_BADGES.charging
   return ''
 }
@@ -1328,16 +1372,35 @@ function applyFullRobots(list) {
     const existing = robotById.get(robot.id)
     if (existing) {
       Object.assign(existing, robot)
+      reconcilePauseOverride(existing)
       next.push(existing)
     } else {
       next.push(robot)
     }
   }
-  robotById.clear()
-  for (const robot of next) robotById.set(robot.id, robot)
   robots.value = next
+  // 机器人对象必须通过响应式代理读写，否则按钮/状态栏不会随推送刷新
+  robotById.clear()
+  for (const robot of robots.value) robotById.set(robot.id, robot)
   scheduleDraw()
   maybeAutoFitRobots()
+}
+
+// 详情面板/弹窗只需要这些来自原始推送的标量字段，避免整份 payload
+// （含 paths / taskinfo / block_cell 等大对象）被长期持有
+const RAW_ROBOT_FIELDS = [
+  'task_uuid', 'amr_name', 'ip', 'battery_voltage', 'battery_temp', 'battery_capacity',
+  'tgt_x', 'tgt_y', 'tgtX', 'tgtY', 'tgt_height', 'tgt_distance', 'height', 'weight',
+  'actuator_index', 'congestion_root_amr_id', 'congestion_leaf_amr_count',
+  'union_bind_robot_id', 'union_bind_robot_status', 'stay', 'shutdown_status', 'lmr_info',
+]
+
+function slimRawPayload(payload) {
+  const raw = {}
+  for (const key of RAW_ROBOT_FIELDS) {
+    if (payload[key] !== undefined) raw[key] = payload[key]
+  }
+  return markRaw(raw)
 }
 
 function normalizeRobot(key, payload) {
@@ -1363,26 +1426,26 @@ function normalizeRobot(key, payload) {
     amrCategory: String(payload.amr_category ?? payload.amrCategory ?? ''),
     amrType: String(payload.amr_type ?? payload.amrType ?? ''),
     amrTypeName: String(payload.amr_type_name ?? payload.amrTypeName ?? ''),
-    pod: payload.pod && typeof payload.pod === 'object' ? payload.pod : {},
+    pod: markRaw(payload.pod && typeof payload.pod === 'object' ? payload.pod : {}),
     loadStatus: Number(payload.load_status ?? payload.loadStatus) || 0,
     rollerStatusCode: Number(payload.roller_status_code ?? payload.rollerStatusCode) || 0,
     status: payload.status ?? '',
     statusCode: payload.status_code,
     abnormal: Boolean(payload.abnormal),
-    alarm: normalizeRobotAlarm(payload.alarm),
+    alarm: markRaw(normalizeRobotAlarm(payload.alarm)),
     stop: Boolean(payload.stop),
     stay: Boolean(payload.stay),
     remove: Boolean(payload.remove),
     online,
     taskUuid: String(payload.task_uuid ?? payload.taskUuid ?? '').trim(),
     taskinfo:
-      payload.taskinfo && typeof payload.taskinfo === 'object' ? payload.taskinfo : null,
+      payload.taskinfo && typeof payload.taskinfo === 'object' ? markRaw(payload.taskinfo) : null,
     blockCell:
-      payload.block_cell && typeof payload.block_cell === 'object' ? payload.block_cell : null,
+      payload.block_cell && typeof payload.block_cell === 'object' ? markRaw(payload.block_cell) : null,
     time: Number(payload.time) || 0,
     receivedAt: Number(payload.received_at) || 0,
-    path: extractPath(payload.paths ?? payload.Paths ?? payload.path ?? payload.Path),
-    raw: payload,
+    path: markRaw(extractPath(payload.paths ?? payload.Paths ?? payload.path ?? payload.Path)),
+    raw: slimRawPayload(payload),
   }
 }
 
@@ -1598,7 +1661,7 @@ function drawRobots(ctx) {
       ctx.restore()
     }
 
-    // 暂停 / 排除 / 充电：在车体右上角叠加状态小图标
+    // 暂停 / 排除 / 充电：状态小图标叠加在车体图标中间
     const badgeFile = robotBadgeFile(robot)
     if (badgeFile) {
       const badge = loadRobotIcon(badgeFile)
@@ -1608,8 +1671,8 @@ function drawRobots(ctx) {
         ctx.globalAlpha = robot.online === false ? 0.7 : 1
         ctx.drawImage(
           badge,
-          p.x + radius * 0.75 - badgeSize / 2,
-          p.y - radius * 0.9 - badgeSize / 2,
+          p.x - badgeSize / 2,
+          p.y - badgeSize / 2,
           badgeSize,
           badgeSize,
         )
@@ -3168,7 +3231,7 @@ onBeforeUnmount(() => {
     </NCard>
 
     <!-- AMR 信息 / 暂停继续 -->
-    <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" />
+    <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" @changed="onRobotControlChanged" />
 
     <NModal
       v-model:show="settingsShow"

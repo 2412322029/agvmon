@@ -28,6 +28,7 @@ import json
 import math
 import struct
 import threading
+from array import array
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -117,9 +118,9 @@ class RcdLog:
         self.truncated_tail = False
         self.tail_incomplete_record = False
 
-        self._stream = b""
+        self._stream: bytes | bytearray = b""
         self._rec_ids = np.empty(0, dtype=np.uint16)
-        self._rec_offsets = np.empty(0, dtype=np.int64)
+        self._rec_offsets = np.empty(0, dtype=np.uint32)
         self._times = np.empty(0, dtype=np.float64)
         self._topic_idx: dict[int, np.ndarray] = {}
         self._schema_counts: np.ndarray | None = None
@@ -1835,11 +1836,13 @@ def load(path: str | Path) -> RcdLog:
     log._stream = data
 
     # 解析连续数据流：a5 5a | u16 topic_id | payload
-    ids: list[int] = []
-    offsets: list[int] = []
+    # 用紧凑 array 累积，避免几十万条记录各占一个 Python int 造成内存峰值
     view = memoryview(log._stream)
-    pos = 0
     n_stream = len(log._stream)
+    use_u32 = n_stream <= 0xFFFFFFFF
+    ids = array("H")
+    offsets = array("I" if use_u32 else "Q")
+    pos = 0
     while pos + 4 <= n_stream:
         if view[pos:pos + 2] != INNER_MAGIC:
             break
@@ -1854,8 +1857,8 @@ def load(path: str | Path) -> RcdLog:
         offsets.append(pos + 4)
         pos += 4 + schema.size
     log.stream_unused = n_stream - pos
-    log._rec_ids = np.asarray(ids, dtype=np.uint16)
-    log._rec_offsets = np.asarray(offsets, dtype=np.int64)
+    log._rec_ids = np.frombuffer(ids, dtype=np.uint16)
+    log._rec_offsets = np.frombuffer(offsets, dtype=np.uint32 if use_u32 else np.uint64)
 
     # 时间轴：time topic (Q ts, 毫秒)
     time_schema = next(
@@ -1870,12 +1873,12 @@ def load(path: str | Path) -> RcdLog:
             pl = log.payload_at(ii, time_schema)
             if len(pl) >= 8:
                 ts_raw[ii] = struct.unpack_from("<Q", pl, 0)[0]
-        filled = np.maximum.accumulate(ts_raw)
-        first = next((int(v) for v in filled if v >= 0), None)
+        np.maximum.accumulate(ts_raw, out=ts_raw)
+        first = next((int(v) for v in ts_raw if v >= 0), None)
         if first is not None:
             times = np.zeros(n, dtype=np.float64)
-            valid = filled >= 0
-            times[valid] = (filled[valid] - first) / 1000.0
+            valid = ts_raw >= 0
+            times[valid] = (ts_raw[valid] - first) / 1000.0
             log._times = times
             stamps = ts_raw[ts_raw >= 0]
             log.time_start_ms = int(stamps[0]) if len(stamps) else None

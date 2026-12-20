@@ -2,6 +2,8 @@ log_level = "INFO"
 zmq_auto_kill_timedelta = 5
 zmq_auto = false
 test = false
+# 日志分析相关请求空闲多少秒后清理解析缓存并归还内存；<= 0 表示关闭自动回收
+log_cache_idle_seconds = 180
 
 # 项目标识：每个项目在 projects/<id>/config.toml 保存完整配置。
 # 切换项目会用目标项目的配置替换当前 config.toml；initialized 由首次引导写入。

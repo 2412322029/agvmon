@@ -111,6 +111,21 @@ async def _broadcast_gossip_state():
             pass
 
 
+async def _trim_idle_log_memory():
+    """日志分析空闲后清空解析缓存并归还内存，避免解析过的大日志一直占着。"""
+    from util.core import sysmon
+
+    while True:
+        try:
+            await asyncio.sleep(10)
+            if await asyncio.to_thread(sysmon.maybe_release_idle_log_memory):
+                logger.info("日志分析已空闲，已清理解析缓存并归还内存")
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning("清理日志分析缓存失败: %s", exc)
+
+
 def _cleanup_legacy_realtime():
     """升级到项目 id 前缀后，停掉旧版本按 RCS 地址记录的实时进程并清快照。"""
     try:
@@ -197,6 +212,14 @@ def setup_startup_event(app: FastAPI):
         except Exception:
             logging.getLogger("agvmon.startup").exception("迁移封锁区缓存失败")
 
+        try:
+            from util.core.sysmon import ensure_log_cache_setting
+
+            if ensure_log_cache_setting():
+                logging.getLogger("agvmon.startup").info("已补充日志缓存回收配置 log_cache_idle_seconds")
+        except Exception:
+            logging.getLogger("agvmon.startup").exception("补充日志缓存回收配置失败，仍使用内置默认 180 秒")
+
         # 启动广播任务（每次循环按当前项目 id 读取，切换项目后无需重启也能用新前缀）
         _background_tasks.clear()
         task = _track_task(asyncio.create_task(broadcast_robot_status()))
@@ -234,6 +257,9 @@ def setup_startup_event(app: FastAPI):
 
         state_task = _track_task(asyncio.create_task(_broadcast_gossip_state()))
         state_task.set_name("gossip-state-broadcast")
+
+        trim_task = _track_task(asyncio.create_task(_trim_idle_log_memory()))
+        trim_task.set_name("idle-log-memory-trim")
 
     @app.on_event("shutdown")
     async def shutdown_event():

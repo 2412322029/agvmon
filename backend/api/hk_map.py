@@ -360,6 +360,10 @@ def _sample_bit_layer(raw_member: bytes, priv: dict, scale: int) -> np.ndarray:
 # 包句柄与缓存
 # --------------------------------------------------------------------------- #
 
+_MAX_IMAGE_CACHE_ENTRIES = 12
+_MAX_IMAGE_CACHE_BYTES = 20 << 20
+
+
 class _Handle:
     def __init__(self, file_id: str, path: Path):
         self.id = file_id
@@ -374,7 +378,8 @@ class _Handle:
         self._pic_info: hk.PicInfo | None = None
         self._scan: dict | None = None
         self._replay: tuple[dict, bytes] | None = None
-        self._images: dict[tuple[str, int], bytes] = {}
+        self._images: "OrderedDict[tuple[str, int], bytes]" = OrderedDict()
+        self._image_bytes = 0
         self._info: dict | None = None
         self._vectors: dict | None = None
 
@@ -386,6 +391,34 @@ class _Handle:
                 except Exception:
                     pass
                 self._zip = None
+            self._images.clear()
+            self._image_bytes = 0
+            self._replay = None
+            self._scan = None
+            self._hkk = None
+            self._meta.clear()
+            self._info = None
+            self._vectors = None
+            self._pic_info = None
+            self._hka_header = None
+
+    def _cached_image(self, key: tuple[str, int]) -> bytes | None:
+        data = self._images.get(key)
+        if data is not None:
+            self._images.move_to_end(key)
+        return data
+
+    def _store_image(self, key: tuple[str, int], data: bytes) -> None:
+        old = self._images.pop(key, None)
+        if old is not None:
+            self._image_bytes -= len(old)
+        self._images[key] = data
+        self._image_bytes += len(data)
+        while len(self._images) > _MAX_IMAGE_CACHE_ENTRIES or (
+            len(self._images) > 1 and self._image_bytes > _MAX_IMAGE_CACHE_BYTES
+        ):
+            _, dropped = self._images.popitem(last=False)
+            self._image_bytes -= len(dropped)
 
     # ---- ZIP 读取 ---------------------------------------------------------
     def _ensure_zip(self) -> zipfile.ZipFile:
@@ -637,21 +670,21 @@ class _Handle:
         if layer not in _IMAGE_LAYERS:
             raise ValueError(f"未知图层 {layer!r}，可选：{', '.join(_IMAGE_LAYERS)}")
         key = (layer, scale)
-        cached = self._images.get(key)
+        cached = self._cached_image(key)
         if cached is not None:
             return cached
         with self.lock:
-            cached = self._images.get(key)
+            cached = self._cached_image(key)
             if cached is not None:
                 return cached
             self.info()
             if layer in _HKA_LAYERS:
                 self._render_all_hka(scale)
             elif layer == "base":
-                self._images[key] = self._render_hkb(scale)
+                self._store_image(key, self._render_hkb(scale))
             elif layer == "lmap":
-                self._images[key] = self._render_lmap(scale)
-            return self._images[key]
+                self._store_image(key, self._render_lmap(scale))
+            return self._cached_image(key) or b""
 
     def _base_dims(self) -> tuple[int, int]:
         meta = self.meta(".hkb") if self.has(".hkb") else self.meta(".lmap")
@@ -733,9 +766,9 @@ class _Handle:
 
         want = {l for l, _ in remaining}
         if "hka_cost" in want:
-            self._images[("hka_cost", scale)] = _png_bytes(
+            self._store_image(("hka_cost", scale), _png_bytes(
                 _COST_LUT[(sub & 0xFF).astype(np.uint8)]
-            )
+            ))
         if "hka_flags" in want:
             r = np.zeros(sub.shape, dtype=np.uint16)
             g = np.zeros(sub.shape, dtype=np.uint16)
@@ -752,7 +785,7 @@ class _Handle:
             rgba[..., 1] = np.minimum(g, 255)
             rgba[..., 2] = np.minimum(b, 255)
             rgba[hit, 3] = 170
-            self._images[("hka_flags", scale)] = _png_bytes(rgba)
+            self._store_image(("hka_flags", scale), _png_bytes(rgba))
         for layer in _FLAG_BITS:
             if layer not in want:
                 continue
@@ -760,7 +793,7 @@ class _Handle:
             hit = (sub & bit) != 0
             rgba = np.zeros((*sub.shape, 4), dtype=np.uint8)
             rgba[hit] = color
-            self._images[(layer, scale)] = _png_bytes(rgba)
+            self._store_image((layer, scale), _png_bytes(rgba))
 
     # ---- 回放 -------------------------------------------------------------
     def replay_meta(self) -> dict:
@@ -1103,30 +1136,49 @@ class _LaserHandle:
         self._meta: dict | None = None
         self._blob: bytes | None = None
 
-    def load(self) -> tuple[dict, bytes]:
+    def _base_meta(self, meta: dict) -> dict:
+        return {
+            **meta,
+            "id": self.id,
+            "name": self.name,
+            "size": self.path.stat().st_size,
+        }
+
+    def meta(self) -> dict:
         if self._meta is None:
             with self.lock:
                 if self._meta is None:
-                    meta, blob = laser_log.load_laser_log(self.path)
-                    meta = {
-                        **meta,
-                        "id": self.id,
-                        "name": self.name,
-                        "size": self.path.stat().st_size,
-                    }
-                    self._blob = blob
-                    self._meta = meta
-        return self._meta, self._blob  # type: ignore[return-value]
-
-    def meta(self) -> dict:
-        return self.load()[0]
+                    meta, _blob = laser_log.load_laser_log(self.path, with_blob=False)
+                    self._meta = self._base_meta(meta)
+        return self._meta
 
     def blob(self) -> bytes:
-        return self.load()[1]
+        if self._blob is None:
+            with self.lock:
+                if self._blob is None:
+                    meta, blob = laser_log.load_laser_log(self.path)
+                    if self._meta is None:
+                        self._meta = self._base_meta(meta)
+                    self._blob = blob
+                    _trim_laser_handles(self.id)
+        return self._blob
 
 
 _laser_handles: "OrderedDict[str, _LaserHandle]" = OrderedDict()
 _MAX_LASER_HANDLES = 8
+_MAX_LASER_BLOB_BYTES = 24 << 20
+
+
+def _trim_laser_handles(keep_id: str | None = None) -> None:
+    """回放数据体积较大，按 blob 总大小淘汰旧句柄（元信息可保留）。"""
+    while len(_laser_handles) > 1:
+        total = sum(len(h._blob) for h in _laser_handles.values() if h._blob)
+        if total <= _MAX_LASER_BLOB_BYTES:
+            break
+        victims = [fid for fid in _laser_handles if fid != keep_id and _laser_handles[fid]._blob]
+        if not victims:
+            break
+        _laser_handles[victims[0]]._blob = None
 
 
 def _find_laser_file(file_id: str) -> Path | None:
@@ -1145,7 +1197,7 @@ def _get_laser_handle(file_id: str) -> _LaserHandle:
     if path is None:
         raise HTTPException(status_code=404, detail="激光日志不存在或已被删除，请重新上传")
     while len(_laser_handles) >= _MAX_LASER_HANDLES:
-        _, old = _laser_handles.popitem(last=False)
+        _laser_handles.popitem(last=False)
     handle = _LaserHandle(file_id, path)
     _laser_handles[file_id] = handle
     return handle

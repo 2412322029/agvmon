@@ -217,7 +217,7 @@ const isPaused = computed(() => {
   const robot = props.robot
   if (!robot) return false
   if (Number(robot.statusCode ?? robot.status_code) === 5) return true
-  if (robot.stop !== undefined) return Boolean(robot.stop)
+  if (robot.stop !== undefined && robot.stop !== null) return Boolean(robot.stop)
   return String(robot.status || '').includes('暂停')
 })
 const battery = computed(() => props.robot?.battery ?? live.value.battery ?? '-')

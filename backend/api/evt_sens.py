@@ -45,9 +45,20 @@ ACCEPTED_TYPES = ("evt", "sens", "rcd", "laser")
 _CST = timezone(timedelta(hours=8))
 _lock = threading.RLock()
 _cache: "OrderedDict[str, tuple[tuple, BundleData]]" = OrderedDict()
-_MAX_CACHE = 3
+# 一个完整诊断包（EVT/SENS/RCD/激光）解析后可占几十 MB，缓存按数量 + 源文件大小双重限制
+_MAX_CACHE = 2
+_MAX_CACHE_BYTES = 96 << 20
 _laser_blob_cache: "OrderedDict[str, bytes]" = OrderedDict()
 _MAX_LASER_BLOBS = 2
+_MAX_LASER_BLOB_BYTES = 24 << 20
+
+
+_cache_sizes: dict[str, int] = {}
+
+
+def _cache_drop(bid: str) -> None:
+    _cache.pop(bid, None)
+    _cache_sizes.pop(bid, None)
 
 
 def _fmt_dur(ms: float | int | None) -> str:
@@ -337,7 +348,7 @@ def _load_laser_entry(path: Path, name: str | None = None) -> dict[str, Any]:
         "error": None,
     }
     try:
-        meta, _blob = laser_log.load_laser_log(path)
+        meta, _blob = laser_log.load_laser_log(path, with_blob=False)
     except Exception as e:
         item["error"] = str(e)
         return item
@@ -1561,7 +1572,10 @@ class BundleData:
         with _lock:
             _laser_blob_cache[key] = blob
             _laser_blob_cache.move_to_end(key)
-            while len(_laser_blob_cache) > _MAX_LASER_BLOBS:
+            while len(_laser_blob_cache) > _MAX_LASER_BLOBS or (
+                len(_laser_blob_cache) > 1
+                and sum(len(v) for v in _laser_blob_cache.values()) > _MAX_LASER_BLOB_BYTES
+            ):
                 _laser_blob_cache.popitem(last=False)
         return blob
 
@@ -1729,6 +1743,7 @@ def _get_data(bid: str, *, refresh_meta: bool = False) -> BundleData:
     if not directory.is_dir():
         raise HTTPException(status_code=404, detail="诊断包不存在")
     sig = _file_signature(directory)
+    weight = sum(int(item[2] or 0) for item in sig)
     with _lock:
         cached = _cache.get(bid)
         if cached and cached[0] == sig:
@@ -1736,9 +1751,14 @@ def _get_data(bid: str, *, refresh_meta: bool = False) -> BundleData:
             data = cached[1]
         else:
             data = BundleData(bid, directory)
-            while len(_cache) >= _MAX_CACHE:
-                _cache.popitem(last=False)
+            while _cache and (
+                len(_cache) >= _MAX_CACHE
+                or sum(_cache_sizes.values()) + weight > _MAX_CACHE_BYTES
+            ):
+                old_bid, _ = _cache.popitem(last=False)
+                _cache_sizes.pop(old_bid, None)
             _cache[bid] = (sig, data)
+            _cache_sizes[bid] = weight
     if refresh_meta or not (directory / "meta.json").exists():
         _store_meta(data)
     return data
@@ -2242,7 +2262,7 @@ def create_bundle_from_existing(payload: dict = Body(...)):
         elif name:
             meta["name"] = name[:80]
         _write_meta(directory, meta)
-        _cache.pop(bundle_id, None)
+        _cache_drop(bundle_id)
         data = _get_data(bundle_id, refresh_meta=False)
         meta = _store_meta(data)
         meta["_sig"] = [list(x) for x in _file_signature(directory)]
@@ -2417,7 +2437,7 @@ async def _handle_upload(
         elif name and name.strip():
             meta["name"] = name.strip()[:80]
         _write_meta(directory, meta)
-        _cache.pop(bundle_id, None)
+        _cache_drop(bundle_id)
         data = _get_data(bundle_id, refresh_meta=False)
         meta = _store_meta(data)
         meta["_sig"] = [list(x) for x in _file_signature(directory)]
@@ -2457,7 +2477,7 @@ def delete_bundle(bid: str):
     if not directory.is_dir():
         raise HTTPException(status_code=404, detail="诊断包不存在")
     with _lock:
-        _cache.pop(bid, None)
+        _cache_drop(bid)
         for f in directory.iterdir():
             if f.is_file():
                 f.unlink(missing_ok=True)
@@ -2493,7 +2513,7 @@ def delete_bundle_file(bid: str, filename: str):
             Path(path).unlink(missing_ok=True)
         remaining = _bundle_entries(directory)
     with _lock:
-        _cache.pop(bid, None)
+        _cache_drop(bid)
         if not remaining:
             for f in directory.iterdir():
                 if f.is_file():
@@ -2593,7 +2613,7 @@ def attach_rcd_files(bid: str, payload: dict = Body(...)):
         meta = _read_meta(directory)
         meta["index"] = index
         _write_meta(directory, meta)
-        _cache.pop(bid, None)
+        _cache_drop(bid)
         data = _get_data(bid, refresh_meta=False)
         meta = _store_meta(data)
         meta["_sig"] = [list(x) for x in _file_signature(directory)]
@@ -2659,7 +2679,7 @@ def attach_laser_files(bid: str, payload: dict = Body(...)):
         meta = _read_meta(directory)
         meta["index"] = index
         _write_meta(directory, meta)
-        _cache.pop(bid, None)
+        _cache_drop(bid)
         data = _get_data(bid, refresh_meta=False)
         meta = _store_meta(data)
         meta["_sig"] = [list(x) for x in _file_signature(directory)]

@@ -157,11 +157,28 @@ class _RcdHandle:
             with self.lock:
                 if self._log is None:
                     self._log = rcd_log.load(self.path)
+                    _trim_handles(self.id)
         return self._log
 
 
 _handles: "OrderedDict[str, _RcdHandle]" = OrderedDict()
 _MAX_HANDLES = 2
+# 解压后的日志流常驻内存（10MB 压缩文件约 30MB+），多个大日志同时缓存会占用上百 MB
+_MAX_CACHED_STREAM_BYTES = 48 << 20
+
+
+def _trim_handles(keep_id: str | None = None) -> None:
+    """按已加载日志流大小裁剪缓存，优先保留当前访问的句柄与最新的一项。"""
+    while len(_handles) > 1:
+        total = sum(
+            int(h._log.stream_len) for h in _handles.values() if h._log is not None
+        )
+        if total <= _MAX_CACHED_STREAM_BYTES and len(_handles) <= _MAX_HANDLES:
+            break
+        victims = [fid for fid in _handles if fid != keep_id]
+        if not victims:
+            break
+        _handles.pop(victims[0], None)
 
 
 def _find_file(file_id: str) -> Path | None:
@@ -184,6 +201,7 @@ def _get_handle(file_id: str) -> _RcdHandle:
         _, old = _handles.popitem(last=False)
     handle = _RcdHandle(file_id, path)
     _handles[file_id] = handle
+    _trim_handles(file_id)
     return handle
 
 
