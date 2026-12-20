@@ -343,6 +343,7 @@ def build_with_nuitka(
         "--include-data-files=util/config.example.toml=./util/config.example.toml",
         "--include-data-files=util/data/Alarminfo.json=./util/data/Alarminfo.json",
         "--include-data-files=util/data/AmrStatusInfo.json=./util/data/AmrStatusInfo.json",
+        "--include-data-files=util/data/agv_robot_reference.json=./util/data/agv_robot_reference.json",
         "--include-data-files=util/data/git_history.json=./util/data/git_history.json",
         f"--output-dir={output_dir}",
         "--nofollow-import-to=tkinter",

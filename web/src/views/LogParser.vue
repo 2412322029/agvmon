@@ -247,6 +247,8 @@ const COL_LABELS = {
   mission_type: 'mission_type', mission_type_label: 'mission 类型', task_src: 'task_src',
   task_src_label: '任务来源', rack_text: '货架信息',
   m_type: '主类型', s_type: '子类型', grade: '等级', str: '描述', status_text: '状态',
+  main_type_name: '主类型名称', sub_type_name: '子类型名称', alarm_category_label: '告警分类',
+  catalog_grade: '手册等级', catalog_solution: '告警处理方法',
   code: '地码/退出码', label: '含义', ok: '成功', active: '活动', trig: 'trig',
   status: '状态值', status_label: '状态含义', s_tid: 's_tid', lifter_status: '举升状态',
   start_x: '起始X', start_y: '起始Y', end_x: '结束X', end_y: '结束Y',
@@ -1826,14 +1828,14 @@ loadFileManager();
                     <n-divider orientation="left" style="margin-top:0">ALARM_PROC 告警（{{ agvParseResult.alarms.length }}）</n-divider>
                     <n-data-table v-if="agvParseResult.alarms.length" size="small" :bordered="false" :scroll-x="900"
                       :pagination="pageOpts(agvParseResult.alarms)"
-                      :columns="cols(agvParseResult.alarms, ['start_time','end_time','duration','m_type','s_type','grade','status_text','str'])"
+                      :columns="cols(agvParseResult.alarms, ['start_time','end_time','duration','m_type','main_type_name','s_type','sub_type_name','alarm_category_label','grade','catalog_grade','status_text','str','catalog_solution'])"
                       :data="agvParseResult.alarms" />
                     <n-text v-else depth="3">无告警记录</n-text>
                     <template v-if="agvParseResult.trig_events.length">
                       <n-divider orientation="left">trig_event（{{ agvParseResult.trig_events.length }}）</n-divider>
                       <n-data-table size="small" :bordered="false" :scroll-x="600"
                         :pagination="pageOpts(agvParseResult.trig_events)"
-                        :columns="cols(agvParseResult.trig_events, ['time','m_type','s_type','code','trig'])"
+                        :columns="cols(agvParseResult.trig_events, ['time','m_type','main_type_name','s_type','sub_type_name','code','trig'])"
                         :data="agvParseResult.trig_events" />
                     </template>
                   </n-tab-pane>

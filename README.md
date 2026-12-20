@@ -59,6 +59,7 @@ AGV 实时监控与运维管理平台，提供机器人状态监控、任务调�
 │   ├── logs/               # 日志解析
 │   │   ├── agvlog.py       # AGV 日志下载 / 解压 / PIO 分析（主入口）
 │   │   ├── agv_parse.py    # AGV 通用日志解析（潜伏/料箱 CTU + PIO）
+│   │   ├── agv_reference.py# AGV 告警/状态参考数据查询（util/data/agv_robot_reference.json）
 │   │   ├── parse_agvlog.py # 纯 Python zlib 解压（parsezlib exe 的等价重写）
 │   │   ├── parse_wcs_log.py# WCS 日志下载与解析
 │   │   └── clean.py        # 磁盘清理

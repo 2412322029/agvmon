@@ -14,6 +14,7 @@ import re
 from collections import Counter
 from datetime import datetime
 
+from util.logs.agv_reference import alarm_info, status_name
 from util.logs.agvlog import merge_pio_records, parse_agv_logs
 
 MOVE_TYPE = {
@@ -409,6 +410,25 @@ def _duration(start: str | None, end: str | None):
         return None
 
 
+def _apply_alarm_catalog(rec: dict, m_type: int, s_type: int) -> None:
+    info = alarm_info(m_type, s_type)
+    if not info:
+        return
+    rec["main_type_name"] = info.get("main_type_name")
+    rec["sub_type_name"] = info.get("sub_type_name")
+    rec["alarm_category"] = info.get("category")
+    rec["alarm_category_label"] = info.get("category_label")
+    rec["catalog_description"] = info.get("description")
+    rec["catalog_solution"] = info.get("solution")
+    rec["catalog_grade"] = info.get("grade")
+    rec["hardware_fault"] = info.get("hardware_fault")
+    rec["filter_seconds"] = info.get("filter_seconds")
+    rec["end_seconds"] = info.get("end_seconds")
+    rec["manual_recover"] = info.get("manual_recover")
+    rec["maintenance"] = info.get("maintenance")
+    rec["lcd"] = info.get("lcd")
+
+
 class _AgvLogParser:
     def __init__(self):
         self.total_lines = 0
@@ -743,6 +763,10 @@ class _AgvLogParser:
         status_val = rec.get("status")
         if status_val in CTU_STATUS:
             self.status_label_map[status_text] = CTU_STATUS[status_val]
+        elif isinstance(status_val, int):
+            label = status_name(status_val, status_text)
+            if label:
+                self.status_label_map[status_text] = label
 
         key = (
             status_text,
@@ -823,6 +847,7 @@ class _AgvLogParser:
                 "end_time": None,
                 "duration": None,
             }
+            _apply_alarm_catalog(rec, m_type, s_type)
             self.alarms.append(rec)
             self._open_alarms.setdefault(key, []).append(rec)
         else:
@@ -837,7 +862,7 @@ class _AgvLogParser:
                 if text:
                     rec["str"] = text
             else:
-                self.alarms.append({
+                rec = {
                     "time": ts,
                     "m_type": m_type,
                     "s_type": s_type,
@@ -848,7 +873,9 @@ class _AgvLogParser:
                     "end_time": ts,
                     "duration": None,
                     "unmatched_end": True,
-                })
+                }
+                _apply_alarm_catalog(rec, m_type, s_type)
+                self.alarms.append(rec)
 
     def _handle_trig_event(self, ts, body):
         m = re.search(
@@ -858,13 +885,20 @@ class _AgvLogParser:
         )
         if not m:
             return
-        self.trig_events.append({
+        m_type, s_type = int(m.group(1)), int(m.group(2))
+        rec = {
             "time": ts,
-            "m_type": int(m.group(1)),
-            "s_type": int(m.group(2)),
+            "m_type": m_type,
+            "s_type": s_type,
             "code": int(m.group(3)) if m.group(3) is not None else None,
             "trig": int(m.group(4)) if m.group(4) is not None else None,
-        })
+        }
+        info = alarm_info(m_type, s_type)
+        if info:
+            rec["main_type_name"] = info.get("main_type_name")
+            rec["sub_type_name"] = info.get("sub_type_name")
+            rec["alarm_category_label"] = info.get("category_label")
+        self.trig_events.append(rec)
 
     def _handle_precs(self, ts, body):
         self.features["latent"] += 1
@@ -1314,7 +1348,7 @@ class _AgvLogParser:
         if self.status_latest:
             latest = dict(self.status_latest)
             st = latest.get("status")
-            latest["status_label"] = CTU_STATUS.get(st)
+            latest["status_label"] = CTU_STATUS.get(st) or status_name(st, latest.get("status_text"))
 
         pio_groups = merge_pio_records(self.pio_records)
 
@@ -1687,20 +1721,37 @@ def _build_timeline(report: dict) -> list[dict]:
         )
 
     for a in report.get("alarms", []):
-        level = "error" if (a.get("grade") or 0) >= 3 else "warning"
-        desc = a.get("str") or "无描述"
+        grade = a.get("grade") if a.get("grade") is not None else a.get("catalog_grade")
+        level = "error" if (grade or 0) >= 3 else "warning"
+        m_type = a.get("m_type")
+        s_type = a.get("s_type")
+        main_label = a.get("main_type_name") or "-"
+        sub_label = a.get("sub_type_name") or "-"
+        desc = a.get("str") or a.get("catalog_description") or "无描述"
+        catalog_fields = [
+            ("主类型", f"{m_type} {main_label}"),
+            ("子类型", f"{s_type} {sub_label}"),
+            ("等级 grade", grade),
+            ("告警分类", a.get("alarm_category_label")),
+            ("描述", desc),
+        ]
+        catalog_desc = a.get("catalog_description")
+        if catalog_desc and a.get("str") and catalog_desc != a.get("str"):
+            catalog_fields.append(("手册描述", catalog_desc))
+        if a.get("catalog_solution"):
+            catalog_fields.append(("告警处理方法", a.get("catalog_solution")))
+        if a.get("hardware_fault"):
+            catalog_fields.append(("硬件故障", True))
         if a.get("start_time"):
             active = bool(a.get("active"))
             add(
                 a.get("start_time"),
                 "alarm",
                 "告警开始（活动）" if active else "告警开始",
-                f"主类型 {a.get('m_type')} 子类型 {a.get('s_type')} · 等级 {a.get('grade')} · {desc}",
+                f"主类型 {m_type}（{main_label}） / 子类型 {s_type}（{sub_label}） · "
+                f"等级 {grade if grade is not None else '-'} · {desc}",
                 _tl_fields(
-                    ("主类型 m_type", a.get("m_type")),
-                    ("子类型 s_type", a.get("s_type")),
-                    ("等级 grade", a.get("grade")),
-                    ("描述", desc),
+                    *catalog_fields,
                     ("状态", "活动" if active else "已结束"),
                     ("开始时间", a.get("start_time")),
                     ("结束时间", a.get("end_time")),
@@ -1715,28 +1766,28 @@ def _build_timeline(report: dict) -> list[dict]:
                 a.get("end_time"),
                 "alarm",
                 "告警结束（无开始记录）" if a.get("unmatched_end") else "告警结束",
-                f"主类型 {a.get('m_type')} 子类型 {a.get('s_type')} 已结束"
+                f"主类型 {m_type}（{main_label}） / 子类型 {s_type}（{sub_label}） 已结束"
                 + (f" · 持续 {a.get('duration')}s" if a.get("duration") is not None else ""),
                 _tl_fields(
-                    ("主类型 m_type", a.get("m_type")),
-                    ("子类型 s_type", a.get("s_type")),
-                    ("等级 grade", a.get("grade")),
-                    ("描述", desc),
+                    *catalog_fields,
+                    ("状态", "未匹配开始" if a.get("unmatched_end") else "已结束"),
                     ("持续时长(s)", a.get("duration")),
                 ),
                 level="warning" if a.get("unmatched_end") else "success",
             )
 
     for t in report.get("trig_events", []):
+        m_type, s_type = t.get("m_type"), t.get("s_type")
         add(
             t.get("time"),
             "alarm",
             "告警触发事件",
-            f"m_type {t.get('m_type')} s_type {t.get('s_type')} · "
+            f"主类型 {m_type}（{t.get('main_type_name') or '-'}） "
+            f"子类型 {s_type}（{t.get('sub_type_name') or '-'}） · "
             f"code {t.get('code')} · trig {t.get('trig')}",
             _tl_fields(
-                ("主类型 m_type", t.get("m_type")),
-                ("子类型 s_type", t.get("s_type")),
+                ("主类型", f"{m_type} {t.get('main_type_name') or ''}".strip()),
+                ("子类型", f"{s_type} {t.get('sub_type_name') or ''}".strip()),
                 ("code", t.get("code")),
                 ("trig", t.get("trig")),
             ),
