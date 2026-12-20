@@ -204,7 +204,7 @@ PROJECT_LOG_DIRS: dict[str, str] = {
     "evt": "EVT 日志",
     "sens": "SENS 日志",
     "lidar": "激光日志",
-    "hk_laser": "激光回放日志",
+    "hk_laser": "激光日志",
     "slam_log": "SLAM 日志",
     "tdcl": "TDCL 日志",
     "wpa": "WPA 日志",
