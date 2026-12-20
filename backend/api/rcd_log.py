@@ -473,6 +473,16 @@ def rcd_topics(file_id: str):
         raise HTTPException(status_code=400, detail=f"读取 topic 列表失败：{e}")
 
 
+@rcd_router.get("/{file_id}/checks")
+def rcd_checks(file_id: str):
+    """按《RCD 日志解析说明书》执行设备自检（电机、地码、RCU、定位、运动、感知）。"""
+    _handle, log = _load_log(file_id)
+    try:
+        return log.manual_checks()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"执行说明书自检失败：{e}")
+
+
 @rcd_router.get("/{file_id}/diagnose")
 def rcd_diagnose(file_id: str):
     _handle, log = _load_log(file_id)

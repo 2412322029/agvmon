@@ -263,6 +263,64 @@
         </template>
       </div>
 
+      <!-- 设备检查（按《RCD 日志解析说明书》） -->
+      <div v-show="tab === 'checks'" class="panel">
+        <div class="card">
+          <div class="card-head-row">
+            <div class="card-title">说明书自检</div>
+            <span v-if="checksData" class="muted">
+              {{ checksData.source }}
+              <template v-if="checksData.summary">
+                · 错误 {{ checksData.summary.error }} · 告警 {{ checksData.summary.alarm }} · 提示 {{ checksData.summary.info }}
+              </template>
+            </span>
+            <n-button size="small" secondary :loading="checksLoading" @click="loadChecks(true)">重新检查</n-button>
+          </div>
+          <div v-if="checksError" class="diag-state error">
+            <span>{{ checksError }}</span>
+            <n-button size="tiny" secondary @click="loadChecks(true)">重试</n-button>
+          </div>
+          <div v-else-if="checksLoading && !checksData" class="diag-state">
+            <n-spin size="small" />
+            <span>正在按说明书检查设备状态…</span>
+          </div>
+          <template v-else-if="checksData">
+            <div v-if="!checksData.findings?.length" class="tl-all-clear">
+              <span class="ok-dot"></span>未发现异常项
+            </div>
+            <section
+              v-for="sec in checksData.sections.filter((s) => s.available)"
+              :key="sec.key"
+              class="manual-check-section"
+            >
+              <div class="card-title top-title">
+                {{ sec.title }}
+                <span class="muted manual-check-summary">{{ sec.summary }}</span>
+              </div>
+              <div v-if="!sec.findings?.length" class="muted">本模块未发现异常</div>
+              <ul v-else class="manual-check-list">
+                <li v-for="(f, fi) in sec.findings" :key="fi" class="manual-check-item">
+                  <div class="manual-check-head">
+                    <span class="sev-tag" :class="f.level === 'error' ? 'error' : f.level === 'alarm' ? 'alarm' : 'normal'">
+                      {{ f.level === 'error' ? '错误' : f.level === 'alarm' ? '告警' : '提示' }}
+                    </span>
+                    <b>{{ f.title }}</b>
+                    <span v-if="f.topic" class="muted">{{ f.topic }}{{ f.field ? '.' + f.field : '' }}</span>
+                    <span v-if="fmtWallOffset(f.t) || fmtRelTime(f.t)" class="muted">{{ fmtWallOffset(f.t) || fmtRelTime(f.t) }}</span>
+                  </div>
+                  <div class="manual-check-msg">{{ f.message }}</div>
+                  <div v-if="f.advice" class="ag-advice">排查建议：{{ f.advice }}</div>
+                </li>
+              </ul>
+            </section>
+            <details class="tech-details">
+              <summary>各模块统计指标</summary>
+              <pre class="manual-metrics">{{ checksMetricsJson }}</pre>
+            </details>
+          </template>
+        </div>
+      </div>
+
       <!-- 概览 -->
       <div v-show="tab === 'overview'" class="panel">
         <div class="stat-grid">
@@ -710,6 +768,7 @@ const props = defineProps({
 
 const TABS = [
   { key: 'timeline', label: '状态时间线' },
+  { key: 'checks', label: '设备检查' },
   { key: 'overview', label: '概览' },
   { key: 'chart', label: '图表分析' },
   { key: 'data', label: '数据浏览' },
@@ -788,6 +847,12 @@ const tlSelected = ref(null)
 let timelineLoadedId = null
 let timelineKeywordTimer = null
 
+const checksData = ref(null)
+const checksLoading = ref(false)
+const checksError = ref('')
+let checksToken = 0
+let checksLoadedId = null
+
 const catalog = ref({
   fields: [],
   modules: [],
@@ -842,6 +907,17 @@ const metaEntries = computed(() => {
 })
 
 const topTopics = computed(() => topics.value.slice(0, 10))
+
+const checksMetricsJson = computed(() => {
+  const sections = checksData.value?.sections || []
+  return JSON.stringify(
+    sections
+      .filter((s) => s.available)
+      .map((s) => ({ 模块: s.title, 摘要: s.summary, 指标: s.metrics })),
+    null,
+    2,
+  )
+})
 
 const fieldMappingSummary = computed(() => {
   let labeled = 0
@@ -1318,6 +1394,9 @@ function setTab(key) {
   if (key === 'timeline') {
     if (timelineLoaded.value || timelineLoading.value) return
     loadTimeline(true)
+  } else if (key === 'checks') {
+    if (checksLoadedId === currentId.value && checksData.value) return
+    loadChecks(true)
   } else if (key === 'analysis') {
     loadFieldCatalog()
   } else if (key === 'chart') {
@@ -1408,6 +1487,7 @@ function resetDetail() {
   infoToken++
   rowsToken++
   timelineToken++
+  checksToken++
   fieldsToken++
   analysisToken++
   chartToken++
@@ -1447,6 +1527,10 @@ function resetDetail() {
   tlFocus.value = null
   tlSelected.value = null
   timelineLoadedId = null
+  checksData.value = null
+  checksLoading.value = false
+  checksError.value = ''
+  checksLoadedId = null
   catalog.value = {
     fields: [],
     modules: [],
@@ -1502,6 +1586,7 @@ async function loadCurrent(id) {
       loadRows()
     }
     if (tab.value === 'timeline') loadTimeline(true)
+    else if (tab.value === 'checks') loadChecks(true)
     else if (tab.value === 'analysis') loadFieldCatalog(true)
     else if (tab.value === 'chart') {
       loadFieldCatalog(true).then((ok) => {
@@ -1679,6 +1764,31 @@ async function loadTimeline(force = false) {
     timelineLoaded.value = false
   } finally {
     if (token === timelineToken) timelineLoading.value = false
+  }
+}
+
+async function loadChecks(force = false) {
+  const id = currentId.value
+  if (!id) {
+    checksData.value = null
+    checksLoadedId = null
+    return
+  }
+  if (!force && checksLoadedId === id && checksData.value) return
+  const token = ++checksToken
+  checksLoading.value = true
+  checksError.value = ''
+  try {
+    const { data } = await axios.get(`/rcd/${encodeURIComponent(id)}/checks`, { timeout: 0 })
+    if (token !== checksToken) return
+    checksData.value = data || { sections: [], findings: [], summary: {} }
+    checksLoadedId = id
+  } catch (e) {
+    if (token !== checksToken) return
+    checksError.value = e.response?.data?.detail || `执行自检失败：${e.message}`
+    checksData.value = null
+  } finally {
+    if (token === checksToken) checksLoading.value = false
   }
 }
 
@@ -2121,6 +2231,58 @@ onMounted(() => {
   --rcd-card: #1c2029;
   --rcd-sub: #232833;
   --rcd-accent: #4ade80;
+}
+
+.manual-check-section {
+  margin-top: 14px;
+}
+
+.manual-check-summary {
+  margin-left: 8px;
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.manual-check-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.manual-check-item {
+  border: 1px solid var(--rcd-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--rcd-sub);
+}
+
+.manual-check-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.manual-check-msg {
+  margin-top: 4px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.manual-metrics {
+  max-height: 360px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--rcd-sub);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 [data-theme='dark'] .rcd-view .link-btn,
 [data-theme='dark'] .rcd-view .topic-link,

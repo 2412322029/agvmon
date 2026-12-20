@@ -181,7 +181,7 @@ class Schema:
             return [(self.fields[0] if self.fields else "value", None, "Z")]
         # 'c' 是 char 数组，自定义定长字符串（n/N/Z/T）按单字段处理
         toks = [
-            (m.group(1), int(m.group(2) or 1) if m.group(1) == "c" else 1)
+            (m.group(1), int(m.group(2) or 1))
             for m in _TOKEN_RE.finditer(self.layout)
         ]
         n_scalar = sum(c for _, c in toks)

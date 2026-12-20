@@ -43,7 +43,9 @@ from util.codec.hiklog_core import (
     is_laser_meta,
     read_hiklog_intro,
 )
+from util.codec.rcd_doc import run_doc_checks
 from util.codec.rcd_mapping import (
+    TRANSLATED_EVENT_TYPES,
     algorithm_alarm_advice,
     decision_state_level,
     decision_state_name,
@@ -208,7 +210,7 @@ class RcdLog:
             digit_table = digit_mean_table_for(title)
             if spec is not None:
                 tip = spec.display_tip
-                tip_source = "analysis"
+                tip_source = "doc" if (spec.item or {}).get("doc_source") == "doc" else "analysis"
             else:
                 tip = titles.field_title(raw_title, title)
                 tip_source = "title_configure" if tip else None
@@ -223,17 +225,8 @@ class RcdLog:
                         spec.state_map_path
                         or spec.bit_map_path
                         or spec.special_state_type
-                        or spec.type
-                        in (
-                            "key_map",
-                            "key_err_map",
-                            "key_err",
-                            "stu_gantry_err_map_v1",
-                            "algorithm_alarm",
-                            "flc_alarm_mask",
-                            "decision_state",
-                            "perception_code",
-                        )
+                        or spec.type in TRANSLATED_EVENT_TYPES
+                        or bool((spec.item or {}).get("special_values"))
                     )
                 )
             )
@@ -247,8 +240,13 @@ class RcdLog:
                     "raw_tip": spec.raw_tip if spec else None,
                     "module": spec.module if spec else None,
                     "type": spec.type if spec else None,
+                    "unit": (spec.item or {}).get("unit") if spec else None,
                     "mapped": mapped,
-                    "event": bool(spec and spec.type not in ("tip_tr", "")),
+                    "event": bool(
+                        spec
+                        and spec.type not in ("tip_tr", "", "key")
+                        and not (spec.item or {}).get("no_event")
+                    ),
                     "state_map_path": spec.state_map_path if spec else None,
                     "bit_map_path": spec.bit_map_path if spec else None,
                     "special_state_type": spec.special_state_type if spec else None,
@@ -357,6 +355,7 @@ class RcdLog:
                         "digit_mean_table": item.get("digit_mean_table"),
                         "module": item["module"],
                         "type": item["type"],
+                        "unit": item.get("unit"),
                         "mapped": item["mapped"],
                         "has_translation": item["has_translation"],
                         "numeric": numeric,
@@ -604,16 +603,7 @@ class RcdLog:
                 spec
                 and (
                     spec.special_state_type
-                    or spec.type
-                    in (
-                        "key_map",
-                        "key_err_map",
-                        "stu_gantry_err_map_v1",
-                        "algorithm_alarm",
-                        "flc_alarm_mask",
-                        "decision_state",
-                        "perception_code",
-                    )
+                    or spec.type in TRANSLATED_EVENT_TYPES
                 )
             )
             vals = [v for _, v in points]
@@ -628,6 +618,7 @@ class RcdLog:
                     "tip": info.get("tip"),
                     "module": info.get("module"),
                     "type": info.get("type"),
+                    "unit": info.get("unit"),
                     "step": step,
                     "points": [[round(t, 4), _json_safe(v)] for t, v in shown],
                     "total": total,
@@ -817,6 +808,7 @@ class RcdLog:
                     if (
                         spec is None
                         or spec.type in ("tip_tr", "", "key")
+                        or (spec.item or {}).get("no_event")
                         or title == "flc_out_alarm0"
                         or title.endswith(".last_error_code")
                     ):
@@ -870,6 +862,20 @@ class RcdLog:
             self._timeline_cache = (events, modules, levels)
             return self._timeline_cache
 
+    @staticmethod
+    def _timeline_display_tip(module: object, tip: object, fallback: object) -> str:
+        """状态时间线泳道短名称：去掉模块前缀和说明书括号说明。"""
+        text = str(tip or "").strip()
+        prefix = f"{module}-" if module else ""
+        if prefix and text.startswith(prefix):
+            text = text[len(prefix):].strip()
+        for mark in ("（", "("):
+            pos = text.find(mark)
+            if pos > 0:
+                text = text[:pos].rstrip()
+                break
+        return text or str(fallback or module or "").strip()
+
     def _build_timeline_lanes(self, events: list[dict]) -> tuple[list[dict], int]:
         grouped: "dict[str, dict]" = {}
         order: list[str] = []
@@ -880,7 +886,10 @@ class RcdLog:
                 lane = {
                     "key": key,
                     "module": ev.get("module") or "其他",
-                    "tip": ev.get("tip") or ev.get("title"),
+                    "tip": self._timeline_display_tip(
+                        ev.get("module"), ev.get("tip"), ev.get("title")
+                    ),
+                    "tip_full": ev.get("tip") or ev.get("title"),
                     "title": ev.get("title"),
                     "topic_id": ev.get("topic_id"),
                     "topic": ev.get("topic"),
@@ -1243,6 +1252,7 @@ class RcdLog:
                 "tip": info.get("tip"),
                 "module": info.get("module"),
                 "type": info.get("type"),
+                "unit": info.get("unit"),
                 "count": len(series),
             },
             "func": func,
@@ -1368,6 +1378,8 @@ class RcdLog:
             "tasks": [],
             "motion": [],
             "modules": [],
+            "manual": {},
+            "manual_findings": [],
         }
 
         # 1a. decs_oup_sta 状态/原因字符串
@@ -1633,7 +1645,15 @@ class RcdLog:
                         "errors": [{"value": v, "count": n} for v, n in errors.most_common(4)],
                     }
                 )
+
+        manual = run_doc_checks(self)
+        out["manual"] = manual
+        out["manual_findings"] = manual.get("findings") or []
         return out
+
+    def manual_checks(self) -> dict:
+        """按《RCD 日志解析说明书》返回设备自检结果。"""
+        return run_doc_checks(self)
 
 
 # --------------------------------------------------------------------------- #
@@ -1842,6 +1862,7 @@ def load(path: str | Path) -> RcdLog:
         (s for s in log.schemas.values() if s.name == "time" and s.layout == "Q"), None
     )
     n = len(ids)
+    log._times = np.full(n, np.nan, dtype=np.float64)
     if time_schema is not None and n:
         ts_raw = np.full(n, -1, dtype=np.int64)
         for i in log.topic_indices(time_schema.id):
@@ -1861,8 +1882,6 @@ def load(path: str | Path) -> RcdLog:
             log.time_end_ms = int(stamps[-1]) if len(stamps) else None
             tvalid = times[~np.isnan(times)]
             log.duration = float(tvalid.max() - tvalid.min()) if len(tvalid) else 0.0
-    else:
-        log._times = np.full(n, np.nan, dtype=np.float64)
 
     # 墙钟时间：date topic 提供 YYYY_MM_DD_HH_MM_SS 字符串
     date_schema = next(

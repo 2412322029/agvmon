@@ -19,6 +19,12 @@ from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from util.codec.rcd_doc import (
+    DOC_EXTRA_ITEMS,
+    resolve_doc_bits as _resolve_doc_bits,
+    resolve_doc_enum as _resolve_doc_enum,
+)
+
 DATA_DIR = Path(__file__).resolve().parent / "rcd_data"
 DEFAULT_ANALYSIS_INFO_PATH = DATA_DIR / "analysis_info.json"
 DEFAULT_STATE_MAP_PATH = DATA_DIR / "state_map.json"
@@ -277,6 +283,8 @@ BUILTIN_EVENT_RESOLVERS: dict[str, Callable[["RcdMapping", FieldSpec, Any], Reso
     "flc_alarm_mask": _resolve_flc_alarm_mask,
     "decision_state": _resolve_decision_state,
     "perception_code": _resolve_perception_code,
+    "doc_enum": _resolve_doc_enum,
+    "doc_bits": _resolve_doc_bits,
 }
 
 _TRANSLATED_EVENT_TYPES = (
@@ -288,7 +296,11 @@ _TRANSLATED_EVENT_TYPES = (
     "flc_alarm_mask",
     "decision_state",
     "perception_code",
+    "doc_enum",
+    "doc_bits",
 )
+
+TRANSLATED_EVENT_TYPES = frozenset(_TRANSLATED_EVENT_TYPES)
 
 BUILTIN_STATE_RESOLVERS: dict[str, Callable[["RcdMapping", FieldSpec, Any], str | None]] = {
     "stu_gantry": _special_stu_gantry,
@@ -335,6 +347,8 @@ class RcdMapping:
         for spec in specs:
             if spec.tip is not None:
                 self.fields[spec.title] = spec
+                for alias in item.get("aliases") or []:
+                    self.fields.setdefault(str(alias), spec)
         return specs
 
     @staticmethod
@@ -467,6 +481,16 @@ class RcdMapping:
         """把字段的原始值翻译成可读文本；无翻译规则时返回 None。"""
         spec = self.fields.get(title)
         if spec is not None:
+            special = (spec.item or {}).get("special_values")
+            if isinstance(special, dict):
+                if isinstance(value, bool):
+                    key = str(int(value))
+                elif isinstance(value, float):
+                    key = str(int(value)) if math.isfinite(value) and value.is_integer() else str(value)
+                else:
+                    key = str(value)
+                if key in special:
+                    return str(special[key])
             if spec.state_map_path or spec.special_state_type or spec.type in _TRANSLATED_EVENT_TYPES:
                 resolved = self.resolve_event(spec, value)
                 if resolved.sta_str:
@@ -839,6 +863,33 @@ def _register_extra_fields(mapping: RcdMapping) -> None:
         pending = [item for item in items if item["rcd_title"] not in mapping.fields]
         if pending:
             mapping.add_items(module, pending)
+    for module, items in DOC_EXTRA_ITEMS.items():
+        pending = [item for item in items if item["rcd_title"] not in mapping.fields]
+        if pending:
+            mapping.add_items(module, pending)
+    _enrich_doc_fields(mapping)
+
+
+def _enrich_doc_fields(mapping: RcdMapping) -> None:
+    """把说明书的单位/位掩码语义补充到已有字段上，不覆盖已有中文标题。"""
+    doc_by_title: dict[str, dict[str, Any]] = {}
+    doc_by_alias: dict[str, dict[str, Any]] = {}
+    for items in DOC_EXTRA_ITEMS.values():
+        for item in items:
+            doc_by_title.setdefault(str(item["rcd_title"]), item)
+            for alias in item.get("aliases") or []:
+                doc_by_alias.setdefault(str(alias), item)
+    for title, spec in mapping.fields.items():
+        doc_item = doc_by_title.get(title) or doc_by_alias.get(title)
+        if doc_item is None:
+            continue
+        if doc_item.get("unit") and not spec.item.get("unit"):
+            spec.item["unit"] = doc_item["unit"]
+        if doc_item.get("source") == "doc":
+            spec.item.setdefault("doc_source", "doc")
+        if title.startswith("rot_") and title.endswith("_sens_val") and doc_item.get("bits_key"):
+            spec.type = "doc_bits"
+            spec.item["bits_key"] = doc_item["bits_key"]
 
 
 def get_app_config() -> dict[str, Any]:
