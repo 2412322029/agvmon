@@ -60,32 +60,43 @@
           </text>
         </g>
         <g v-for="s in seriesView" :key="s.key">
-          <polyline
-            v-if="s.pxPoints.length > 1"
-            :points="s.pxPoints.map((p) => `${p.x},${p.y}`).join(' ') "
+          <path
+            v-if="s.scatter && s.pxPoints.length"
+            :d="scatterPath(s.pxPoints)"
             fill="none"
             :stroke="s.color"
-            :stroke-width="s.lineWidth"
-            stroke-linejoin="round"
+            stroke-width="3"
             stroke-linecap="round"
-            opacity="0.9"
+            opacity="0.4"
           />
-          <circle
-            v-else-if="s.pxPoints.length === 1"
-            :cx="s.pxPoints[0].x"
-            :cy="s.pxPoints[0].y"
-            r="3"
-            :fill="s.color"
-          />
-          <circle
-            v-if="s.pxPoints.length > 1"
-            :cx="s.pxPoints[0].x"
-            :cy="s.pxPoints[0].y"
-            r="3.5"
-            :fill="s.color"
-            stroke="#fff"
-            stroke-width="1"
-          />
+          <template v-else>
+            <polyline
+              v-if="s.pxPoints.length > 1"
+              :points="s.pxPoints.map((p) => `${p.x},${p.y}`).join(' ') "
+              fill="none"
+              :stroke="s.color"
+              :stroke-width="s.lineWidth"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+              opacity="0.9"
+            />
+            <circle
+              v-else-if="s.pxPoints.length === 1"
+              :cx="s.pxPoints[0].x"
+              :cy="s.pxPoints[0].y"
+              r="3"
+              :fill="s.color"
+            />
+            <circle
+              v-if="s.pxPoints.length > 1"
+              :cx="s.pxPoints[0].x"
+              :cy="s.pxPoints[0].y"
+              r="3.5"
+              :fill="s.color"
+              stroke="#fff"
+              stroke-width="1"
+            />
+          </template>
         </g>
         <g v-if="hover">
           <circle
@@ -128,12 +139,19 @@ const props = defineProps({
 })
 
 const PALETTE = ['#2563eb', '#16a34a', '#f59e0b', '#dc2626', '#9333ea', '#0891b2']
+const DARK_PALETTE = ['#60a5fa', '#4ade80', '#fbbf24', '#f87171', '#c084fc', '#22d3ee']
 const pad = { left: 64, right: 26, top: 20, bottom: 40 }
 
 const wrapRef = ref(null)
 const size = ref({ w: 800 })
 const hover = ref(null)
+const isDark = ref(false)
 let resizeObserver = null
+let themeObserver = null
+
+function syncTheme() {
+  isDark.value = document.documentElement.dataset.theme === 'dark'
+}
 
 const seriesView = computed(() => {
   const raw = Array.isArray(props.series) ? props.series : []
@@ -161,7 +179,8 @@ const seriesView = computed(() => {
       key: `${s.name || s.title || i}-${i}`,
       ...s,
       name: s.name || s.tip || s.title || `轨迹 ${i + 1}`,
-      color: s.color || PALETTE[i % PALETTE.length],
+      scatter: !!s.scatter,
+      color: s.color || (isDark.value ? DARK_PALETTE : PALETTE)[i % PALETTE.length],
       lineWidth: Number(s.lineWidth) || 1.5,
       pxPoints,
       px,
@@ -169,6 +188,14 @@ const seriesView = computed(() => {
     }
   })
 })
+
+function scatterPath(pts) {
+  let d = ''
+  for (const p of pts) {
+    d += `M${p.x.toFixed(1)} ${p.y.toFixed(1)}h0.01`
+  }
+  return d
+}
 
 const unit = computed(() => {
   const u = seriesView.value.map((s) => s.unit).find((v) => !!v)
@@ -300,7 +327,7 @@ function onMove(evt) {
     hover.value = null
     return
   }
-  const tipLeft = Math.min(Math.max(best.p.x + 12, 8), Math.max(8, size.value.w - 240))
+  const tipLeft = Math.min(Math.max(best.p.x + 12, 8), Math.max(8, size.value.w - 290))
   const tipTop = Math.max(best.p.y - 12, 8)
   hover.value = {
     name: best.s.name,
@@ -327,17 +354,26 @@ function refreshSize() {
 }
 
 onMounted(async () => {
+  syncTheme()
   await nextTick()
   refreshSize()
   if (typeof ResizeObserver !== 'undefined' && wrapRef.value) {
     resizeObserver = new ResizeObserver(() => refreshSize())
     resizeObserver.observe(wrapRef.value)
   }
+  if (typeof MutationObserver !== 'undefined') {
+    themeObserver = new MutationObserver(syncTheme)
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    })
+  }
 })
 
 onBeforeUnmount(() => {
   clearTimeout(drawTimer)
   if (resizeObserver) resizeObserver.disconnect()
+  if (themeObserver) themeObserver.disconnect()
 })
 
 watch(
@@ -386,7 +422,7 @@ watch(
 .xy-canvas-wrap {
   position: relative;
   width: 100%;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .xy-svg {
@@ -436,7 +472,9 @@ watch(
   line-height: 1.5;
   pointer-events: none;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
-  white-space: nowrap;
+  white-space: normal;
+  max-width: min(320px, 82vw);
+  overflow-wrap: anywhere;
 }
 
 .tt-time {

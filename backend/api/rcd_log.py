@@ -35,13 +35,120 @@ if _LEGACY_DATA_DIR.is_dir():
 _ID_RE = re.compile(r"^[0-9a-f]{12}$")
 _upload_lock = threading.Lock()
 _hash_cache: dict[Path, tuple[int, int, str]] = {}
+# 统一后的 RCD 日志目录（上传、小车下载、目录导入都存这里）
+LEGACY_DOWNLOAD_DIR = project_data_dir() / "rcd"
+RCD_DOWNLOAD_DIR = DATA_DIR
+
+
+def _download_id(name: str) -> str:
+    return hashlib.md5(f"rcd-download:{name}".encode("utf-8")).hexdigest()[:12]
+
+
+def _display_name(filename: str) -> str:
+    if "__" in filename:
+        prefix, _, rest = filename.partition("__")
+        if _ID_RE.fullmatch(prefix):
+            return rest
+    return filename
+
+
+def _iter_library_files():
+    """遍历统一 RCD 目录中的文件，返回 (id, 显示名, 路径)。
+
+    同时兼容 ``<id>__<原名>``（查看器上传）和原始文件名（小车下载 / 目录导入）。
+    """
+    if not DATA_DIR.is_dir():
+        return
+    for f in sorted(DATA_DIR.iterdir(), key=lambda x: x.name):
+        if not f.is_file() or f.name.endswith(".part"):
+            continue
+        if "__" in f.name:
+            prefix, _, rest = f.name.partition("__")
+            if _ID_RE.fullmatch(prefix):
+                yield prefix, rest, f
+                continue
+        yield _download_id(f.name), f.name, f
+
+
+def _iter_download_files():
+    for file_id, _name, f in _iter_library_files():
+        yield file_id, f
+
+
+def find_rcd_library_file(
+    *,
+    name: str | None = None,
+    digest: str | None = None,
+    size: int | None = None,
+) -> Path | None:
+    """按显示名 / 内容在统一 RCD 目录中查找已有文件。"""
+    candidates = list(_iter_library_files())
+    if name is not None:
+        for _fid, disp, f in candidates:
+            if disp != name:
+                continue
+            try:
+                st = f.stat()
+                if size is not None and st.st_size != size:
+                    continue
+                if digest is not None and _file_sha256(f) != digest:
+                    continue
+                return f
+            except OSError:
+                continue
+    if digest is not None:
+        for _fid, _disp, f in candidates:
+            try:
+                st = f.stat()
+                if size is not None and st.st_size != size:
+                    continue
+                if _file_sha256(f) == digest:
+                    return f
+            except OSError:
+                continue
+    return None
+
+
+def _migrate_download_dir() -> None:
+    """把旧的小车下载 RCD 目录 data/rcd 合并进统一 RCD 目录 data/rcd_log。"""
+    legacy = LEGACY_DOWNLOAD_DIR
+    if not legacy.is_dir():
+        return
+    try:
+        files = [f for f in legacy.iterdir() if f.is_file() and not f.name.endswith(".part")]
+    except OSError:
+        return
+    for f in files:
+        try:
+            name = _display_name(f.name)
+            st = f.stat()
+            digest = _file_sha256(f)
+            dup = find_rcd_library_file(name=name, digest=digest, size=st.st_size)
+            if dup is not None and dup.resolve() != f.resolve():
+                f.unlink(missing_ok=True)
+                continue
+            target = DATA_DIR / f.name
+            if target.exists():
+                if target.stat().st_size == st.st_size and _file_sha256(target) == digest:
+                    f.unlink(missing_ok=True)
+                    continue
+                target = DATA_DIR / f"{uuid.uuid4().hex[:12]}__{name}"
+            shutil.move(str(f), str(target))
+            _hash_cache.pop(f, None)
+        except OSError:
+            continue
+    try:
+        if legacy.is_dir() and not any(legacy.iterdir()):
+            legacy.rmdir()
+    except OSError:
+        pass
 
 
 class _RcdHandle:
     def __init__(self, file_id: str, path: Path):
         self.id = file_id
         self.path = path
-        self.name = path.name.split("__", 1)[1] if "__" in path.name else path.name
+        self.name = _display_name(path.name)
         self.lock = threading.RLock()
         self._log: rcd_log.RcdLog | None = None
 
@@ -60,9 +167,10 @@ _MAX_HANDLES = 2
 def _find_file(file_id: str) -> Path | None:
     if not _ID_RE.fullmatch(file_id or ""):
         return None
-    matches = sorted(DATA_DIR.glob(f"{file_id}__*"))
-    matches = [m for m in matches if not m.name.endswith(".part")]
-    return matches[0] if matches else None
+    for fid, _name, path in _iter_library_files():
+        if fid == file_id:
+            return path
+    return None
 
 
 def _get_handle(file_id: str) -> _RcdHandle:
@@ -77,6 +185,34 @@ def _get_handle(file_id: str) -> _RcdHandle:
     handle = _RcdHandle(file_id, path)
     _handles[file_id] = handle
     return handle
+
+
+def find_rcd_file(file_id: str) -> Path | None:
+    """按统一文件 id 查找 RCD 文件（上传目录或小车下载目录）。"""
+    return _find_file(file_id)
+
+
+def import_rcd_path(path: Path, name: str | None = None) -> dict:
+    """把外部 RCD 文件（如诊断包内的 rcd 日志）导入统一 RCD 文件库。"""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError("RCD 文件不存在")
+    safe = _safe_filename(name or path.name)
+    size = path.stat().st_size
+    digest = _file_sha256(path)
+    with _upload_lock:
+        dup = _find_duplicate(DATA_DIR, digest, size)
+        if dup is not None:
+            return {
+                "id": dup["id"],
+                "name": dup["name"],
+                "size": dup["size"],
+                "duplicated": True,
+            }
+        file_id = uuid.uuid4().hex[:12]
+        final = DATA_DIR / f"{file_id}__{safe}"
+        shutil.copyfile(path, final)
+    return {"id": file_id, "name": safe, "size": size, "duplicated": False}
 
 
 def _safe_filename(name: str) -> str:
@@ -110,12 +246,18 @@ def _file_sha256(path: Path) -> str:
 
 def _find_duplicate(directory: Path, digest: str, size: int) -> dict | None:
     matches = []
-    for f in directory.glob("*__*"):
-        if f.name.endswith(".part"):
+    candidates: list[tuple[Path, str, str]] = []
+    for f in directory.iterdir() if directory.is_dir() else []:
+        if not f.is_file() or f.name.endswith(".part"):
             continue
-        file_id, _, name = f.name.partition("__")
-        if not _ID_RE.fullmatch(file_id):
-            continue
+        file_id = _download_id(f.name)
+        name = f.name
+        if "__" in f.name:
+            prefix, _, rest = f.name.partition("__")
+            if _ID_RE.fullmatch(prefix):
+                file_id, name = prefix, rest
+        candidates.append((f, file_id, name))
+    for f, file_id, name in candidates:
         try:
             st = f.stat()
             if st.st_size != size or _file_sha256(f) != digest:
@@ -157,6 +299,9 @@ def _dedupe_dir(directory: Path, handles: dict) -> None:
                 _hash_cache.pop(f, None)
             else:
                 seen[key] = f
+
+
+_migrate_download_dir()
 
 
 def _resolve_topic(log: rcd_log.RcdLog, spec: str) -> rcd_log.Schema:
@@ -246,20 +391,27 @@ async def rcd_upload(file: UploadFile = File(...)):
 
 @rcd_router.get("/files")
 def rcd_files():
-    """已上传的 RCD 日志列表（按修改时间倒序）。"""
+    """RCD 日志列表（统一目录，按修改时间倒序）。"""
+    _migrate_download_dir()
     _dedupe_dir(DATA_DIR, _handles)
     items = []
-    for f in DATA_DIR.glob("*__*"):
-        if f.name.endswith(".part"):
-            continue
-        file_id, _, name = f.name.partition("__")
-        if not _ID_RE.fullmatch(file_id):
-            continue
+    seen_keys: set[tuple[str, int]] = set()
+    for file_id, name, f in _iter_library_files():
         try:
             st = f.stat()
         except OSError:
             continue
-        items.append({"id": file_id, "name": name, "size": st.st_size, "mtime": st.st_mtime})
+        if (name, st.st_size) in seen_keys:
+            continue
+        seen_keys.add((name, st.st_size))
+        items.append({
+            "id": file_id,
+            "name": name,
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+            "source": "local",
+            "source_label": "",
+        })
     items.sort(key=lambda x: x["mtime"], reverse=True)
     return {"files": items}
 
@@ -271,8 +423,7 @@ def rcd_download(file_id: str):
     path = _find_file(file_id)
     if path is None:
         raise HTTPException(status_code=404, detail="RCD 日志不存在")
-    name = path.name.split("__", 1)[1] if "__" in path.name else path.name
-    return FileResponse(path, filename=name, media_type="application/octet-stream")
+    return FileResponse(path, filename=_display_name(path.name), media_type="application/octet-stream")
 
 
 @rcd_router.delete("/files/{file_id}")

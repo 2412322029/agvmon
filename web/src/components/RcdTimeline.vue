@@ -28,7 +28,12 @@
           <span class="tl-mod">{{ lane.module }}</span>
           <span class="tl-name">{{ lane.tip }}</span>
         </div>
-        <div class="tl-track" @mouseleave="hover = null">
+        <div
+          class="tl-track"
+          :class="{ seekable: seekable }"
+          @mouseleave="hover = null"
+          @click="onTrackClick"
+        >
           <div
             v-for="(seg, si) in lane.segments"
             :key="si"
@@ -52,6 +57,7 @@
         </div>
       </div>
     </div>
+    <div ref="cursorEl" class="tl-cursor-layer" />
     <div
       v-if="hover"
       class="tl-tooltip"
@@ -76,7 +82,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps({
   lanes: { type: Array, default: () => [] },
@@ -84,13 +90,17 @@ const props = defineProps({
   wallStartMs: { type: Number, default: null },
   focus: { type: Object, default: null },
   selected: { type: Object, default: null },
+  cursor: { type: Number, default: null },
+  seekable: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['select'])
+const emit = defineEmits(['select', 'seek'])
 
 const wrapRef = ref(null)
+const cursorEl = ref(null)
 const hover = ref(null)
 const rowRefs = new Map()
+let resizeObserver = null
 
 const total = computed(() => Math.max(Number(props.duration) || 0, 0.001))
 
@@ -156,7 +166,7 @@ function onSegMove(evt, lane, seg) {
   if (!rect) return
   const left = Math.min(
     Math.max(evt.clientX - rect.left + 12, 8),
-    Math.max(8, rect.width - 300),
+    Math.max(8, rect.width - 400),
   )
   const top = Math.max(evt.clientY - rect.top + 14, 8)
   hover.value = { lane, seg, left, top }
@@ -166,6 +176,77 @@ function onSegClick(lane, seg) {
   hover.value = null
   emit('select', { lane, seg })
 }
+
+function onTrackClick(evt) {
+  if (!props.seekable) return
+  const el = evt.currentTarget
+  const rect = el?.getBoundingClientRect()
+  if (!rect || !rect.width) return
+  const ratio = Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width))
+  hover.value = null
+  emit('seek', ratio * total.value)
+}
+
+function updateCursor() {
+  const el = cursorEl.value
+  const wrap = wrapRef.value
+  if (!el || !wrap) return
+  const val = props.cursor
+  if (val == null || !Number.isFinite(Number(val))) {
+    el.style.display = 'none'
+    return
+  }
+  const axis = wrap.querySelector('.tl-axis')
+  const rows = wrap.querySelector('.tl-rows')
+  if (!axis || !rows) {
+    el.style.display = 'none'
+    return
+  }
+  const wr = wrap.getBoundingClientRect()
+  const ar = axis.getBoundingClientRect()
+  const rr = rows.getBoundingClientRect()
+  const track = wrap.querySelector('.tl-track')
+  const tr = track ? track.getBoundingClientRect() : ar
+  if (!wr.width || !ar.width || !tr.width) {
+    el.style.display = 'none'
+    return
+  }
+  const pct = Math.max(0, Math.min(1, Number(val) / total.value))
+  const x = tr.left - wr.left + pct * tr.width
+  const top = Math.max(0, ar.bottom - wr.top - 4)
+  const bottom = Math.min(wr.height, rr.bottom - wr.top)
+  if (bottom <= top) {
+    el.style.display = 'none'
+    return
+  }
+  el.style.display = 'block'
+  el.style.left = `${x}px`
+  el.style.top = `${top}px`
+  el.style.height = `${bottom - top}px`
+}
+
+onMounted(() => {
+  if (typeof ResizeObserver !== 'undefined' && wrapRef.value) {
+    resizeObserver = new ResizeObserver(() => updateCursor())
+    resizeObserver.observe(wrapRef.value)
+  }
+  nextTick(updateCursor)
+})
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  resizeObserver = null
+})
+
+watch(
+  () => props.cursor,
+  () => updateCursor(),
+)
+
+watch(
+  () => [props.lanes, props.duration],
+  () => nextTick(updateCursor),
+)
 
 function fmtRel(t) {
   const v = Number(t) || 0
@@ -216,9 +297,15 @@ watch(
 .tl-axis-row,
 .tl-row {
   display: grid;
-  grid-template-columns: 196px minmax(0, 1fr);
+  grid-template-columns: 210px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
+}
+@media (max-width: 640px) {
+  .tl-axis-row,
+  .tl-row {
+    grid-template-columns: 132px minmax(0, 1fr);
+  }
 }
 
 .tl-axis-row {
@@ -286,20 +373,24 @@ watch(
   color: #2563eb;
   font-weight: 600;
 }
+[data-theme='dark'] .tl-row.focused .tl-label {
+  color: #93c5fd;
+}
 
 .tl-label {
   display: flex;
-  align-items: center;
-  gap: 5px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 3px 5px;
   min-width: 0;
+  padding: 4px 0;
   color: var(--rcd-muted, #6b7280);
 }
 
 .tl-mod {
   flex: 0 0 auto;
-  max-width: 66px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: none;
+  overflow: visible;
   white-space: nowrap;
   font-size: 10.5px;
   line-height: 16px;
@@ -310,9 +401,11 @@ watch(
 
 .tl-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1 1 80px;
+  overflow: visible;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.35;
   color: inherit;
 }
 
@@ -322,6 +415,44 @@ watch(
   border-radius: 4px;
   background: rgba(127, 127, 127, 0.1);
   overflow: hidden;
+}
+
+.tl-track.seekable {
+  cursor: pointer;
+}
+
+.tl-cursor-layer {
+  position: absolute;
+  display: none;
+  width: 2px;
+  margin-left: -1px;
+  background: #2563eb;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+  border-radius: 1px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.tl-cursor-layer::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 50%;
+  width: 0;
+  height: 0;
+  margin-left: -5px;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 7px solid #2563eb;
+}
+
+[data-theme='dark'] .tl-cursor-layer {
+  background: #60a5fa;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.6);
+}
+
+[data-theme='dark'] .tl-cursor-layer::before {
+  border-top-color: #60a5fa;
 }
 
 .tl-seg {
@@ -370,7 +501,7 @@ watch(
 .tl-tooltip {
   position: absolute;
   z-index: 20;
-  max-width: 340px;
+  max-width: min(390px, 86vw);
   padding: 8px 10px;
   border-radius: 8px;
   background: #1f2937;
@@ -379,6 +510,7 @@ watch(
   pointer-events: none;
   font-size: 12px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .tt-head {
@@ -430,7 +562,5 @@ watch(
   color: #e5e7eb;
   font-size: 11.5px;
   white-space: pre-wrap;
-  max-height: 120px;
-  overflow: auto;
 }
 </style>

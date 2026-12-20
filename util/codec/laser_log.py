@@ -179,8 +179,47 @@ def _pack_blob(rel_times: np.ndarray, poses: np.ndarray, beams: np.ndarray) -> b
 # hiklog
 # --------------------------------------------------------------------------- #
 
+def _schema_roles(schemas: dict[int, Schema]) -> dict[str, int | None]:
+    """按 schema 名称/字段定位各类记录，不依赖固定 topic id。"""
+    roles: dict[str, int | None] = {
+        "date": None,
+        "time": None,
+        "sensor_ts": None,
+        "local_ts": None,
+        "data": None,
+        "flc": None,
+    }
+    for sid, sch in schemas.items():
+        nm = sch.name
+        fields = [str(f) for f in (sch.fields or [])]
+        if nm == "date" and roles["date"] is None:
+            roles["date"] = sid
+        elif nm == "time" and roles["time"] is None:
+            roles["time"] = sid
+        elif nm == "flc_out" and roles["flc"] is None:
+            roles["flc"] = sid
+        elif nm == "src":
+            if "sensor_ts" in fields and roles["sensor_ts"] is None:
+                roles["sensor_ts"] = sid
+            elif "local_ts" in fields and roles["local_ts"] is None:
+                roles["local_ts"] = sid
+            elif "data" in fields and roles["data"] is None:
+                roles["data"] = sid
+    for key, legacy in (
+        ("date", _KIND_DATE),
+        ("time", _KIND_TIME),
+        ("sensor_ts", _KIND_SRC_TS),
+        ("data", _KIND_SRC_DATA),
+        ("flc", _KIND_FLC_OUT),
+    ):
+        if roles.get(key) is None and legacy in schemas:
+            roles[key] = legacy
+    return roles
+
+
 def _load_hiklog(path: Path) -> tuple[dict, bytes]:
-    frame_ts: list[int] = []
+    frame_sensor_ts: list[int | None] = []
+    frame_local_ts: list[int | None] = []
     frame_beams: list[np.ndarray] = []
     flc_ts: list[int] = []
     flc_x: list[float] = []
@@ -190,7 +229,9 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
     anchor_wall_ms: float | None = None
     anchor_clock_ms: int | None = None
     pending_date_ms: float | None = None
-    cur_ts: int | None = None
+    last_time_ms: int | None = None
+    cur_sensor_ts: int | None = None
+    cur_local_ts: int | None = None
     sensor: dict | None = None
     nb = 0
 
@@ -227,6 +268,14 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
             schemas[sch.id] = sch
             hdr = stream.read(2)
 
+        roles = _schema_roles(schemas)
+        date_sid = roles["date"]
+        time_sid = roles["time"]
+        sensor_sid = roles["sensor_ts"]
+        local_sid = roles["local_ts"]
+        data_sid = roles["data"]
+        flc_sid = roles["flc"]
+
         kind = first_kind
         while kind is not None:
             sch = schemas.get(kind)
@@ -235,25 +284,33 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
             payload = stream.read(sch.size)
             if payload is None:
                 break
-            if kind == _KIND_DATE:
+            if kind == date_sid:
                 text = payload.split(b"\x00", 1)[0].decode("ascii", "replace").strip()
                 epoch = _parse_dt_epoch_ms(text, "%Y_%m_%d_%H_%M_%S")
                 if epoch is not None and anchor_wall_ms is None:
-                    pending_date_ms = epoch
-            elif kind == _KIND_TIME and len(payload) >= 8:
+                    if last_time_ms is not None:
+                        anchor_wall_ms = epoch
+                        anchor_clock_ms = last_time_ms
+                    else:
+                        pending_date_ms = epoch
+            elif kind == time_sid and len(payload) >= 8:
                 ts = struct.unpack_from("<Q", payload, 0)[0]
+                last_time_ms = int(ts)
                 if anchor_wall_ms is None and pending_date_ms is not None:
                     anchor_wall_ms = pending_date_ms
-                    anchor_clock_ms = int(ts)
-            elif kind == _KIND_SRC_TS and len(payload) >= 4:
-                cur_ts = struct.unpack_from("<I", payload, 0)[0]
-            elif kind == _KIND_SRC_DATA:
+                    anchor_clock_ms = last_time_ms
+            elif kind == sensor_sid and len(payload) >= 4:
+                cur_sensor_ts = int(struct.unpack_from("<I", payload, 0)[0])
+            elif kind == local_sid and len(payload) >= 4:
+                cur_local_ts = int(struct.unpack_from("<I", payload, 0)[0])
+            elif kind == data_sid:
                 arr = np.frombuffer(payload, dtype="<u2")
                 if arr.size < nb * 2:
                     raise LaserLogError("hiklog 激光帧长度与 sample 不一致")
                 frame_beams.append(arr[0:nb * 2:2].copy())
-                frame_ts.append(cur_ts if cur_ts is not None else 0)
-            elif kind == _KIND_FLC_OUT and len(payload) >= 20:
+                frame_sensor_ts.append(cur_sensor_ts)
+                frame_local_ts.append(cur_local_ts)
+            elif kind == flc_sid and len(payload) >= 20:
                 ts, gx, gy, gth = struct.unpack_from("<Ifff", payload, 0)
                 flc_ts.append(int(ts))
                 flc_x.append(float(gx))
@@ -271,7 +328,29 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
     if n == 0:
         raise LaserLogError("hiklog 中没有找到激光帧")
     beams = np.stack(frame_beams).astype("<u2", copy=False)
-    ts_arr = np.asarray(frame_ts, dtype=np.float64)
+
+    # 帧时间使用车体本地时钟 local_ts（与 flc_out、time 同源）；缺失时由
+    # sensor_ts 加偏移估算，避免传感器时钟与车体时钟混用。
+    sensor_arr = np.asarray(
+        [v if v is not None else np.nan for v in frame_sensor_ts], dtype=np.float64
+    )
+    local_arr = np.asarray(
+        [v if v is not None else np.nan for v in frame_local_ts], dtype=np.float64
+    )
+    if np.isfinite(local_arr).all():
+        frame_clock = local_arr
+    else:
+        if np.isfinite(local_arr).any() and np.isfinite(sensor_arr).any():
+            valid = np.isfinite(local_arr) & np.isfinite(sensor_arr)
+            offset = float(np.median(local_arr[valid] - sensor_arr[valid])) if valid.any() else 0.0
+        else:
+            offset = 0.0
+        base = np.where(np.isfinite(sensor_arr), sensor_arr, 0.0)
+        frame_clock = base + offset
+        if np.isfinite(local_arr).any():
+            frame_clock = np.where(np.isfinite(local_arr), local_arr, frame_clock)
+    ts_arr = frame_clock
+    ts_arr = np.maximum.accumulate(ts_arr)
 
     # 位姿：用 flc_out 的 gpse 轨迹按帧时间戳线性插值
     pose_valid = len(flc_ts) > 0
@@ -290,7 +369,7 @@ def _load_hiklog(path: Path) -> tuple[dict, bytes]:
 
     start_ms = 0.0
     if anchor_wall_ms is not None and anchor_clock_ms is not None:
-        start_ms = anchor_wall_ms - anchor_clock_ms + float(ts_arr[0])
+        start_ms = anchor_wall_ms + (float(ts_arr[0]) - float(anchor_clock_ms))
     rel_times = ts_arr - ts_arr[0]
 
     start_deg = float(sensor.get("start", -130000)) / 1000.0

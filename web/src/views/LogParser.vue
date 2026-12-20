@@ -8,6 +8,7 @@ import {
 import { computed, h, ref, shallowRef, watch } from 'vue';
 import AGVProtocolParser from './AGVProtocolParser.js';
 import RcdLogView from './RcdLogView.vue';
+import EvtSensLogView from './EvtSensLogView.vue';
 import WpaLogView from './WpaLogView.vue';
 import HkMapView from './HkMapView.vue';
 import {
@@ -50,13 +51,14 @@ const { main: initMainRaw, sub: initSub } = parseHash();
 const legacyWcsLogbak = initMainRaw === 'wcs' && initSub === 'logbak';
 const initMain = initMainRaw === 'clean' ? 'files' : legacyWcsLogbak ? 'files' : initMainRaw;
 const mainTab = ref(['agv', 'wcs', 'hk', 'files'].includes(initMain) ? initMain : 'agv');
-const agvTab = ref(initMain === 'agv' && ['download', 'rcd', 'wpa'].includes(initSub) ? initSub : 'download');
+const agvTab = ref(initMain === 'agv' && ['download', 'rcd', 'evt_sens', 'wpa'].includes(initSub) ? initSub : 'download');
 const wcsTab = ref(initMain === 'wcs' && initSub === 'remote' ? 'remote' : 'local');
 const wcsRemoteSubTab = ref(initMain === 'wcs' && initSub === 'logbak' ? 'logbak' : 'default');
 const fileCategory = ref(
   legacyWcsLogbak ? 'logbak'
-    : ['agvlog', 'tdcl', 'evt', 'rcd', 'lidar', 'sens', 'slam_log', 'wpa',
-       'wcslog', 'logbak', 'rcdlog', 'hkmap', 'hklaser'].includes(initSub) ? initSub : 'agvlog'
+    : initSub === 'rcd' ? 'rcdlog'
+      : ['agvlog', 'tdcl', 'evt', 'lidar', 'sens', 'slam_log', 'wpa',
+         'wcslog', 'logbak', 'rcdlog', 'hkmap', 'hklaser'].includes(initSub) ? initSub : 'agvlog'
 );
 
 watch(mainTab, (v) => {
@@ -93,7 +95,7 @@ const AGV_LOG_TYPE_FALLBACK = [
   { key: 'wpa', label: 'WPA', desc: 'wifi 网络信息', remote_dir: '/mnt/wpa' },
 ];
 const AGV_LOG_CATEGORY_TO_TYPE = {
-  agvlog: 'agv', tdcl: 'tdcl', evt: 'evt', rcd: 'rcd',
+  agvlog: 'agv', tdcl: 'tdcl', evt: 'evt',
   lidar: 'lidar', sens: 'sens', slam_log: 'slam_log', wpa: 'wpa',
 };
 
@@ -1091,6 +1093,15 @@ function showWcsDetail(row) {
 
 // ── Clean ──────────────────────────────────────────────────────────────
 const cleanUsage = ref({});
+const rcdRequestedId = ref('');
+
+function onOpenRcdFromEvtSens(payload) {
+  const id = payload?.id || payload;
+  if (!id) return;
+  rcdRequestedId.value = '';
+  rcdRequestedId.value = id;
+  agvTab.value = 'rcd';
+}
 
 async function loadCleanUsage() {
   try {
@@ -1119,14 +1130,13 @@ const fileCategoryOptions = [
   { label: 'AGV 日志（AGV）', value: 'agvlog' },
   { label: 'TDCL', value: 'tdcl' },
   { label: 'evt', value: 'evt' },
-  { label: 'rcd（传感器/算法）', value: 'rcd' },
+  { label: 'RCD 日志（.hiklog）', value: 'rcdlog' },
   { label: 'lidar（激光）', value: 'lidar' },
   { label: 'SENS', value: 'sens' },
   { label: 'SLAM_LOG', value: 'slam_log' },
   { label: 'WPA', value: 'wpa' },
   { label: 'WCS 日志', value: 'wcslog' },
   { label: 'log_bak 压缩包', value: 'logbak' },
-  { label: 'RCD 查看日志（.hiklog）', value: 'rcdlog' },
   { label: 'HK 地图（.hk）', value: 'hkmap' },
   { label: '激光回放日志', value: 'hklaser' },
 ];
@@ -1398,7 +1408,7 @@ watch(() => agvForm.value.log_type, () => {
 const rcdTotalSize = computed(() => rcdFiles.value.reduce((s, f) => s + (f.size || 0), 0));
 const hkMapTotalSize = computed(() => mapFiles.value.reduce((s, f) => s + (f.size || 0), 0));
 const hkLaserTotalSize = computed(() => laserFiles.value.reduce((s, f) => s + (f.size || 0), 0));
-const agvTypesTotalSize = computed(() => agvLogTypes.value.reduce((s, t) => s + (t.total_size || 0), 0));
+const agvTypesTotalSize = computed(() => agvLogTypes.value.filter((t) => t.key !== 'rcd').reduce((s, t) => s + (t.total_size || 0), 0));
 const totalLogSize = computed(() =>
   (cleanUsage.value.wcslog?.total_size || 0)
   + (cleanUsage.value.logbak?.total_size || 0)
@@ -1410,7 +1420,7 @@ const diskUsageText = computed(() => {
   if (agvTypesTotalSize.value) parts.push(`AGV 日志类 ${formatSize(agvTypesTotalSize.value)}`);
   if (cleanUsage.value.wcslog) parts.push(`WCS ${cleanUsage.value.wcslog.total_size_str}`);
   if (cleanUsage.value.logbak) parts.push(`log_bak ${cleanUsage.value.logbak.total_size_str}`);
-  if (rcdFiles.value.length) parts.push(`RCD 查看 ${formatSize(rcdTotalSize.value)}`);
+  if (rcdFiles.value.length) parts.push(`RCD 日志 ${formatSize(rcdTotalSize.value)}`);
   if (mapFiles.value.length) parts.push(`地图 ${formatSize(hkMapTotalSize.value)}`);
   if (laserFiles.value.length) parts.push(`激光回放 ${formatSize(hkLaserTotalSize.value)}`);
   return parts.join(' + ');
@@ -1569,7 +1579,12 @@ loadFileManager();
 
           <!-- RCD 日志 -->
           <n-tab-pane name="rcd" tab="RCD 日志">
-            <RcdLogView />
+            <RcdLogView :requested-file-id="rcdRequestedId" />
+          </n-tab-pane>
+
+          <!-- EVT / SENS 联合诊断 -->
+          <n-tab-pane name="evt_sens" tab="EVT / SENS 分析">
+            <EvtSensLogView @open-rcd="onOpenRcdFromEvtSens" />
           </n-tab-pane>
 
           <!-- WPA 无线网络日志分析 -->
@@ -1938,7 +1953,7 @@ loadFileManager();
         <n-card size="small" title="日志文件管理">
           <n-space v-if="agvLogTypes.length || Object.keys(cleanUsage).length || rcdFiles.length || mapFiles.length || laserFiles.length"
             style="margin-bottom:12px">
-            <n-tag v-for="t in agvLogTypes" :key="t.key" size="small"
+            <n-tag v-for="t in agvLogTypes.filter((x) => x.key !== 'rcd')" :key="t.key" size="small"
               :type="fileCategory === t.category ? 'info' : 'default'">
               {{ t.label }}: {{ t.total_size_str }} ({{ t.file_count }} 个文件)
             </n-tag>
@@ -1949,7 +1964,7 @@ loadFileManager();
               log_bak: {{ cleanUsage.logbak.total_size_str }} ({{ cleanUsage.logbak.file_count }} 个文件)
             </n-tag>
             <n-tag size="small" :type="fileCategory === 'rcdlog' ? 'info' : 'default'">
-              RCD 查看: {{ formatSize(rcdTotalSize) }} ({{ rcdFiles.length }} 个文件)
+              RCD 日志: {{ formatSize(rcdTotalSize) }} ({{ rcdFiles.length }} 个文件)
             </n-tag>
             <n-tag size="small" :type="fileCategory === 'hkmap' ? 'info' : 'default'">
               HK 地图: {{ formatSize(hkMapTotalSize) }} ({{ mapFiles.length }} 个文件)

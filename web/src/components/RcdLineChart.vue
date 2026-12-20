@@ -66,8 +66,24 @@ const PALETTE = [
   '#a16207',
 ]
 
+const DARK_PALETTE = [
+  '#60a5fa',
+  '#4ade80',
+  '#fbbf24',
+  '#f87171',
+  '#c084fc',
+  '#22d3ee',
+  '#f472b6',
+  '#a3e635',
+  '#fb923c',
+  '#818cf8',
+  '#2dd4bf',
+  '#facc15',
+]
+
 const containerRef = ref(null)
 const canvasRef = ref(null)
+const isDark = ref(false)
 const size = ref({ w: 800, h: props.height })
 const view = ref({ t0: 0, t1: 1 })
 const fullRange = ref({ t0: 0, t1: 1 })
@@ -88,7 +104,7 @@ const seriesView = computed(() => {
       ...s,
       key: `${s.topic_id ?? ''}:${s.label ?? ''}:${s.title ?? i}`,
       points,
-      color: s.color || PALETTE[i % PALETTE.length],
+      color: s.color || (isDark.value ? DARK_PALETTE : PALETTE)[i % PALETTE.length],
       axis: s.axis === 'right' ? 'right' : 'left',
       name: s.tip || s.title || `曲线 ${i + 1}`,
       valueLabels: s.value_labels || null,
@@ -186,6 +202,7 @@ function valueAt(s, t) {
   if (s.step) {
     const i = lowerBound(pts, t)
     const idx = Math.max(0, Math.min(pts.length - 1, i > 0 ? i - 1 : 0))
+    if (pts[idx][1] === null || pts[idx][1] === undefined) return null
     return { index: idx, t: Number(pts[idx][0]), v: Number(pts[idx][1]) }
   }
   const i = lowerBound(pts, t)
@@ -196,6 +213,7 @@ function valueAt(s, t) {
     const d1 = Math.abs(Number(pts[i][0]) - t)
     idx = d0 <= d1 ? i - 1 : i
   }
+  if (pts[idx][1] === null || pts[idx][1] === undefined) return null
   return { index: idx, t: Number(pts[idx][0]), v: Number(pts[idx][1]) }
 }
 
@@ -220,6 +238,7 @@ function axisDomain(axis, side) {
     for (const pt of s.points) {
       const t = Number(pt[0])
       if (t < t0 || t > t1) continue
+      if (pt[1] === null || pt[1] === undefined) continue
       const v = Number(pt[1])
       if (!Number.isFinite(v)) continue
       if (v < min) min = v
@@ -304,7 +323,7 @@ function draw() {
   // 网格与刻度
   ctx.strokeStyle = border
   ctx.lineWidth = 1
-  ctx.globalAlpha = 0.65
+  ctx.globalAlpha = isDark.value ? 1 : 0.65
   const yTicks = 5
   for (let i = 0; i < yTicks; i++) {
     const frac = i / (yTicks - 1)
@@ -383,7 +402,16 @@ function draw() {
     let prevY = 0
     for (let i = startIdx; i < endIdx; i++) {
       const t = Number(pts[i][0])
-      const v = Number(pts[i][1])
+      if (pts[i][1] === null || pts[i][1] === undefined) {
+        started = false
+        continue
+      }
+      const rawV = Number(pts[i][1])
+      if (!Number.isFinite(rawV)) {
+        started = false
+        continue
+      }
+      const v = rawV
       const x = tToPx(t)
       const y = yToPx(v, dom)
       if (!started) {
@@ -455,8 +483,8 @@ function updateHover(px, py) {
     hover.value = null
     return
   }
-  const tipW = 250
-  const tipH = 34 + rows.length * 20
+  const tipW = Math.min(360, Math.max(180, size.value.w * 0.55))
+  const tipH = 34 + rows.length * 24
   let tipLeft = px + 14
   if (tipLeft + tipW > size.value.w) tipLeft = Math.max(8, px - tipW - 14)
   let tipTop = Math.min(py + 12, Math.max(8, size.value.h - tipH - 8))
@@ -588,14 +616,22 @@ watch(
   },
 )
 
+function syncTheme() {
+  isDark.value = document.documentElement.dataset.theme === 'dark'
+}
+
 onMounted(() => {
+  syncTheme()
   onResize()
   if (typeof ResizeObserver !== 'undefined' && containerRef.value) {
     resizeObserver = new ResizeObserver(onResize)
     resizeObserver.observe(containerRef.value)
   }
   if (typeof MutationObserver !== 'undefined') {
-    themeObserver = new MutationObserver(() => scheduleDraw())
+    themeObserver = new MutationObserver(() => {
+      syncTheme()
+      scheduleDraw()
+    })
     themeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['data-theme', 'class'],
@@ -632,8 +668,10 @@ onBeforeUnmount(() => {
 .legend-item {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .legend-item i,
@@ -646,10 +684,11 @@ onBeforeUnmount(() => {
 }
 
 .legend-name {
-  max-width: 230px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: none;
+  overflow: visible;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.4;
 }
 
 .legend-axis {
@@ -688,7 +727,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--rcd-border, #e3e6ec);
   border-radius: 8px;
   background: var(--rcd-card, #fff);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .rcd-chart-canvas-wrap canvas {
@@ -711,7 +750,7 @@ onBeforeUnmount(() => {
   position: absolute;
   z-index: 3;
   min-width: 170px;
-  max-width: 300px;
+  max-width: min(440px, 82vw);
   padding: 6px 8px;
   border-radius: 7px;
   border: 1px solid var(--rcd-border, #e3e6ec);
@@ -720,6 +759,7 @@ onBeforeUnmount(() => {
   pointer-events: none;
   font-size: 11.5px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .tt-time {
@@ -730,27 +770,29 @@ onBeforeUnmount(() => {
 
 .tt-row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
+  flex-wrap: wrap;
   gap: 5px;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .tt-name {
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: none;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .tt-val {
   margin-left: auto;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .tt-meaning {
   color: var(--rcd-accent, #18a058);
-  max-width: 110px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: none;
+  white-space: normal;
+  word-break: break-word;
 }
 </style>

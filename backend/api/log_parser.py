@@ -60,7 +60,7 @@ AGV_LOG_TYPES: dict[str, dict] = {
         "label": "rcd",
         "desc": "传感器、算法输入输出帧率日志与实时运行信息",
         "remote_dir": "/mnt/rcd",
-        "local_dir": "rcd",
+        "local_dir": "rcd_log",
     },
     "lidar": {
         "label": "lidar",

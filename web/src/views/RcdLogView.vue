@@ -7,7 +7,7 @@
   >
     <div class="rcd-toolbar">
       <n-select
-        v-model:value="currentId"
+        v-model:value="selectedId"
         class="file-select"
         size="small"
         filterable
@@ -15,7 +15,15 @@
         :loading="filesLoading"
         placeholder="选择 RCD 日志文件"
       />
-      <n-button size="small" type="primary" :loading="uploading" @click="pickFile">
+      <n-button
+        size="small"
+        type="primary"
+        :disabled="!selectedId"
+        @click="loadSelected"
+      >
+        加载
+      </n-button>
+      <n-button size="small" secondary :loading="uploading" @click="pickFile">
         上传 .hiklog
       </n-button>
       <n-button size="small" secondary :loading="filesLoading" @click="refreshFiles()">
@@ -42,7 +50,24 @@
 
     <div v-if="!currentId" class="rcd-empty">
       <div class="empty-title">未选择 RCD 日志</div>
-      <div class="empty-sub">上传或从上方选择一个 .hiklog 格式的 RCD 日志文件开始查看</div>
+      <div class="empty-sub">
+        从上方选择日志后点击「加载」查看，或上传 / 拖拽 .hiklog 格式的 RCD 日志文件
+      </div>
+      <div v-if="rcdFiles.length" class="quick-pick">
+        <div class="quick-pick-title">已有日志（点击加载）</div>
+        <div class="quick-pick-list">
+          <button
+            v-for="f in rcdFiles.slice(0, 12)"
+            :key="f.id"
+            type="button"
+            class="quick-pick-item"
+            @click="loadFileById(f.id)"
+          >
+            <span class="quick-pick-name">{{ f.name }}</span>
+            <span class="quick-pick-meta">{{ [f.source_label, formatBytes(f.size)].filter(Boolean).join(' · ') }}</span>
+          </button>
+        </div>
+      </div>
       <n-button type="primary" :loading="uploading" @click="pickFile">上传 .hiklog 文件</n-button>
     </div>
 
@@ -679,6 +704,10 @@ import RcdTimeline from '@/components/RcdTimeline.vue'
 import RcdXyChart from '@/components/RcdXyChart.vue'
 import { formatBytes } from '@/composables/hkMapCanvas'
 
+const props = defineProps({
+  requestedFileId: { type: String, default: '' },
+})
+
 const TABS = [
   { key: 'timeline', label: '状态时间线' },
   { key: 'overview', label: '概览' },
@@ -702,6 +731,7 @@ const AN_FUNC_OPTIONS = [
 const message = useMessage()
 
 const currentId = ref(null)
+const selectedId = ref(null)
 const uploading = ref(false)
 const deleting = ref(false)
 const draggingOver = ref(false)
@@ -799,7 +829,7 @@ let chartToken = 0
 
 const fileOptions = computed(() =>
   rcdFiles.value.map((f) => ({
-    label: `${f.name}（${formatBytes(f.size)}）`,
+    label: `${f.name}（${formatBytes(f.size)}${f.source_label ? ' · ' + f.source_label : ''}）`,
     value: f.id,
   })),
 )
@@ -1321,7 +1351,7 @@ async function uploadFiles(list) {
         if (data.duplicated) message.info(`相同文件已存在：${data.name}`)
         else message.success(`上传成功：${data.name}`)
         await loadRcdFiles()
-        currentId.value = data.id
+        loadFileById(data.id)
       } catch (e) {
         message.error(`上传失败 ${file.name}：${e.response?.data?.detail || e.message}`)
       }
@@ -1331,23 +1361,27 @@ async function uploadFiles(list) {
   }
 }
 
-async function refreshFiles(initial = false) {
+function loadFileById(id) {
+  if (!id) return
+  selectedId.value = id
+  if (currentId.value === id) {
+    loadCurrent(id)
+  } else {
+    currentId.value = id
+  }
+}
+
+function loadSelected() {
+  loadFileById(selectedId.value)
+}
+
+async function refreshFiles() {
   try {
     await loadRcdFiles()
     const exist = new Set(rcdFiles.value.map((f) => f.id))
     if (currentId.value && !exist.has(currentId.value)) currentId.value = null
-    if (!currentId.value && rcdFiles.value.length) {
-      let pick = null
-      if (initial) {
-        try {
-          const saved = localStorage.getItem('rcd_sel_id')
-          if (saved && exist.has(saved)) pick = saved
-        } catch {
-          /* ignore */
-        }
-      }
-      currentId.value = pick || rcdFiles.value[0].id
-    }
+    if (selectedId.value && !exist.has(selectedId.value)) selectedId.value = null
+    if (!selectedId.value && currentId.value) selectedId.value = currentId.value
   } catch (e) {
     message.error(`获取 RCD 日志列表失败：${e.response?.data?.detail || e.message}`)
   }
@@ -1361,8 +1395,8 @@ async function removeCurrent() {
     await deleteRcdFile(id)
     message.success('已删除')
     currentId.value = null
+    selectedId.value = null
     await loadRcdFiles()
-    if (rcdFiles.value.length) currentId.value = rcdFiles.value[0].id
   } catch (e) {
     message.error(`删除失败：${e.response?.data?.detail || e.message}`)
   } finally {
@@ -1446,7 +1480,12 @@ function resetDetail() {
 
 async function loadCurrent(id) {
   resetDetail()
-  if (!id) return
+  if (!id) {
+    info.value = null
+    infoError.value = ''
+    infoLoading.value = false
+    return
+  }
   const token = ++infoToken
   infoLoading.value = true
   try {
@@ -2037,12 +2076,31 @@ watch(currentId, (id) => {
     } catch {
       /* ignore */
     }
+    if (selectedId.value !== id) selectedId.value = id
   }
   loadCurrent(id)
 })
 
+watch(
+  () => props.requestedFileId,
+  async (id) => {
+    if (!id) return
+    try {
+      await loadRcdFiles()
+      if (rcdFiles.value.some((f) => f.id === id)) {
+        loadFileById(id)
+      } else {
+        message.warning('目标 RCD 文件不在日志列表中')
+      }
+    } catch {
+      /* ignore */
+    }
+  },
+  { immediate: true },
+)
+
 onMounted(() => {
-  refreshFiles(true)
+  refreshFiles()
 })
 </script>
 
@@ -2058,10 +2116,51 @@ onMounted(() => {
 }
 
 [data-theme='dark'] .rcd-view {
-  --rcd-border: rgba(255, 255, 255, 0.12);
-  --rcd-muted: rgba(255, 255, 255, 0.55);
+  --rcd-border: rgba(255, 255, 255, 0.14);
+  --rcd-muted: rgba(255, 255, 255, 0.72);
   --rcd-card: #1c2029;
   --rcd-sub: #232833;
+  --rcd-accent: #4ade80;
+}
+[data-theme='dark'] .rcd-view .link-btn,
+[data-theme='dark'] .rcd-view .topic-link,
+[data-theme='dark'] .rcd-view .occ-chip:hover {
+  color: #60a5fa;
+}
+[data-theme='dark'] .rcd-view .sev-tag {
+  color: #fbbf24;
+}
+[data-theme='dark'] .rcd-view .sev-tag.error {
+  color: #fca5a5;
+}
+[data-theme='dark'] .rcd-view .sel-text.lv-alarm {
+  color: #fbbf24;
+}
+[data-theme='dark'] .rcd-view .sel-text.lv-error {
+  color: #fca5a5;
+}
+[data-theme='dark'] .rcd-view .sel-text.lv-normal {
+  color: #86efac;
+}
+[data-theme='dark'] .rcd-view .ok-text {
+  color: #4ade80;
+}
+[data-theme='dark'] .rcd-view .sev-text.error {
+  color: #fca5a5;
+}
+[data-theme='dark'] .rcd-view .sev-text.alarm,
+[data-theme='dark'] .rcd-view .mini-table td.warn,
+[data-theme='dark'] .rcd-view .chip.warn,
+[data-theme='dark'] .rcd-view .analysis-headline.warn {
+  color: #fbbf24;
+}
+[data-theme='dark'] .rcd-view .tl-all-clear {
+  color: #86efac;
+}
+[data-theme='dark'] .rcd-view .rcd-empty.error .empty-title,
+[data-theme='dark'] .rcd-view .diag-state.error,
+[data-theme='dark'] .rcd-view .occ-dur.pending {
+  color: #fca5a5;
 }
 
 .rcd-toolbar {
@@ -2085,10 +2184,60 @@ onMounted(() => {
 .toolbar-hint {
   color: var(--rcd-muted);
   font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
   min-width: 0;
+}
+
+.quick-pick {
+  width: min(640px, 100%);
+  text-align: left;
+  border: 1px solid var(--rcd-border);
+  border-radius: 10px;
+  background: var(--rcd-sub);
+  padding: 10px 12px;
+  margin: 4px 0;
+}
+.quick-pick-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 7px;
+}
+.quick-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+}
+.quick-pick-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+.quick-pick-item:hover {
+  border-color: rgba(37, 99, 235, 0.45);
+  background: rgba(37, 99, 235, 0.08);
+}
+.quick-pick-name {
+  word-break: break-all;
+}
+.quick-pick-meta {
+  color: var(--rcd-muted);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .rcd-empty,
@@ -2167,26 +2316,27 @@ onMounted(() => {
 .file-summary {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .summary-name {
   font-size: 13px;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 360px;
+  white-space: normal;
+  overflow: visible;
+  max-width: none;
+  word-break: break-all;
 }
 
 .summary-meta {
   color: var(--rcd-muted);
   font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  word-break: break-word;
 }
 
 .panel {
@@ -2424,9 +2574,9 @@ code {
 .tt-name {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow: visible;
+  word-break: break-all;
 }
 
 .tt-count {
@@ -2518,9 +2668,9 @@ code {
   font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
   color: var(--rcd-muted);
   font-weight: 400;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  word-break: break-word;
 }
 
 .cell-tr {
@@ -2583,9 +2733,9 @@ code {
 .topic-title-sub {
   font-size: 11px;
   color: var(--rcd-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  word-break: break-word;
 }
 
 .placeholder {
@@ -3127,9 +3277,10 @@ code {
 .ov-alert-text {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow: visible;
+  word-break: break-word;
+  line-height: 1.4;
 }
 
 .ov-actions {

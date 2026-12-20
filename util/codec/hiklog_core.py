@@ -36,6 +36,8 @@ FILE_HEADER_LEN = 16
 SESSION_HEADER_LEN = 68  # 4B magic + 64B 会话名
 
 _TOKEN_RE = re.compile(r"([a-zA-Z])(?:\[(\d+)\])?")
+# hiklog 自定义定长字符串类型：n=4B、N=16B、Z=64B、T=256B
+_CHAR_LEN = {"n": 4, "N": 16, "Z": 64, "T": 256}
 
 
 class HiklogError(ValueError):
@@ -107,12 +109,13 @@ class ChunkStream:
         parts: list[bytes] = []
         if self._avail() > 0:
             parts.append(bytes(self._buf[self._off:]))
-            self._buf.clear()
-            self._off = 0
+        self._buf.clear()
+        self._off = 0
         while self._pull():
-            if self._buf:
-                parts.append(bytes(self._buf))
+            if self._avail() > 0:
+                parts.append(bytes(self._buf[self._off:]))
                 self._buf.clear()
+                self._off = 0
         return b"".join(parts)
 
 
@@ -155,25 +158,32 @@ class Schema:
         self.fields = fields
         self.columns = self._parse_columns()
         self.labels = self._build_labels()
-        if layout == "Z":
-            self.struct = None
-        else:
-            fmt = "<" + re.sub(
-                r"([a-zA-Z])\[(\d+)\]", lambda m: m.group(2) + m.group(1), layout
+        fmt = "<" + re.sub(
+            r"([a-zA-Z])(?:\[(\d+)\])?",
+            lambda m: (
+                f"{_CHAR_LEN[m.group(1)] * int(m.group(2) or 1)}s"
+                if m.group(1) in _CHAR_LEN
+                else f"{m.group(2) or 1}{m.group(1)}"
+            ),
+            layout,
+        )
+        try:
+            self.struct = struct.Struct(fmt)
+        except struct.error as e:
+            raise HiklogError(f"topic {name} 0x{sid:04x} 的 layout 无法解析：{e}")
+        if self.struct.size != size:
+            raise HiklogError(
+                f"topic {name} 0x{sid:04x} 长度不匹配：layout={self.struct.size} schema={size}"
             )
-            try:
-                self.struct = struct.Struct(fmt)
-            except struct.error as e:
-                raise HiklogError(f"topic {name} 0x{sid:04x} 的 layout 无法解析：{e}")
-            if self.struct.size != size:
-                raise HiklogError(
-                    f"topic {name} 0x{sid:04x} 长度不匹配：layout={self.struct.size} schema={size}"
-                )
 
     def _parse_columns(self) -> list[tuple[str, int | None, str]]:
         if self.layout == "Z":
             return [(self.fields[0] if self.fields else "value", None, "Z")]
-        toks = [(m.group(1), int(m.group(2) or 1)) for m in _TOKEN_RE.finditer(self.layout)]
+        # 'c' 是 char 数组，自定义定长字符串（n/N/Z/T）按单字段处理
+        toks = [
+            (m.group(1), int(m.group(2) or 1) if m.group(1) == "c" else 1)
+            for m in _TOKEN_RE.finditer(self.layout)
+        ]
         n_scalar = sum(c for _, c in toks)
         cols: list[tuple[str, int | None, str]] = []
         if len(self.fields) == n_scalar:
@@ -228,6 +238,9 @@ class Schema:
                     buf += vals[i]
                     i += 1
                 out.append(_decode_text(bytes(buf).split(b"\x00", 1)[0]))
+            elif ch in _CHAR_LEN:
+                out.append(_decode_text(vals[i].split(b"\x00", 1)[0]))
+                i += 1
             else:
                 out.append(vals[i])
                 i += 1
