@@ -1,13 +1,14 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 
 import httpx
 from datetime import datetime
 from ipaddress import ip_address
 
-from fastapi import APIRouter, Body, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Body, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 
 from util.codec.agv_protocol_parser import AGVProtocolParser
 from util.logs.agvlog import (
@@ -17,9 +18,11 @@ from util.logs.agvlog import (
     get_pio_result,
     list_agv_logs,
     parse_agv_log,
+    parse_time_from_filename,
 )
 from util.core.logger import logger
 from util.logs.parse_wcs_log import MAX_FILES, WCSLOG_DIR, _collect_default_files, download_wcs_log, download_wcs_logbak, list_wcs_logbak, list_wcs_logs, parse
+from util.core.projects import project_data_dir
 
 log_parser_router = APIRouter(
     prefix="/log_parser",
@@ -32,6 +35,147 @@ CLEAN_DIRS = {
     "logbak": os.path.join(WCSLOG_DIR, "logbak"),
     "agvlog": agv_log_dir,
 }
+
+# ── AGV 车载日志类型 → 远程目录 / 服务端本地目录 ──────────────────────
+AGV_LOG_TYPES: dict[str, dict] = {
+    "agv": {
+        "label": "AGV",
+        "desc": "AGV任务执行流程日志（主控 carServer）",
+        "remote_dir": "/mnt/agv_log",
+        "local_dir": "agvlog",
+    },
+    "tdcl": {
+        "label": "TDCL",
+        "desc": "上镜头不识别的图像信息",
+        "remote_dir": "/mnt/tdcl",
+        "local_dir": "tdcl",
+    },
+    "evt": {
+        "label": "evt",
+        "desc": "事件日志（任务与告警事件）",
+        "remote_dir": "/mnt/evt",
+        "local_dir": "evt",
+    },
+    "rcd": {
+        "label": "rcd",
+        "desc": "传感器、算法输入输出帧率日志与实时运行信息",
+        "remote_dir": "/mnt/rcd",
+        "local_dir": "rcd",
+    },
+    "lidar": {
+        "label": "lidar",
+        "desc": "轮廓激光、导航激光日志",
+        "remote_dir": "/mnt/lidar",
+        "local_dir": "lidar",
+    },
+    "sens": {
+        "label": "SENS",
+        "desc": "感知库、识别库输入输出日志",
+        "remote_dir": "/mnt/sens",
+        "local_dir": "sens",
+    },
+    "slam_log": {
+        "label": "SLAM_LOG",
+        "desc": "Slam 定位库日志",
+        "remote_dir": "/mnt/llc_log",
+        "local_dir": "slam_log",
+    },
+    "wpa": {
+        "label": "WPA",
+        "desc": "wifi 网络信息",
+        "remote_dir": "/mnt/wpa",
+        "local_dir": "wpa",
+    },
+}
+
+
+def _agv_log_type_info(log_type: str) -> dict:
+    info = AGV_LOG_TYPES.get(log_type)
+    if info is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"未知日志类型 '{log_type}'，可选: {list(AGV_LOG_TYPES)}",
+        )
+    return info
+
+
+def _agv_log_type_dir(log_type: str) -> Path:
+    info = _agv_log_type_info(log_type)
+    directory = Path(project_data_dir()) / info["local_dir"]
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _safe_dir_file(directory: Path, filename: str) -> Path:
+    if (
+        not filename
+        or filename in (".", "..")
+        or "/" in filename
+        or "\\" in filename
+        or Path(filename).name != filename
+    ):
+        raise HTTPException(status_code=400, detail="非法文件名")
+    directory = directory.resolve()
+    path = (directory / filename).resolve()
+    if path.parent != directory:
+        raise HTTPException(status_code=400, detail="非法文件路径")
+    return path
+
+
+def _dir_usage(directory: Path) -> tuple[int, int]:
+    total = 0
+    count = 0
+    if directory.is_dir():
+        for f in directory.iterdir():
+            if not f.is_file():
+                continue
+            try:
+                total += f.stat().st_size
+                count += 1
+            except OSError:
+                pass
+    return total, count
+
+
+async def _save_upload_file(directory: Path, file: UploadFile) -> tuple[Path, int, bool]:
+    original = Path(file.filename or "log.bin").name.replace("\\", "_")
+    if original in (".", ".."):
+        original = "log.bin"
+    dest = _safe_dir_file(directory, original)
+    overwritten = dest.exists()
+    tmp = dest.with_name(dest.name + ".part")
+    size = 0
+    try:
+        with open(tmp, "wb") as out:
+            while True:
+                chunk = await file.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+                size += len(chunk)
+        tmp.replace(dest)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return dest, size, overwritten
+
+
+@log_parser_router.get("/agv_log_types")
+async def api_agv_log_types():
+    """AGV 车载日志类型列表及服务端本地占用。"""
+    items = []
+    for key, info in AGV_LOG_TYPES.items():
+        total, count = _dir_usage(_agv_log_type_dir(key))
+        items.append({
+            "key": key,
+            "label": info["label"],
+            "desc": info["desc"],
+            "remote_dir": info["remote_dir"],
+            "file_count": count,
+            "total_size": total,
+            "total_size_str": _format_size(total),
+        })
+    return items
 
 
 # ── AGV Protocol ──────────────────────────────────────────────────────
@@ -106,6 +250,22 @@ async def api_search_agv_logs(
 
 # ── AGV 下载 + PIO 分析 (对应 CLI: tools agvlog IP_OR_CARID --pio ...) ──
 
+def _remote_sort_key(f: dict):
+    """远程文件排序：AGV_ 日志按文件名内时间，其余按 mtime。"""
+    name = f.get("name", "")
+    try:
+        if name.startswith("AGV_"):
+            return parse_time_from_filename(name)
+        mtime = f.get("mtime")
+        if isinstance(mtime, str):
+            return datetime.fromisoformat(mtime.replace("Z", "+00:00")).replace(tzinfo=None)
+        if mtime:
+            return datetime.fromtimestamp(mtime)
+    except Exception:
+        pass
+    return datetime.min
+
+
 def _format_size(size):
     for unit in ["B", "KB", "MB", "GB"]:
         if size < 1024:
@@ -117,15 +277,20 @@ def _format_size(size):
 @log_parser_router.post("/agv_logs/download")
 async def api_download_agv_logs(
     ip_or_carid: str = Body(..., description="AGV IP address or car ID (same as CLI positional arg)"),
-    filenames: list[str] = Body([], description="Specific filenames to download, empty = download latest"),
-    prefix: str = Body("/mnt/agv_log/", description="Remote log directory path"),
-    count: int = Body(1, description="Number of latest files when filenames is empty"),
+    filenames: list[str] = Body([], description="Specific filenames to download, empty = download all"),
+    log_type: str = Body("agv", description="AGV log type key, e.g. agv/tdcl/evt/rcd/lidar/sens/slam_log/wpa"),
+    prefix: str | None = Body(None, description="Custom remote directory (defaults to the log type directory)"),
+    count: int = Body(0, description="Number of files when filenames is empty, 0 = all"),
 ):
-    """从 AGV 下载日志文件，通过 SSE 流式返回下载进度。
-    和 CLI `tools agvlog <ip> --download <prefix> --count N` 行为一致。
-    """
+    """从 AGV 指定日志目录下载任意类型的文件到服务端对应类型目录，SSE 返回进度。"""
+    info = _agv_log_type_info(log_type)
+    remote_dir = prefix or info["remote_dir"]
+    local_dir = str(_agv_log_type_dir(log_type))
     return StreamingResponse(
-        _sse_download(ip_or_carid, filenames, prefix, count, is_agvlog=True, need_agv_prefix=True),
+        _sse_download(
+            ip_or_carid, filenames, remote_dir, count or 0,
+            is_agvlog=False, need_agv_prefix=False, local_dir=local_dir,
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -163,10 +328,13 @@ async def api_agvlog_pio(
     )
 
 
-async def _sse_download(ip_or_carid, filenames, prefix, count, is_agvlog, need_agv_prefix):
+async def _sse_download(ip_or_carid, filenames, prefix, count, is_agvlog, need_agv_prefix, local_dir=None):
     """SSE 生成器：下载 AGV 日志，逐事件报告进度。"""
     from util.logs.agvlog import getip_from_carid, parse_time_from_filename
     from util.net.ssh import SSHManager
+
+    local_dir = str(local_dir or agv_log_dir)
+    os.makedirs(local_dir, exist_ok=True)
 
     # 解析 IP / carid
     carid = None
@@ -217,18 +385,24 @@ async def _sse_download(ip_or_carid, filenames, prefix, count, is_agvlog, need_a
             yield _sse("status", "列出远程文件 ...")
             res = await ssh.list_directory(path=f"/{prefix.strip('/')}")
             if need_agv_prefix:
-                agv_files = [f for f in res if f.get("is_file") and f.get("name", "").startswith("AGV_")]
+                remote_files = [f for f in res if f.get("is_file") and f.get("name", "").startswith("AGV_")]
+                remote_files.sort(key=lambda x: parse_time_from_filename(x["name"]), reverse=True)
             else:
-                agv_files = [f for f in res if f.get("is_file")]
-            agv_files.sort(key=lambda x: parse_time_from_filename(x["name"]), reverse=True)
-            filenames = [f["name"] for f in agv_files[:count]]
+                remote_files = [f for f in res if f.get("is_file")]
+                remote_files.sort(key=lambda x: _remote_sort_key(x), reverse=True)
+            if count and count > 0:
+                remote_files = remote_files[:count]
+            filenames = [f["name"] for f in remote_files]
             yield _sse("status", f"找到 {len(filenames)} 个文件待下载: {filenames}")
 
-        existing = set(os.listdir(agv_log_dir))
+        existing = set(os.listdir(local_dir))
         downloaded = []
 
         for fname in filenames:
             _current_file["name"] = fname
+            if "/" in fname or "\\" in fname or fname in (".", ".."):
+                yield _sse("error", f"非法文件名: {fname}")
+                continue
 
             if is_agvlog and carid and not fname.endswith(carid):
                 yield _sse("status", f"跳过 {fname} (carid 不匹配)")
@@ -242,7 +416,7 @@ async def _sse_download(ip_or_carid, filenames, prefix, count, is_agvlog, need_a
             yield _sse("status", f"开始下载: {fname}")
             ok = await ssh.download_file(
                 remote_path=f"{prefix}{fname}",
-                local_path=agv_log_dir,
+                local_path=local_dir,
                 callback=progress_cb,
             )
 
@@ -348,11 +522,14 @@ async def api_ls_agv(
 @log_parser_router.post("/agv_logs/remote_files")
 async def api_list_remote_agv_files(
     ip_or_carid: str = Body(..., description="AGV IP address or car ID"),
+    log_type: str = Query("agv", description="AGV log type key, e.g. agv/tdcl/evt/rcd/lidar/sens/slam_log/wpa"),
+    path: str = Query("", description="Custom remote directory path (optional)"),
 ):
-    """列出远程 AGV /mnt/agv_log/ 下以 AGV_ 开头的文件，用于下载下拉选择。"""
-    from util.logs.agvlog import getip_from_carid, parse_time_from_filename
+    """列出指定 AGV 日志类型目录下的全部文件，用于下载下拉选择。"""
+    from util.logs.agvlog import getip_from_carid
     from util.net.ssh import SSHManager
 
+    info = _agv_log_type_info(log_type)
     carid = None
     if "." not in ip_or_carid and 0 < len(ip_or_carid) < 6:
         carid = ip_or_carid
@@ -367,29 +544,97 @@ async def api_list_remote_agv_files(
     except ValueError:
         raise HTTPException(status_code=400, detail=f"无效的 IP 地址: {ip}")
 
+    remote_dir = "/" + (path or info["remote_dir"]).strip("/")
     ssh = SSHManager(ip, username="root", password="")
     try:
         await ssh.agv_auto_connect()
-        res = await ssh.list_directory(path="/mnt/agv_log")
-        files = [
-            f for f in res
-            if f.get("is_file") and f.get("name", "").startswith("AGV_")
-        ]
-        files.sort(key=lambda x: parse_time_from_filename(x["name"]), reverse=True)
+        res = await ssh.list_directory(path=remote_dir)
+        files = [f for f in res if f.get("is_file")]
+        files.sort(key=lambda x: _remote_sort_key(x), reverse=True)
         return {
             "ip": ip,
             "carid": carid,
+            "log_type": log_type,
+            "path": remote_dir,
             "files": [{
                 "name": f["name"],
                 "size": f.get("size", 0),
                 "size_str": _format_size(f.get("size", 0)),
                 "mtime": f.get("mtime", ""),
+                "is_agv": f.get("name", "").startswith("AGV_"),
             } for f in files],
         }
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e))
     finally:
         await ssh.disconnect()
+
+
+# ── AGV 各类型本地日志管理（列表 / 上传 / 删除 / 下载）──────────────────
+
+@log_parser_router.get("/agv_logs/types/{log_type}/files")
+async def api_list_agv_type_files(log_type: str):
+    directory = _agv_log_type_dir(log_type)
+    entries = []
+    for f in directory.iterdir():
+        if not f.is_file() or f.name.endswith(".part"):
+            continue
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        entries.append({
+            "filename": f.name,
+            "size": st.st_size,
+            "size_str": _format_size(st.st_size),
+            "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+            "_ts": st.st_mtime,
+        })
+    entries.sort(key=lambda e: e["_ts"], reverse=True)
+    for e in entries:
+        e.pop("_ts", None)
+    return entries
+
+
+@log_parser_router.post("/agv_logs/types/{log_type}/upload")
+async def api_upload_agv_type_file(log_type: str, file: UploadFile = File(...)):
+    directory = _agv_log_type_dir(log_type)
+    dest, size, overwritten = await _save_upload_file(directory, file)
+    return {"filename": dest.name, "size": size, "overwritten": overwritten}
+
+
+@log_parser_router.delete("/agv_logs/types/{log_type}")
+async def api_delete_agv_type_files(
+    log_type: str,
+    filenames: list[str] = Body(...),
+):
+    directory = _agv_log_type_dir(log_type)
+    deleted = []
+    errors = []
+    for name in filenames:
+        try:
+            path = _safe_dir_file(directory, name)
+        except HTTPException as e:
+            errors.append({"filename": name, "error": e.detail})
+            continue
+        if not path.is_file():
+            errors.append({"filename": name, "error": "文件不存在"})
+            continue
+        try:
+            path.unlink()
+            deleted.append(name)
+        except OSError as e:
+            errors.append({"filename": name, "error": str(e)})
+    return {"deleted": deleted, "count": len(deleted), "errors": errors}
+
+
+@log_parser_router.get("/agv_logs/types/{log_type}/download")
+async def api_download_agv_type_file(log_type: str, filename: str = Query(...)):
+    directory = _agv_log_type_dir(log_type)
+    path = _safe_dir_file(directory, filename)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return FileResponse(path, filename=path.name, media_type="application/octet-stream")
 
 
 # ── WCS Logs (对应 CLI: tools wcslog [files] [-c code]) ─────────────────
@@ -815,6 +1060,29 @@ async def api_clean_usage():
     return result
 
 
+@log_parser_router.post("/clean/{target}/upload")
+async def api_upload_clean_file(target: str, file: UploadFile = File(...)):
+    """上传文件到清理目标目录（wcslog / logbak / agvlog）。"""
+    if target not in CLEAN_DIRS:
+        raise HTTPException(status_code=400, detail=f"Invalid target '{target}', must be one of: {list(CLEAN_DIRS.keys())}")
+    directory = Path(CLEAN_DIRS[target])
+    directory.mkdir(parents=True, exist_ok=True)
+    dest, size, overwritten = await _save_upload_file(directory, file)
+    return {"filename": dest.name, "size": size, "overwritten": overwritten}
+
+
+@log_parser_router.get("/clean/{target}/download")
+async def api_download_clean_file(target: str, filename: str = Query(...)):
+    """从清理目标目录下载文件到浏览器。"""
+    if target not in CLEAN_DIRS:
+        raise HTTPException(status_code=400, detail=f"Invalid target '{target}', must be one of: {list(CLEAN_DIRS.keys())}")
+    directory = Path(CLEAN_DIRS[target])
+    path = _safe_dir_file(directory, filename)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return FileResponse(path, filename=path.name, media_type="application/octet-stream")
+
+
 @log_parser_router.get("/clean/{target}")
 async def api_list_clean_files(target: str):
     """列出待清理目录的文件。target 只能是 agvlog 或 wcslog。"""
@@ -831,7 +1099,6 @@ async def api_list_clean_files(target: str):
         if os.path.isfile(p):
             stat = os.stat(p)
             entries.append({
-                "index": len(entries),
                 "filename": f,
                 "size": stat.st_size,
                 "size_str": _format_size(stat.st_size),
@@ -839,6 +1106,8 @@ async def api_list_clean_files(target: str):
             })
 
     entries.sort(key=lambda x: x["mtime"], reverse=True)
+    for i, e in enumerate(entries):
+        e["index"] = i
     total_size = sum(e["size"] for e in entries)
     return {
         "target": target,

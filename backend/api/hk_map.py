@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import struct
 import threading
 import uuid
@@ -23,18 +24,36 @@ from pathlib import Path
 
 import numpy as np
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from PIL import Image
 
 from util.codec import hk_map as hk
 from util.codec import laser_log
+from util.core.projects import project_data_dir
 
 hk_router = APIRouter(prefix="/hk", tags=["hk"])
 
-DATA_DIR = Path(__file__).parent.parent.parent / "util" / "data" / "hk"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-LASER_DIR = Path(__file__).parent.parent.parent / "util" / "data" / "hk_laser"
-LASER_DIR.mkdir(parents=True, exist_ok=True)
+_LEGACY_DATA_DIR = Path(__file__).parent.parent.parent / "util" / "data" / "hk"
+_LEGACY_LASER_DIR = Path(__file__).parent.parent.parent / "util" / "data" / "hk_laser"
+
+
+def _migrate_legacy_dir(legacy: Path, target: Path) -> None:
+    """把旧版全局目录中的文件迁移到当前项目的数据目录。"""
+    target.mkdir(parents=True, exist_ok=True)
+    if not legacy.is_dir():
+        return
+    for f in legacy.iterdir():
+        if not f.is_file():
+            continue
+        dest = target / f.name
+        if not dest.exists():
+            shutil.move(str(f), str(dest))
+
+
+DATA_DIR = project_data_dir() / "hk"
+LASER_DIR = project_data_dir() / "hk_laser"
+_migrate_legacy_dir(_LEGACY_DATA_DIR, DATA_DIR)
+_migrate_legacy_dir(_LEGACY_LASER_DIR, LASER_DIR)
 
 _ID_RE = re.compile(r"^[0-9a-f]{12}$")
 _MAX_OUT_PIXELS = 30_000_000
@@ -989,6 +1008,17 @@ def hk_files():
     return {"files": items}
 
 
+@hk_router.get("/files/{file_id}/download")
+def hk_download(file_id: str):
+    if not _ID_RE.fullmatch(file_id or ""):
+        raise HTTPException(status_code=400, detail="无效的文件 id")
+    path = _find_file(file_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    name = path.name.split("__", 1)[1] if "__" in path.name else path.name
+    return FileResponse(path, filename=name, media_type="application/octet-stream")
+
+
 @hk_router.delete("/files/{file_id}")
 def hk_delete(file_id: str):
     if not _ID_RE.fullmatch(file_id or ""):
@@ -1240,6 +1270,17 @@ async def laser_upload(file: UploadFile = File(...)):
         tmp.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"保存文件失败：{e}")
     return {"id": file_id, "name": original, "size": size, "type": kind, "duplicated": False}
+
+
+@hk_router.get("/laser/files/{file_id}/download")
+def laser_download(file_id: str):
+    if not _ID_RE.fullmatch(file_id or ""):
+        raise HTTPException(status_code=400, detail="无效的文件 id")
+    path = _find_laser_file(file_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="激光日志不存在")
+    name = path.name.split("__", 1)[1] if "__" in path.name else path.name
+    return FileResponse(path, filename=name, media_type="application/octet-stream")
 
 
 @hk_router.delete("/laser/files/{file_id}")

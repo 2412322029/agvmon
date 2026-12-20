@@ -1,0 +1,4253 @@
+{
+ "meta": {
+  "source": "MapStudioPro/Doc/WarningExcel/V4.1-算法告警状态汇总表.xlsx + Doc/AnalyzeAdvice/智能分析排查建议.xlsx",
+  "algorithm_alarm_count": 290,
+  "perception_count": 99,
+  "decision_pair_count": 31,
+  "embedded_category_count": 9
+ },
+ "algorithm_alarms": {
+  "1110": [
+   {
+    "component": "DAP",
+    "name": "失去底盘控制权",
+    "meaning": "运动库上报失去控制权状态",
+    "advice": "1.运动库不受控状态上报（拍急停、碰撞条触发等）",
+    "english": "Losing Control of the chassis"
+   }
+  ],
+  "1301": [
+   {
+    "component": "DAP",
+    "name": "底盘遇障停止",
+    "meaning": "底盘遇障停止，未上报障碍物方位",
+    "advice": "1.ROBOX或IAS回放判断是否正常遇障，若为误识别则找感知，若为误判断遇障则找决策",
+    "english": "Chassis Stopped by Obstacle"
+   }
+  ],
+  "1302": [
+   {
+    "component": "DAP",
+    "name": "前方遇障停止",
+    "meaning": "在车体系的前方遇障",
+    "advice": "1.ROBOX或IAS回放判断是否正常遇障，若为误识别则找感知，若为误判断遇障则找决策",
+    "english": "Front Side Stopped by Obstacle"
+   }
+  ],
+  "1303": [
+   {
+    "component": "DAP",
+    "name": "后方遇障停止",
+    "meaning": "在车体系的后方遇障",
+    "advice": "1.ROBOX或IAS回放判断是否正常遇障，若为误识别则找感知，若为误判断遇障则找决策",
+    "english": "Rear Side Stopped by Obstacle"
+   }
+  ],
+  "1304": [
+   {
+    "component": "DAP",
+    "name": "左方遇障停止",
+    "meaning": "在车体系的左方遇障",
+    "advice": "1.ROBOX或IAS回放判断是否正常遇障，若为误识别则找感知，若为误判断遇障则找决策",
+    "english": "Left Side Stopped by Obstacle"
+   }
+  ],
+  "1305": [
+   {
+    "component": "DAP",
+    "name": "右方遇障停止",
+    "meaning": "在车体系的右方遇障",
+    "advice": "1.ROBOX或IAS回放判断是否正常遇障，若为误识别则找感知，若为误判断遇障则找决策",
+    "english": "Right Side Stopped by Obstacle"
+   }
+  ],
+  "1306": [
+   {
+    "component": "DAP",
+    "name": "同步机构遇障停止",
+    "meaning": "同步机构运动过程遇障",
+    "advice": "1.ROBOX或IAS回放判断是否正常遇障，若为误识别则找感知，若为误判断遇障则找决策",
+    "english": "Synchronized Structure Stopped"
+   }
+  ],
+  "1312": [
+   {
+    "component": "DAP",
+    "name": "遇障减速",
+    "meaning": "障碍物距离AGV较远，进入三级减速靠近阶段",
+    "advice": "1.遇障停车前的减速过渡状态，ROBOX或IAS回放判断是否正常遇障减速，若为误识别则找感知，若为误判断遇障则找决策",
+    "english": "Slow Down by Obstacle"
+   }
+  ],
+  "1501": [
+   {
+    "component": "DAP",
+    "name": "辅助路径未下发",
+    "meaning": "平台未下发绕障辅助路径",
+    "advice": "1.DAP输入接口MRADAP_SET_INPUT_CMD_ASS.path_num=0，首先检查平台版本是否支持绕障；2.仍有问题，找平台和主控核对MRADAP_SET_INPUT_CMD_ASS信息是否下发；",
+    "english": "Auxiliary Path Not Sent"
+   }
+  ],
+  "1502": [
+   {
+    "component": "DAP",
+    "name": "辅助路径下发错误",
+    "meaning": "绕障辅助路径信息内容错误",
+    "advice": "1.DAP输入接口MRADAP_SET_INPUT_CMD_ASS.path信息错误（如非点、直线、bezier曲线类型错误、直线类型控制点数不是2个点、控制点数大于2个不是bezier曲线、th_ctrl非沿切线类型等），首先检查更新平台版本；2.仍有问题，找平台和主控核对DAP接口MRADAP_SET_INPUT_CMD_ASS中的路径信息是否规范正确。",
+    "english": "Sending Auxiliary Path Error"
+   }
+  ],
+  "1503": [
+   {
+    "component": "DAP",
+    "name": "左右路宽配置为0",
+    "meaning": "绕障辅助路径左右路宽同时为0",
+    "advice": "1.检查路线左右路宽配置值；",
+    "english": "Left and Right Road Config. 0"
+   }
+  ],
+  "1504": [
+   {
+    "component": "DAP",
+    "name": "前序状态不支持",
+    "meaning": "无法从前序状态切换到绕障",
+    "advice": "1.下载AGV、RCD日志找决策库；",
+    "english": "Previous Status Not Supported"
+   }
+  ],
+  "1505": [
+   {
+    "component": "DAP",
+    "name": "绕障功能未开启",
+    "meaning": "绕障使能未开启",
+    "advice": "1.打开roboX中动态绕障开关；2.开关打开无效，找主控确认是否正确配置；",
+    "english": "Obstacle-Avoiding Not Enabled"
+   }
+  ],
+  "1506": [
+   {
+    "component": "DAP",
+    "name": "绕障延时启动中",
+    "meaning": "绕障延时等待中",
+    "advice": "1.几秒内跳转为正常现象；2.长时间保持为异常，下载AGV、RCD日志找决策库；",
+    "english": "Obstacle-Avoiding Delayed"
+   }
+  ],
+  "1507": [
+   {
+    "component": "DAP",
+    "name": "无感知地图",
+    "meaning": "感知局部地图输入错误，无法进行绕障",
+    "advice": "1.DAP接口MRASENS_MAP_COM传入感知地图时间戳=0或者感知地图无数据，找感知库校验局部地图输出；",
+    "english": "No Sensing Map"
+   }
+  ],
+  "1508": [
+   {
+    "component": "DAP",
+    "name": "运行路径无碰撞",
+    "meaning": "当前运行路径不会发生碰撞，无需进行绕障",
+    "advice": "1.下载AGV、RCD、OSP日志找决策库；",
+    "english": "No Collision in Operation Path"
+   }
+  ],
+  "1509": [
+   {
+    "component": "DAP",
+    "name": "预瞄起点超出",
+    "meaning": "绕障起始点超出路径，无法进行绕障",
+    "advice": "1.下载AGV、RCD日志找决策库；",
+    "english": "Exceeding Pre-anchorage Point"
+   }
+  ],
+  "1510": [
+   {
+    "component": "DAP",
+    "name": "距离障碍物过远",
+    "meaning": "当前离障碍物尚远，无需进行绕障",
+    "advice": "1.下载AGV、RCD日志找决策库；",
+    "english": "Far from Obstacles"
+   }
+  ],
+  "1511": [
+   {
+    "component": "DAP",
+    "name": "当前非移动指令",
+    "meaning": "当前指令不是移动指令，无法进行绕障",
+    "advice": "1.下载AGV、RCD日志找决策库；",
+    "english": "Not Movement Commands Currently"
+   }
+  ],
+  "1512": [
+   {
+    "component": "DAP",
+    "name": "搜索成功",
+    "meaning": "路径搜索成功",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Search Succeeded"
+   }
+  ],
+  "1513": [
+   {
+    "component": "DAP",
+    "name": "当前点存在障碍物",
+    "meaning": "当前位置周围存在障碍物，路径搜索失败",
+    "advice": "1.检查并挪开当前小车周围靠近的障碍物，小车继续绕障；2.急停后遥控小车至另一个环境，自主上线；",
+    "english": "Obstacles in Current Point"
+   }
+  ],
+  "1514": [
+   {
+    "component": "DAP",
+    "name": "目标点存在障碍物",
+    "meaning": "绕障目标点存在障碍物，路径搜索失败",
+    "advice": "1.检查并挪开指令路线上绕障回归目标点的障碍物，小车继续绕障；2.急停后遥控小车至另一个环境，自主上线；",
+    "english": "Obstacles in Target Point"
+   }
+  ],
+  "1515": [
+   {
+    "component": "DAP",
+    "name": "搜索失败-无可行路径",
+    "meaning": "无法找到可行路径，路径搜索失败",
+    "advice": "1.检查并清理小车附近障碍物，拓宽通道；2.若觉得环境明显可绕但却报错不动，则下载AGV、RCD、OSP日志日志找决策库；",
+    "english": "Search Failed-No Available Path"
+   }
+  ],
+  "1516": [
+   {
+    "component": "DAP",
+    "name": "曲线规划成功",
+    "meaning": "曲线规划成功",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Curve Planning Succeeded"
+   }
+  ],
+  "1517": [
+   {
+    "component": "DAP",
+    "name": "规划失败-优化失败",
+    "meaning": "曲线优化计算失败，曲线规划失败",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Planning Failed-Optim. Failed"
+   }
+  ],
+  "1518": [
+   {
+    "component": "DAP",
+    "name": "规划失败-曲线遇障",
+    "meaning": "曲线会导致遇障，曲线规划失败",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Planning Failed-Stopped"
+   }
+  ],
+  "1519": [
+   {
+    "component": "DAP",
+    "name": "规划失败-曲线曲率大",
+    "meaning": "曲线曲率大，曲线规划失败",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Planning Failure-Large Curvity"
+   }
+  ],
+  "1520": [
+   {
+    "component": "DAP",
+    "name": "穿行规划成功",
+    "meaning": "直线穿行规划成功",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Pass Through Planning Succeeded"
+   }
+  ],
+  "1521": [
+   {
+    "component": "DAP",
+    "name": "穿行规划失败-参考点",
+    "meaning": "参考点不合适，穿行规划失败",
+    "advice": "1.正常现象，会后续跳转；2.长时间卡堵则清理周边障碍物，拓宽通道；",
+    "english": "Pass Through Failure-Reference"
+   }
+  ],
+  "1522": [
+   {
+    "component": "DAP",
+    "name": "穿行规划失败-构造",
+    "meaning": "构造参考线失败，穿行规划失败",
+    "advice": "1.正常现象，会后续跳转；2.长时间卡堵则清理周边障碍物，拓宽通道；",
+    "english": "Pass Through Failure-Structure"
+   }
+  ],
+  "1523": [
+   {
+    "component": "DAP",
+    "name": "穿行规划失败-优化",
+    "meaning": "直线优化失败，穿行规划失败",
+    "advice": "1.正常现象，会后续跳转；2.长时间卡堵则清理周边障碍物，拓宽通道；",
+    "english": "Pass Through Failure-Optim."
+   }
+  ],
+  "1524": [
+   {
+    "component": "DAP",
+    "name": "穿行规划失败-搜索",
+    "meaning": "动态规划搜索失败，穿行规划失败",
+    "advice": "1.正常现象，会后续跳转；2.长时间卡堵则清理周边障碍物，拓宽通道；",
+    "english": "Pass Through Failure-Search"
+   }
+  ],
+  "1525": [
+   {
+    "component": "DAP",
+    "name": "规划成功-停车下发",
+    "meaning": "路径规划成功，下发停车指令",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Planning Succeeded-AMR Stopping"
+   }
+  ],
+  "1526": [
+   {
+    "component": "DAP",
+    "name": "空间申请中",
+    "meaning": "绕障路径空间申请中",
+    "advice": "1.正常现象，会后续跳转；2.长时间卡堵则检查空间申请回复，DAP接口MRADAP_SPC_RPL；3.仍有问题，下载AGV、RCD日志找主控分析；",
+    "english": "Space Applying"
+   }
+  ],
+  "1527": [
+   {
+    "component": "DAP",
+    "name": "空间申请成功",
+    "meaning": "绕障路径空间申请成功",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Space Applying Succeeded"
+   }
+  ],
+  "1528": [
+   {
+    "component": "DAP",
+    "name": "空间申请失败",
+    "meaning": "绕障路径空间申请失败",
+    "advice": "1.正常现象，会后续跳转；2.长时间卡堵则观察并处理周围其他车情况，下载平台日志找规划库，下载相应车的AGV、RCD日志找决策库；",
+    "english": "Space Applying Failure"
+   }
+  ],
+  "1551": [
+   {
+    "component": "DAP",
+    "name": "辅助路径未下发",
+    "meaning": "平台未下发绕障辅助路径",
+    "advice": "1.检查更新平台版本；2.仍有问题，找平台，DAP接口MRADAP_SET_INPUT_CMD_ASS，没有全局辅助路径，\nif(0 == cmd_ass->path_num)",
+    "english": "Auxiliary Path Not Sent"
+   }
+  ],
+  "1552": [
+   {
+    "component": "DAP",
+    "name": "辅助路径下发错误",
+    "meaning": "绕障辅助路径信息内容错误",
+    "advice": "1.检查更新平台版本；2.仍有问题，找平台，DAP接口MRADAP_SET_INPUT_CMD_ASS，全局辅助路径信息错误，不是点，直线和贝塞尔类型；\ncmd_ass->path_ass[i].path.type  != MRA_PATH_TYP_PNT || MRA_PATH_TYP_LIN || MRA_PATH_TYP_BEZ; \nif (((i < (cmd_ass->path_num - 1)) && (1000 != cmd_ass->path_ass[i].t)) || //非最后段指令路径参数t不为1000\n    ((MRA_PATH_TYP_LIN == cmd_ass->path_ass[i].path.type) && (2 != cmd_ass->path_ass[i].path.point_num)) || //路径直线类型控制点个数不为2\n    ((2 < cmd_ass->path_ass[i].path.point_num) && (MRA_PATH_TYP_BEZ != cmd_ass->path_ass[i].path.type))) //路径控制点数大于2类型不是曲线\n   {\n    spec->state->STA_OSP_cmd_ass_vld = OSP_ASS_ERR_PATH_ERR;\n}",
+    "english": "Sending Auxiliary Path Error"
+   }
+  ],
+  "1553": [
+   {
+    "component": "DAP",
+    "name": "左右路宽配置为0",
+    "meaning": "绕障辅助路径左右路宽同时为0",
+    "advice": "1.检查路线左右路宽配置值，DAP接口MRADAP_SET_INPUT_CMD_ASS，没有配置路宽\n  if ((0 == act_buf_tmp->lane_left) && (0 == act_buf_tmp->lane_right)) //当无路宽时统计",
+    "english": "Left and Right Road Config. 0"
+   }
+  ],
+  "1554": [
+   {
+    "component": "DAP",
+    "name": "前序状态不支持",
+    "meaning": "无法从前序状态切换到绕障",
+    "advice": "1.找决策库；",
+    "english": "Previous Status Not Supported"
+   }
+  ],
+  "1555": [
+   {
+    "component": "DAP",
+    "name": "绕障功能未开启",
+    "meaning": "微入侵绕障使能未开启",
+    "advice": "1. 正常现象； 2. 如果想打开微入侵绕障功能，打开roboX中微入侵绕障开关，有问题找主控， DAP接口MRADAP_PARAM_OSP_MI_ENABLE  = 1010；",
+    "english": "Obstacle-Avoiding Not Enabled"
+   }
+  ],
+  "1556": [
+   {
+    "component": "DAP",
+    "name": "无感知地图",
+    "meaning": "感知局部地图输入错误，无法进行绕障",
+    "advice": "1.找感知库，DAP接口MRASENS_MAP_COM，感知地图时间戳=0或者感知地图无数据\nif ((0 == sens_map->time_stamp) || (HKA_NULL == sens_map->data_cost))；",
+    "english": "No Sensing Map"
+   }
+  ],
+  "1557": [
+   {
+    "component": "DAP",
+    "name": "当前非移动指令",
+    "meaning": "当前指令不是移动指令，无法进行绕障",
+    "advice": "1. 正常现象；2. 长时间卡堵在绕障状态，找决策库",
+    "english": "Not Movement Commands Currently"
+   }
+  ],
+  "1558": [
+   {
+    "component": "DAP",
+    "name": "指令变化",
+    "meaning": "微入侵绕障过程中指令变化",
+    "advice": "1.主控任务过滤错误，DAP接口MRADAP_SET_INPUT_CMD_ASS，绕障过程中指令不应该改变",
+    "english": "Command Change"
+   }
+  ],
+  "1559": [
+   {
+    "component": "DAP",
+    "name": "路径搜索成功",
+    "meaning": "微入侵绕障路径搜索成功",
+    "advice": "1.正常现象；",
+    "english": "Path Search Succeeded"
+   }
+  ],
+  "1560": [
+   {
+    "component": "DAP",
+    "name": "规划曲线曲率大",
+    "meaning": "曲线曲率大，曲线规划失败",
+    "advice": "1.正常现象，会后续跳转；2. 长时间卡堵则清理周边障碍物，拓宽通道；",
+    "english": "Planning Large Curvity"
+   }
+  ],
+  "1561": [
+   {
+    "component": "DAP",
+    "name": "规划曲线遇障",
+    "meaning": "曲线会导致遇障，曲线规划失败",
+    "advice": "1.正常现象，会后续跳转；2. 长时间卡堵则清理周边障碍物，拓宽通道；",
+    "english": "Curve Stopped by Obstacle"
+   }
+  ],
+  "1562": [
+   {
+    "component": "DAP",
+    "name": "非直线移动指令",
+    "meaning": "非直线类任务不会微入侵绕障",
+    "advice": "1.正常现象，会后续跳转；2. 长时间卡堵则清理周边障碍物，拓宽通道；3. 长时间卡堵在绕障状态，找决策库\nif (  (MRADAP_TSK_MOV   == act_now.rbt_act_typ) && (MRA_PATH_TYP_LIN == act_now.path.type)\n  &&(MRA_PATH_TYP_LIN == act_loc.path.type))",
+    "english": "Not Line Movement Commands"
+   }
+  ],
+  "1563": [
+   {
+    "component": "DAP",
+    "name": "路径偏置空间不足",
+    "meaning": "偏置空间不足时，微入侵无法绕障",
+    "advice": "1.正常现象，会后续跳转；2. 长时间卡堵则清理周边障碍物，拓宽通道；3. 长时间卡堵在绕障状态，找决策库",
+    "english": "Insufficient Deviation Space"
+   }
+  ],
+  "1564": [
+   {
+    "component": "DAP",
+    "name": "路径斜率不满足",
+    "meaning": "停障距离较小时，微入侵无法绕障",
+    "advice": "1.正常现象，会后续跳转；2. 长时间卡堵则清理周边障碍物，拓宽通道；3. 长时间卡堵在绕障状态，找决策库",
+    "english": "Unsatisfied Path Slope"
+   }
+  ],
+  "1565": [
+   {
+    "component": "DAP",
+    "name": "终点超出最后直线路径",
+    "meaning": "微入侵绕障终点超出限制，微入侵无法绕障",
+    "advice": "1.正常现象，会后续跳转；2. 长时间卡堵则清理周边障碍物，拓宽通道；3. 长时间卡堵在绕障状态，找决策库",
+    "english": "End Point Exceed. Last Path"
+   }
+  ],
+  "1566": [
+   {
+    "component": "DAP",
+    "name": "终点超出地图",
+    "meaning": "微入侵绕障终点在地图外，微入侵无法绕障",
+    "advice": "1.正常现象，会后续跳转；2. 长时间卡堵则清理周边障碍物，拓宽通道；3. 长时间卡堵在绕障状态，找决策库",
+    "english": "End Point Exceeding Map"
+   }
+  ],
+  "1567": [
+   {
+    "component": "DAP",
+    "name": "规划成功-停车下发",
+    "meaning": "路径规划成功，下发停车指令",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Planning Succeeded-AMR Stopping"
+   }
+  ],
+  "1568": [
+   {
+    "component": "DAP",
+    "name": "空间申请中",
+    "meaning": "微入侵绕障路径空间申请中",
+    "advice": "1.正常现象，会后续跳转；2.长时间卡堵则检查空间申请回复；3.仍有问题，找主控, DAP接口SPCM_LIST返回状态问题\nif (del_time >= 60000)  //空间反馈超时60秒，告警；",
+    "english": "Space Applying"
+   }
+  ],
+  "1569": [
+   {
+    "component": "DAP",
+    "name": "空间申请成功",
+    "meaning": "微入侵绕障路径空间申请成功",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Space Applying Succeeded"
+   }
+  ],
+  "1570": [
+   {
+    "component": "DAP",
+    "name": "空间申请失败",
+    "meaning": "微入侵绕障路径空间申请失败",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Space Applying Failure"
+   }
+  ],
+  "1571": [
+   {
+    "component": "DAP",
+    "name": "失败切换绕障",
+    "meaning": "切换动态绕障模式",
+    "advice": "1.正常现象，会后续跳转；2. 长时间卡堵在绕障状态，找决策库",
+    "english": "Obstacle Avoidance Failed"
+   }
+  ],
+  "1572": [
+   {
+    "component": "DAP",
+    "name": "切换运行路径无碰撞",
+    "meaning": "切换动态绕障模式，路径无碰撞，无需绕障",
+    "advice": "1.下载AGV、RCD、OSP日志找决策库；",
+    "english": "Operation Path Not Collision"
+   }
+  ],
+  "1573": [
+   {
+    "component": "DAP",
+    "name": "切换绕障功能未开启",
+    "meaning": "切换动态绕障模式，动态绕障未使能",
+    "advice": "1. 正常现象； 2. 如果想打开动态绕障功能，请打开roboX中动态绕障开关，有问题找主控， DAP接口MRADAP_PARAM_OSP_MI_ENABLE  = 1007",
+    "english": "Obstacle Avoidance Disabled"
+   }
+  ],
+  "1574": [
+   {
+    "component": "DAP",
+    "name": "切换预瞄起点超出",
+    "meaning": "切换动态绕障模式，绕障起始点超出路径，无法进行绕障",
+    "advice": "1.下载AGV、RCD、OSP日志找决策库；",
+    "english": "Pre-anchorage Point Exceed."
+   }
+  ],
+  "1575": [
+   {
+    "component": "DAP",
+    "name": "切换距离障碍物过远",
+    "meaning": "切换动态绕障模式，当前离障碍物尚远，无需进行绕障",
+    "advice": "1.下载AGV、RCD、OSP日志找决策库；",
+    "english": "Switch Far from Obstacles"
+   }
+  ],
+  "1576": [
+   {
+    "component": "DAP",
+    "name": "切换前端搜索成功",
+    "meaning": "切换动态绕障模式，前端搜索成功",
+    "advice": "1.正常现象，会后续跳转；",
+    "english": "Switch Front End Searched"
+   }
+  ],
+  "1577": [
+   {
+    "component": "DAP",
+    "name": "切换前端搜索失败",
+    "meaning": "切换动态绕障模式，前端搜索失败",
+    "advice": "1.下载AGV、RCD、OSP日志找决策库；",
+    "english": "Switch Front End Search Failure"
+   }
+  ],
+  "1578": [
+   {
+    "component": "DAP",
+    "name": "切换辅助路径错误",
+    "meaning": "切换动态绕障模式，辅助路径错误",
+    "advice": "1.检查更新平台版本；2.仍有问题，找平台，DAP接口MRADAP_SET_INPUT_CMD_ASS，参考1551，1552和1553， 检查路径是否为空， 路径内容不匹配，以及没有配置路宽；",
+    "english": "Switch Auxiliary Path Error"
+   }
+  ],
+  "1579": [
+   {
+    "component": "DAP",
+    "name": "路径搜索失败",
+    "meaning": "微入侵绕障模式无法完成绕障",
+    "advice": "1.正常现象，会后续跳转；2. 长时间卡堵在绕障状态，找决策库",
+    "english": "Searching Path Failure"
+   }
+  ],
+  "-1001": [
+   {
+    "component": "DAP",
+    "name": "结构参数错误",
+    "meaning": "车体部件数量错误",
+    "advice": "1. DAP接口rbt_geo.part_num错误(小于1或大于10)，\n找主控核查该参数",
+    "english": "Structure Parameter Error"
+   },
+   {
+    "component": "FLC",
+    "name": "定位使能配置异常",
+    "meaning": "定位使能配置异常",
+    "advice": "不满足告警条件即恢复",
+    "english": "Mode Enable Error"
+   }
+  ],
+  "-1002": [
+   {
+    "component": "DAP",
+    "name": "结构参数错误",
+    "meaning": "车体部件类型错误",
+    "advice": "1. DAP接口rbt_geo.part[i].type错误(非机器人相关部件类型)，\n找主控核查该参数：",
+    "english": "Structure Parameter Error"
+   },
+   {
+    "component": "FLC",
+    "name": "里程计跳变",
+    "meaning": "里程计跳变",
+    "advice": "帧间位姿变化量在阈值范围内",
+    "english": "Odom Data Jump"
+   }
+  ],
+  "-1003": [
+   {
+    "component": "DAP",
+    "name": "结构参数错误",
+    "meaning": "车体部件的顶部/底部参数错误",
+    "advice": "1 .DAP接口rbt_geo.part[i].top\\bottom小于0告警，\n找主控核查该参数",
+    "english": "Structure Parameter Error"
+   },
+   {
+    "component": "FLC",
+    "name": "里程计时戳异常",
+    "meaning": "里程计时戳异常",
+    "advice": "时戳恢复正常告警恢复",
+    "english": "Odom Data Timestamp Error"
+   }
+  ],
+  "-1004": [
+   {
+    "component": "DAP",
+    "name": "结构参数错误",
+    "meaning": "车体部件多边形顶点个数错误(仅支持4个顶点描述)",
+    "advice": "1.DAP接口 rbt_geo.part[i].poly.vertex_num != 4，\n找主控核查该参数",
+    "english": "Structure Parameter Error"
+   },
+   {
+    "component": "FLC",
+    "name": "陀螺仪数据跳变",
+    "meaning": "陀螺仪数据跳变",
+    "advice": "角速度跳变小于80度/s，持续告警转硬件排查",
+    "english": "Gyro Z Rot Jump"
+   }
+  ],
+  "-1010": [
+   {
+    "component": "DAP",
+    "name": "结构参数错误",
+    "meaning": "车体部件多边形存在顶点重合（整型10mm分辨率）",
+    "advice": "1.DAP接口的rbt_geo.part[i].poly.vertex坐标点(x,y)各坐标参数两两距离过近 ：(MRA_ABS(rbt_geo.part[i].poly.vertex[j].y - rbt_geo.part[i].poly.vertex[k].y) < 10)\n或(MRA_ABS(rbt_geo.part[i].poly.vertex[j].x - rbt_geo.part[i].poly.vertex[k].x) < 10)\n找主控核查多边形坐标点描述是否距离过近",
+    "english": "Structure Parameter Error"
+   },
+   {
+    "component": "FLC",
+    "name": "激光定位跳变",
+    "meaning": "激光定位跳变",
+    "advice": "按slam问题处理方法排查，slam重定位恢复",
+    "english": "L-SLAM Position Error"
+   }
+  ],
+  "-1011": [
+   {
+    "component": "DAP",
+    "name": "结构参数错误",
+    "meaning": "车体部件多边形不存在平行边",
+    "advice": "1.DAP接口的rbt_geo.part[i].poly.vertex坐标点(x,y)组成的边不平行，\n找主控核查底盘参数",
+    "english": "Structure Parameter Error"
+   },
+   {
+    "component": "FLC",
+    "name": "纹理偏差过大",
+    "meaning": "纹理偏差过大",
+    "advice": "按纹理问题处理方法排查，推到正常的纹理码或上线点处，纹理定位恢复即恢复；",
+    "english": "Texture Position Error"
+   }
+  ],
+  "-1012": [
+   {
+    "component": "DAP",
+    "name": "结构参数错误",
+    "meaning": "车体部件多边形描述顺序非逆时针排序",
+    "advice": "1DAP接口的rbt_geo.part[i].poly.vertex坐标点(x,y)组成的描述顺序非逆时针，\n找主控核查底盘参数",
+    "english": "Structure Parameter Error"
+   },
+   {
+    "component": "FLC",
+    "name": "巡线位姿偏差过大",
+    "meaning": "巡线位姿偏差过大",
+    "advice": "巡线偏差满足阈值即恢复",
+    "english": "Line Position Error"
+   }
+  ],
+  "-1013": [
+   {
+    "component": "DAP",
+    "name": "结构参数错误",
+    "meaning": "叉臂部件数量错误",
+    "advice": "1..DAP接口的rbt_geo为叉臂类型的部件（rbt_geo.part[i]..type == MRA_PRT_TYP_RBT_FOK）大于2个\n找主控核查底盘参数",
+    "english": "Structure Parameter Error"
+   },
+   {
+    "component": "FLC",
+    "name": "十字位姿偏差过大",
+    "meaning": "十字位姿偏差过大",
+    "advice": "十字仅在纹理建图中使用，目前定位中未涉及；",
+    "english": "Cross Position Error"
+   }
+  ],
+  "-1014": [
+   {
+    "component": "DAP",
+    "name": "结构参数错误",
+    "meaning": "叉臂部件多边形不存在平行边",
+    "advice": "1..DAP接口的rbt_geo为叉臂类型的部件对应的.part[i].poly.vertex坐标点(x,y)组成的边不平行，\n找主控核查底盘参数",
+    "english": "Structure Parameter Error"
+   },
+   {
+    "component": "FLC",
+    "name": "第三方位姿偏差过大",
+    "meaning": "第三方位姿偏差过大",
+    "advice": "恢复第三方定位，触发FLC_Reset重置算法库",
+    "english": "Temp Position Error"
+   }
+  ],
+  "-1020": [
+   {
+    "component": "DAP",
+    "name": "货架部件数量超限",
+    "meaning": "货架部件数量错误(大于32个）",
+    "advice": "1.DAP接口的pod_outl.part_num>32，\n找主控核查货架的多边形数量是否正确",
+    "english": "Rack Comp. Number Exceed. Limit"
+   },
+   {
+    "component": "FLC",
+    "name": "置信度低",
+    "meaning": "置信度低",
+    "advice": "一般是持续无定位信息，置信度低达到阈值",
+    "english": "Location Low Confidence"
+   }
+  ],
+  "-1021": [
+   {
+    "component": "DAP",
+    "name": "货架部件类型错误",
+    "meaning": "货架部件的类型错误",
+    "advice": "1.DAP接口的pod_outl.part[i].type错误，\n找主控核查货架的描述的类型是否正确",
+    "english": "Rack Comp. Type Error"
+   },
+   {
+    "component": "FLC",
+    "name": "打滑异常",
+    "meaning": "打滑异常",
+    "advice": "陀螺仪角速度和里程计角速度差异较小，无旋转打滑的情况告警可自恢复，直行打滑需推到下一个地码恢复；",
+    "english": "Slipping Error"
+   }
+  ],
+  "-1022": [
+   {
+    "component": "DAP",
+    "name": "货架部件高度参数错误",
+    "meaning": "货架部件描述的高度信息错误",
+    "advice": "1 .DAP接口pod_outl.part[i].top\\bottom小于0告警，\n找主控核查该参数",
+    "english": "Rack Comp. Height Pram. Error"
+   },
+   {
+    "component": "FLC",
+    "name": "纹理建图拓扑未更新",
+    "meaning": "纹理建图拓扑未更新",
+    "advice": "检查拓扑路径",
+    "english": "Tex Mapping Topo No Updated"
+   }
+  ],
+  "-1030": [
+   {
+    "component": "DAP",
+    "name": "货架部件顶点个数错误",
+    "meaning": "货架部件多边形顶点个数错误(仅支持4个顶点描述)",
+    "advice": "1.DAP接口pod_outl.part[i].poly.vertex_num != 4，\n找主控核查该参数",
+    "english": "Rack Comp. Vertex Number Error"
+   }
+  ],
+  "-1031": [
+   {
+    "component": "DAP",
+    "name": "货架部件顶点重合",
+    "meaning": "货架部件多边形存在顶点重合（整型10mm分辨率）",
+    "advice": "1.DAP接口的pod_outl.part[i].poly.vertex坐标点(x,y)各坐标参数两两距离过近 ：(MRA_ABS(pod_outl.part[i].poly.vertex[j].y -pod_outl.part[i].poly.vertex[k].y) < 10)\n或(MRA_ABS(pod_outl.part[i].poly.vertex[j].x -pod_outl.part[i].poly.vertex[k].x) < 10)\n找主控核查货架多边形坐标点描述是否距离过近",
+    "english": "Rack Comp. Vertex Overlapping"
+   }
+  ],
+  "-1032": [
+   {
+    "component": "DAP",
+    "name": "货架部件无平行边",
+    "meaning": "货架部件多边形描述没有一对平行的边",
+    "advice": "1.DAP接口的pod_outl.part[i].poly.vertex坐标点(x,y)组成的边不平行，\n找主控核查货架描述参数",
+    "english": "Rack Comp. No Parallel Side"
+   }
+  ],
+  "-1033": [
+   {
+    "component": "DAP",
+    "name": "货架部件顶点非逆时针排序",
+    "meaning": "货架部件多边形描述顺序非逆时针排序",
+    "advice": "1.DAP接口的pod_outl.part[i].poly.vertex坐标点(x,y)组成的描述顺序非逆时针，\n找主控核查底盘参数",
+    "english": "Rack Comp. Vertex Clockwise"
+   }
+  ],
+  "-1040": [
+   {
+    "component": "DAP",
+    "name": "车体旋转半径参数错误",
+    "meaning": "车体描述的旋转半径为0",
+    "advice": "1.检测主控对底盘的旋转半径描述是否正确",
+    "english": "Rotation Radius Pram. Error"
+   }
+  ],
+  "-1101": [
+   {
+    "component": "DAP",
+    "name": "任务数量超限",
+    "meaning": "平台指令下发任务数错误（大于3个或小于0个）",
+    "advice": "1.检查平台的运动指令数量 tsk_cmd_num > 3 或 < 0\n请检测平台任务是否正确",
+    "english": "Task Number Exceeding Limit"
+   }
+  ],
+  "-1102": [
+   {
+    "component": "DAP",
+    "name": "任务数量超限",
+    "meaning": "平台指令下发单个任务内动作数错误（大于5个或小于0个）",
+    "advice": "1.检查平台的运动指令数量 cmd_tsk. act_num>5 或<0 \n请检测平台任务是否正确",
+    "english": "Task Number Exceeding Limit"
+   }
+  ],
+  "-1103": [
+   {
+    "component": "DAP",
+    "name": "指令路径角度控制参数错误",
+    "meaning": "平台指令路径角度控制输入异常",
+    "advice": "1.DAP接口的cmd_tsk[i].act[j].path.th_ctrl 配置与底盘能力不符，如非全线底盘配置平移控制\n请检查平台任务是否正确",
+    "english": "Cmd. Path Angle Control Error"
+   }
+  ],
+  "-1104": [
+   {
+    "component": "DAP",
+    "name": "指令路径长度短",
+    "meaning": "平台指令路径距离短(不满足对接出业务要求)",
+    "advice": "1.DAP接口的cmd_tsk[i].act[j].path的路径长度不满足动态出货架要求, (路径长度小于(货架+车长)*0.5f） \n请检查平台任务是否正确",
+    "english": "Command Path Short Length"
+   }
+  ],
+  "-1105": [
+   {
+    "component": "DAP",
+    "name": "微调指令错误",
+    "meaning": "微调指令中路径类型错误",
+    "advice": "1.DAP接口的cmd_tsk[i].rbt_act_typ为MRADAP_TSK_PADJ时，其cmd_tsk[i].act[i].path.type不为0（点类型）或1（直线类型）\n主控请检查微调指令是否下发正确",
+    "english": "Fine-Tuning Command Error"
+   }
+  ],
+  "-1106": [
+   {
+    "component": "DAP",
+    "name": "指令路径控制点数量错误",
+    "meaning": "指令路径控制点个数错误（线运动小于2个，旋转运动大于1个）",
+    "advice": "1.DAP接口的cmd_tsk[i].act[j].path_num错误，如移动任务该值小于2个，旋转运动该值大于1个\n请检查平台任务是否正确",
+    "english": "Cmd. Path Control Point Error"
+   }
+  ],
+  "-1107": [
+   {
+    "component": "DAP",
+    "name": "终点坐标错误",
+    "meaning": "指令路径终点与目标点终点坐标不一致",
+    "advice": "1.DAP接口的最后路径点cmd_tsk[i].act[j].path.point与cmd_tsk[i].tgt_pose的x,y坐标不同\n请检查平台任务是否正确",
+    "english": "Destination Coordinate Error"
+   }
+  ],
+  "-1108": [
+   {
+    "component": "DAP",
+    "name": "终点角度错误",
+    "meaning": "指令路径终点与目标点终点角度不一致",
+    "advice": "1.DAP接口的路径点cmd_tsk[i].act[j].path.point的最后两个路径点的角度与cmd_tsk[i].tgt_pose的theta角度值相差10度以上\n请检查平台任务是否正确",
+    "english": "Destination Angle Error"
+   }
+  ],
+  "-1109": [
+   {
+    "component": "DAP",
+    "name": "指令激光方案错误",
+    "meaning": "指令激光方案错误（大于100m)",
+    "advice": "1.DAP接口的cmd_tsk[i].safe_dist > 100m，\n请检查平台任务是否正确",
+    "english": "Command Laser Solution Error"
+   }
+  ],
+  "-1110": [
+   {
+    "component": "DAP",
+    "name": "底盘控制指令错误",
+    "meaning": "预留告警号",
+    "advice": "预留告警号",
+    "english": "Chassis Control Command Error"
+   }
+  ],
+  "-1201": [
+   {
+    "component": "DAP",
+    "name": "底盘类型错误",
+    "meaning": "底盘类型配置错误",
+    "advice": "1.运动库反馈的底盘类型cc_abl.rbt_type\\sync_type配置为空或非法\n请检查CC库输出的底盘类型数据",
+    "english": "Chassis Type Error"
+   }
+  ],
+  "-1202": [
+   {
+    "component": "DAP",
+    "name": "底盘运动能力非正数",
+    "meaning": "底盘最大电机加减速度能力为负值",
+    "advice": "1.运动库反馈的电机能力cc_abl.max_rbt_mc_abl配置值为0或负数\n请检查CC库输出的底盘能力数据",
+    "english": "Chassis Motion Negative"
+   }
+  ],
+  "-1203": [
+   {
+    "component": "DAP",
+    "name": "底盘异常：",
+    "meaning": "运动库告警，参考运动库告警码(CC)",
+    "advice": "1.运动库告警，参考运动库输出的告警码(CC)，dap的rsn_cod[3]会输出CC告警码",
+    "english": "Chassis Exception:"
+   }
+  ],
+  "-1204": [
+   {
+    "component": "DAP",
+    "name": "运动控制反馈id号错误",
+    "meaning": "底盘执行id号错误",
+    "advice": "1.决策库下发指令中的cmd_id，CC库反馈的exe_cmd_id 不属于下发曾经下发的cmd_id，导致决策指令匹配错误。\n请检查运动库的输出指令exe_cmd_id",
+    "english": "Motion Control Feedback Error"
+   }
+  ],
+  "-1205": [
+   {
+    "component": "DAP",
+    "name": "运动控制未执行指令",
+    "meaning": "运动库长时间(500ms)未执行指令",
+    "advice": "1.决策库下发指令中的cmd_id，CC库长时间（500ms）未进行该指令执行，其反馈exe_cmd_id != cmd_id导致错误。\n请检查运动库的输出指令exe_cmd_id",
+    "english": "Motion Control No Execute Cmd."
+   }
+  ],
+  "-1301": [
+   {
+    "component": "DAP",
+    "name": "导航不可信：",
+    "meaning": "导航信息无效，参考定位融合库告警码（FLC)",
+    "advice": "1.定位库告警，参考定位库输出的告警码(FLC)，dap的rsn_cod[3]会输出FLC告警码",
+    "english": "Untrusted Navigation:"
+   }
+  ],
+  "-1302": [
+   {
+    "component": "DAP",
+    "name": "货码时间戳为0",
+    "meaning": "货码时间戳错误",
+    "advice": "1.DAP接口的nav.pod_pose_time<=0\n请检查货码时间戳",
+    "english": "Goods Code Timestamp 0"
+   }
+  ],
+  "-1303": [
+   {
+    "component": "DAP",
+    "name": "旋转\\前后微调无货码信息",
+    "meaning": "微调无货码信息错误",
+    "advice": "1.给决策组件下发微调指令时（cmd_tsk[i].rbt_act_typ == MRADAP_TSK_PADJ，其指令内容cmd_tsk[i].act[j].path.type赋值不为MRA_PATH_TYP_PNT或MRA_PATH_TYP_LIN.\n主控检查微调指令是否下发正确",
+    "english": "Fine-Tuning without Goods Code"
+   }
+  ],
+  "-1401": [
+   {
+    "component": "DAP",
+    "name": "感知不可信",
+    "meaning": "感知数据错误(决策可自恢复)",
+    "advice": "1.感知库告警，参考感知库输出的告警码(SENS)，dap输出接口的rsn_cod[3]会输出SENS告警码",
+    "english": "Untrusted Sensing:"
+   }
+  ],
+  "-1402": [
+   {
+    "component": "DAP",
+    "name": "感知不可信",
+    "meaning": "感知工况错误(需人工介入恢复)",
+    "advice": "1.感知库告警，参考感知库输出的告警码(SENS)，dap输出接口的rsn_cod[3]会输出SENS告警码",
+    "english": "Untrusted Sensing:"
+   }
+  ],
+  "-1403": [
+   {
+    "component": "DAP",
+    "name": "障碍物数量超限",
+    "meaning": "障碍物数量超限",
+    "advice": "1.障碍物数量obs_num超过99个或小于0个，\n检查感知输出的障碍物数量",
+    "english": "Obstacle Exceed. Limit"
+   }
+  ],
+  "-1404": [
+   {
+    "component": "DAP",
+    "name": "障碍区域数量超限",
+    "meaning": "感知区域数量超限",
+    "advice": "1.区域结果数量zone_num超过32个或小于0个，\n检查感知输出的区域数量",
+    "english": "Obstacle Area Exceed. Limit"
+   }
+  ],
+  "-1405": [
+   {
+    "component": "DAP",
+    "name": "识别物数量超限",
+    "meaning": "识别物数量超限",
+    "advice": "1.识别物数量target_num超过32个或小于0个，\n检查感知输出的识别物数量",
+    "english": "Objects Exceed. Limit"
+   }
+  ],
+  "-1406": [
+   {
+    "component": "DAP",
+    "name": "字符识别数量超限",
+    "meaning": "OCR数量超限",
+    "advice": "1.字符识别数量ocr_num超过16个或小于0个，\n检查感知库输出的字符识别数量",
+    "english": "CharacterExceed. Limit"
+   }
+  ],
+  "-1407": [
+   {
+    "component": "DAP",
+    "name": "感知地图数据错误",
+    "meaning": "局部地图数据输入参数错误",
+    "advice": "1.感知地图mod_data_in->map的分辨率、代价值等参数错误，包括：\n   ((sens_map_in->dist_thrd == 0) || (sens_map_in->resl == 0) ||\n    (sens_map_in->size_x != MRASENS_MAX_MAP_SIZE_LENGTH / MRASENS_MIN_MAP_RESL) || \n    (sens_map_in->size_y != MRASENS_MAX_MAP_SIZE_LENGTH / MRASENS_MIN_MAP_RESL))\n检查感知库输出的相关参数",
+    "english": "Sensing Map Data Error"
+   }
+  ],
+  "-1410": [
+   {
+    "component": "DAP",
+    "name": "对接物与目标点偏差大",
+    "meaning": "对接物与目标点偏差大(距离>1500mm,角度>90度)",
+    "advice": "1.感知输出的sens_info.tgt.pos与任务指令cmd_tsk[i].tgt_pose偏差大(距离>1500mm,角度>90度)\n分别检查感知是否误识别、或平台任务是否下发错误",
+    "english": "Deviation Btw. Receiver&Target"
+   }
+  ],
+  "-1411": [
+   {
+    "component": "DAP",
+    "name": "目标未识别",
+    "meaning": "目标未识别",
+    "advice": "1.充电桩对接业务、反光板对接业务的目标物未识别\nIAS回放判断感知是否正常识别载具",
+    "english": "Target Unrecognized"
+   }
+  ],
+  "-1421": [
+   {
+    "component": "DAP",
+    "name": "感知时间戳为0",
+    "meaning": "感知时间戳错误",
+    "advice": "1.对接业务，感知输出的sens_info.tgt[i].time_stamp为0\n检查感知输出结果",
+    "english": "Sensing Timestamp 0"
+   }
+  ],
+  "-1422": [
+   {
+    "component": "DAP",
+    "name": "感知时间戳未对齐",
+    "meaning": "感知时间戳未对齐(小于决策时间戳)",
+    "advice": "1.感知输出的时间戳 sens_info.time_stamp 长时间小于决策库的时间戳time_stamp \n检查算法库时间戳是否准确",
+    "english": "Sensing Timestamp Unaligned"
+   }
+  ],
+  "-1501": [
+   {
+    "component": "DAP",
+    "name": "空间申请次数超限",
+    "meaning": "空间申请次数超限",
+    "advice": "1.决策库进行空间申请，平台回复2次以上空间申请失败后产生该告警\n人工确认平台空间申请失败原因，排除后拍急停复位恢复",
+    "english": "Space Applying Times Error"
+   }
+  ],
+  "-1502": [
+   {
+    "component": "DAP",
+    "name": "等待空间申请反馈超时",
+    "meaning": "空间申请的反馈时间超时（大于40秒）",
+    "advice": "1.决策库进行空间申请后，40秒时间空间申请结果一直为无回复，即决策接口spc_rpl.rply == 0 维持40秒，则告警反馈超时\n主控确认平台空间申请无回复原因",
+    "english": "Space Applying Feedback Timeout"
+   }
+  ],
+  "-1503": [
+   {
+    "component": "DAP",
+    "name": "空间申请失败且禁止再次申请",
+    "meaning": "空间申请失败且禁止再次申请",
+    "advice": "1.空间申请后，空间申请结果为申请失败,禁止再次申请：spc_rpl.rply == -2\n转研发确认禁止再次申请原因",
+    "english": "Space Failure and Prohibited"
+   }
+  ],
+  "-1510": [
+   {
+    "component": "DAP",
+    "name": "拓扑地图参数错误",
+    "meaning": "拓扑地图节点个数大于上限",
+    "advice": "预留告警号",
+    "english": "Topological Map Parameter Error"
+   }
+  ],
+  "-1511": [
+   {
+    "component": "DAP",
+    "name": "拓扑地图参数错误",
+    "meaning": "拓扑地图节点的id编号大于上限",
+    "advice": "预留告警号",
+    "english": "Topological Map Parameter Error"
+   }
+  ],
+  "-1601": [
+   {
+    "component": "DAP",
+    "name": "系统时间戳为0",
+    "meaning": "输入时间戳错误",
+    "advice": "1.决策输入的time_stamp小于等于0\n需找主控确认时间戳赋值是否正确",
+    "english": "System Timestamp 0"
+   }
+  ],
+  "-2001": [
+   {
+    "component": "DAP",
+    "name": "弧线规划路径曲率过大",
+    "meaning": "弧线规划曲率过大",
+    "advice": "1.任务目标终点或感知识别点与当前AGV定位点距离过近，导致曲线规划失败",
+    "english": "Large Arc Planning Path Curvity"
+   }
+  ],
+  "-2100": [
+   {
+    "component": "DAP",
+    "name": "绕障辅助路径错误",
+    "meaning": "绕障中平台辅助路径未下发",
+    "advice": "1.DAPsetconfig接口配置的MRADAP_SET_INPUT_CMD_ASS.path_num=0，首先检查平台版本是否支持绕障；\n2.仍有问题，找平台和主控核对MRADAP_SET_INPUT_CMD_ASS信息是否下发；",
+    "english": "Obstacle-Avoiding Path Error"
+   }
+  ],
+  "-2101": [
+   {
+    "component": "DAP",
+    "name": "微绕障辅助路径错误",
+    "meaning": "绕障中平台辅助路径未下发",
+    "advice": "1.DAPsetconfig接口配置的MRADAP_SET_INPUT_CMD_ASS.path_num=0，首先检查平台版本是否支持绕障；\n2.仍有问题，找平台和主控核对MRADAP_SET_INPUT_CMD_ASS信息是否下发；",
+    "english": "Obstacle Avoidance Too Close"
+   }
+  ],
+  "-2110": [
+   {
+    "component": "DAP",
+    "name": "该指令无识别步骤",
+    "meaning": "自适应充电-该下发指令无后续识别步骤",
+    "advice": "1.潜伏车型尾充时进行的充电桩反光板对接业务，平台未下发识别反光板指令\n查看平台指令日志，确认下发反光板对接业务",
+    "english": "No Recognized Steps for Command"
+   }
+  ],
+  "-6001": [
+   {
+    "component": "CC",
+    "name": "指令类型错误",
+    "meaning": "DAP->CC库指令中的指令类型变量cmd_type数值超过了合理值",
+    "advice": "CC库的所有error都是表示无法继续运行，\nCC自己会自动停车的。\n停车完成后需不需要人工介入由决策决定",
+    "english": "Command Type Error"
+   }
+  ],
+  "-6002": [
+   {
+    "component": "CC",
+    "name": "指令底盘动作类型错误",
+    "meaning": "DAP->CC库指令中的底盘动作类型变量rbt_act_type数值超过了合理值",
+    "advice": "",
+    "english": "Cmd. Chassis Action Type Error"
+   }
+  ],
+  "-6004": [
+   {
+    "component": "CC",
+    "name": "指令曲线比例参数错误",
+    "meaning": "DAP->CC库指令中的曲线参数变量para_t数值超过了合理值",
+    "advice": "",
+    "english": "Cmd. Curve Proportion Error"
+   }
+  ],
+  "-6005": [
+   {
+    "component": "CC",
+    "name": "指令旋转方向错误",
+    "meaning": "DAP->CC库指令中的旋转方向变量rot_dir数值超过了合理值",
+    "advice": "",
+    "english": "Cmd. Rotation Direction Error"
+   }
+  ],
+  "-6007": [
+   {
+    "component": "CC",
+    "name": "指令目标点过远错误",
+    "meaning": "DAP->CC库指令中的底盘目标位姿rbt_tgt_pose变量数值超过了合理值，超过当前位置1000m",
+    "advice": "",
+    "english": "Command Target Far Error"
+   }
+  ],
+  "-6008": [
+   {
+    "component": "CC",
+    "name": "指令目标航向错误",
+    "meaning": "DAP->CC库指令中底盘目标航向变量rbt_tgt_pose.theta数值超过了合理值：±180度",
+    "advice": "",
+    "english": "Command Target Direction Error"
+   }
+  ],
+  "-6009": [
+   {
+    "component": "CC",
+    "name": "指令目标精度错误",
+    "meaning": "DAP->CC库指令中的底盘目标精度变量rbt_tgt_acur数值超过了合理值：1000mm 或45度",
+    "advice": "",
+    "english": "Command Target Accuracy Error"
+   }
+  ],
+  "-6010": [
+   {
+    "component": "CC",
+    "name": "指令过程精度错误",
+    "meaning": "DAP->CC库指令中的底盘过程精度变量rbt_proc_acur数值超过了合理值：1000mm 或45度",
+    "advice": "",
+    "english": "Command Process Accuracy Error"
+   }
+  ],
+  "-6011": [
+   {
+    "component": "CC",
+    "name": "指令底盘速度错误",
+    "meaning": "DAP->CC库指令中的底盘运动能力中的最大速度变量rbt_mc_abl.vel_max数值超过了合理值(通过电机计算的底盘最大运动能力）",
+    "advice": "",
+    "english": "Command Chassis Speed Error"
+   }
+  ],
+  "-6012": [
+   {
+    "component": "CC",
+    "name": "指令底盘加速度错误",
+    "meaning": "DAP->CC库指令中的底盘运动能力中的最大加速度变量rbt_mc_abl.vel_acc数值超过了合理值(通过电机计算的底盘最大运动能力），或为0",
+    "advice": "",
+    "english": "Cmd. Chassis Acceleration Error"
+   }
+  ],
+  "-6013": [
+   {
+    "component": "CC",
+    "name": "指令底盘减速度错误",
+    "meaning": "DAP->CC库指令中的底盘运动能力中的最大减速度变量rbt_mc_abl.vel_dec数值超过了合理值(通过电机计算的底盘最大运动能力），或为0",
+    "advice": "",
+    "english": "Cmd. Chassis Deceleration Error"
+   }
+  ],
+  "-6014": [
+   {
+    "component": "CC",
+    "name": "指令底盘角速度错误",
+    "meaning": "DAP->CC库指令中的底盘运动能力中的最大角速度变量rbt_mc_abl.omg_max数值超过了合理值(通过电机计算的底盘最大运动能力）",
+    "advice": "",
+    "english": "Cmd. Chassis Angle Speed Error"
+   }
+  ],
+  "-6015": [
+   {
+    "component": "CC",
+    "name": "指令底盘角加速度错误",
+    "meaning": "DAP->CC库指令中的底盘运动能力中的最大角加速度变量rbt_mc_abl.omg_acc数值超过了合理值(通过电机计算的底盘最大运动能力）,或为0",
+    "advice": "",
+    "english": "Cmd. Chassis Angle Accel. Error"
+   }
+  ],
+  "-6016": [
+   {
+    "component": "CC",
+    "name": "指令底盘角减速度错误",
+    "meaning": "DAP->CC库指令中的底盘运动能力中的最大角减速度变量rbt_mc_abl.omg_dec数值超过了合理值(通过电机计算的底盘最大运动能力）,或为0",
+    "advice": "",
+    "english": "Cmd. Chassis Angle Decel. Error"
+   }
+  ],
+  "-6017": [
+   {
+    "component": "CC",
+    "name": "指令路径类型错误",
+    "meaning": "DAP->CC库指令中的路径类型变量path.type数值超过了合理值",
+    "advice": "",
+    "english": "Command Path Type Error"
+   }
+  ],
+  "-6018": [
+   {
+    "component": "CC",
+    "name": "指令路径角度模式错误",
+    "meaning": "DAP->CC库指令中的路径角度模式变量.path.th_ctrl数值超过了合理值，或给非全向机器人发平移模式",
+    "advice": "",
+    "english": "Command Path Angle Mode Error"
+   }
+  ],
+  "-6019": [
+   {
+    "component": "CC",
+    "name": "指令路径控制点数错误",
+    "meaning": "DAP->CC库指令中的路径控制点变量path.point_num数值超过了合理值：直线点数不为2，或贝塞尔弧线点数小于4个。",
+    "advice": "",
+    "english": "Cmd. Path Control Point Error"
+   }
+  ],
+  "-6020": [
+   {
+    "component": "CC",
+    "name": "指令路径节点数错误",
+    "meaning": "DAP->CC库指令中的路径节点数变量path.node_num数值超过了合理值：小于0或大于10.",
+    "advice": "",
+    "english": "Command Path Node Number Error"
+   }
+  ],
+  "-6021": [
+   {
+    "component": "CC",
+    "name": "指令角度参数错误",
+    "meaning": "DAP->CC库指令中的路径角度参数path.th[j]变量数值超过了合理值：±180度",
+    "advice": "",
+    "english": "Command Angle Parameter Error"
+   }
+  ],
+  "-6022": [
+   {
+    "component": "CC",
+    "name": "指令角度比例参数错误",
+    "meaning": "DAP->CC库指令中的路径角度比例参数变量path.th_t[j]数值超过了合理值：小于0或大于1000",
+    "advice": "",
+    "english": "Cmd. Angle Prop. Parm. Error"
+   }
+  ],
+  "-6023": [
+   {
+    "component": "CC",
+    "name": "指令选择巡线错误",
+    "meaning": "DAP->CC库指令中的巡线旋转变量lin_slct数值超过了合理值：小于0或大于3",
+    "advice": "",
+    "english": "Command Selection Patrol Error"
+   }
+  ],
+  "-6024": [
+   {
+    "component": "CC",
+    "name": "指令控制模式错误",
+    "meaning": "DAP->CC库指令中的控制模式变量ctr_mod数值超过了合理值",
+    "advice": "",
+    "english": "Command Control Mode Error"
+   }
+  ],
+  "-6025": [
+   {
+    "component": "CC",
+    "name": "指令工作模式错误",
+    "meaning": "DAP->CC库指令中的工作模式变量work_sta数值超过了合理值",
+    "advice": "",
+    "english": "Command Work Mode Error"
+   }
+  ],
+  "-6026": [
+   {
+    "component": "CC",
+    "name": "指令机构动作类型错误",
+    "meaning": "DAP->CC库指令中的同步机构指令类型变量sync_act_type数值超过了合理值",
+    "advice": "",
+    "english": "Cmd. Structure Act. Type Error"
+   }
+  ],
+  "-6027": [
+   {
+    "component": "CC",
+    "name": "指令机构目标角度错误",
+    "meaning": "DAP->CC库指令中的同步机构目标角度变量sync_tgt_pose.theta数值超过了合理值：±180度",
+    "advice": "",
+    "english": "Cmd. Target Angle Error"
+   }
+  ],
+  "-6028": [
+   {
+    "component": "CC",
+    "name": "指令机构目标精度错误",
+    "meaning": "DAP->CC库指令中的同步机构目标精度变量sync_tgt_acur数值超过了合理值：1000mm 或45度",
+    "advice": "",
+    "english": "Cmd. Target Accuracy Error"
+   }
+  ],
+  "-6029": [
+   {
+    "component": "CC",
+    "name": "遥控速度错误",
+    "meaning": "DAP->CC库指令中的遥控速度变量vel_ctl.rbt_vel_x/y数值超过了合理值：指令运动能力vel_ctl.rbt_mc_abl.vel_max",
+    "advice": "",
+    "english": "Remote Control Speed Error"
+   }
+  ],
+  "-6030": [
+   {
+    "component": "CC",
+    "name": "遥控角速度错误",
+    "meaning": "DAP->CC库指令中的遥控角速度变量vel_ctl.rbt_omg数值超过了合理值：指令运动能力vel_ctl.rbt_mc_abl.omg_max",
+    "advice": "",
+    "english": "Remote Ctrl. Angle Speed Error"
+   }
+  ],
+  "-6031": [
+   {
+    "component": "CC",
+    "name": "遥控最大速度错误",
+    "meaning": "DAP->CC库指令中的遥控运动能力中的最大速度变量vel_ctl.rbt_mc_abl.vel_max数值超过了合理值(通过电机计算的底盘最大运动能力）",
+    "advice": "",
+    "english": "Remote Control Max. Speed Error"
+   }
+  ],
+  "-6032": [
+   {
+    "component": "CC",
+    "name": "遥控加速度错误",
+    "meaning": "DAP->CC库指令中的遥控运动能力中的最大加速度变量vel_ctl.rbt_mc_abl.vel_acc数值超过了合理值(通过电机计算的底盘最大运动能力），或为0",
+    "advice": "",
+    "english": "Remote Ctrl. Acceleration Error"
+   }
+  ],
+  "-6033": [
+   {
+    "component": "CC",
+    "name": "遥控减速度错误",
+    "meaning": "DAP->CC库指令中的遥控运动能力中的最大减速度变量vel_ctl.rbt_mc_abl.vel_dec数值超过了合理值(通过电机计算的底盘最大运动能力），或为0",
+    "advice": "",
+    "english": "Remote Ctrl. Deceleration Error"
+   }
+  ],
+  "-6034": [
+   {
+    "component": "CC",
+    "name": "遥控最大角速度错误",
+    "meaning": "DAP->CC库指令中的遥控运动能力中的最大角速度变量vel_ctl.rbt_mc_abl.omg_max数值超过了合理值(通过电机计算的底盘最大运动能力）",
+    "advice": "",
+    "english": "Remote Ctrl. Max. Speed Error"
+   }
+  ],
+  "-6035": [
+   {
+    "component": "CC",
+    "name": "遥控角加速度错误",
+    "meaning": "DAP->CC库指令中的遥控运动能力中的最大角加速度变量vel_ctl.rbt_mc_abl.omg_acc数值超过了合理值(通过电机计算的底盘最大运动能力）,或为0",
+    "advice": "",
+    "english": "Remote Ctrl. Angle Accel. Error"
+   }
+  ],
+  "-6036": [
+   {
+    "component": "CC",
+    "name": "遥控角减速度错误",
+    "meaning": "DAP->CC库指令中的遥控运动能力中的最大角减速度变量vel_ctl.rbt_mc_abl.omg_dec数值超过了合理值(通过电机计算的底盘最大运动能力）,或为0",
+    "advice": "",
+    "english": "Remote Ctrl. Angle Decel. Error"
+   }
+  ],
+  "-6037": [
+   {
+    "component": "CC",
+    "name": "遥控机构角速度错误",
+    "meaning": "DAP->CC库指令中的遥控机构角速度变量vel_ctl.sync_omg数值超过了合理值(通过电机计算的最大运动能力）",
+    "advice": "",
+    "english": "Remote Ctrl. Angle Speed Error"
+   }
+  ],
+  "-6038": [
+   {
+    "component": "CC",
+    "name": "遥控机构速度错误",
+    "meaning": "DAP->CC库指令中的遥控机构线速度变量vel_ctl.sync_vel数值超过了合理值(通过电机计算的最大运动能力）",
+    "advice": "",
+    "english": "Remote Ctrl. Speed Error"
+   }
+  ],
+  "-6039": [
+   {
+    "component": "CC",
+    "name": "指令起止点重合错误",
+    "meaning": "DAP->CC库指令中的路径的起点和终点重合",
+    "advice": "",
+    "english": "Cmd. Start&End Overlap Error"
+   }
+  ],
+  "-6040": [
+   {
+    "component": "CC",
+    "name": "指令无法连续错误",
+    "meaning": "DAP->CC库指令中两个连续的指令间最近的位姿偏差超过1000mm",
+    "advice": "",
+    "english": "Command Discontinuous Error"
+   }
+  ],
+  "-6041": [
+   {
+    "component": "CC",
+    "name": "指令路径目标位置错误",
+    "meaning": "DAP->CC库指令中的路径的终点和目标位姿rbt_tgt_pose之间的偏差超过了过程精度rbt_proc_acur.y",
+    "advice": "",
+    "english": "Cmd. Path Target Position Error"
+   }
+  ],
+  "-6042": [
+   {
+    "component": "CC",
+    "name": "指令仅变动作类型错误",
+    "meaning": "DAP->CC库指令仅变更了动作类型（停车除外），而不变更act_id",
+    "advice": "",
+    "english": "Cmd. Action Type Change Error"
+   }
+  ],
+  "-6043": [
+   {
+    "component": "CC",
+    "name": "指令是否控制底盘错误",
+    "meaning": "DAP->CC库指令中的是否控制底盘变量ctr_rbt数值超过了合理值",
+    "advice": "",
+    "english": "Command Control Chassis Error"
+   }
+  ],
+  "-6044": [
+   {
+    "component": "CC",
+    "name": "指令是否控制机构错误",
+    "meaning": "DAP->CC库指令中的是否控制机构变量ctr_sync数值超过了合理值",
+    "advice": "",
+    "english": "Command Control Structure Error"
+   }
+  ],
+  "-6045": [
+   {
+    "component": "CC",
+    "name": "指令路径曲率过大错误",
+    "meaning": "DAP->CC库指令路径曲率过大：50mm/s前进角速度都超过了50度/2.",
+    "advice": "",
+    "english": "Cmd. Path Curvity Error"
+   }
+  ],
+  "-6046": [
+   {
+    "component": "CC",
+    "name": "指令首动作过远错误",
+    "meaning": "DAP->CC库指令在空闲状态下首次下发时距离机器人当前位置超过1000mm或角度超过45度（牵引机器人不检测）",
+    "advice": "",
+    "english": "Command First Action Far Error"
+   }
+  ],
+  "-6047": [
+   {
+    "component": "CC",
+    "name": "指令机构旋转方向错误",
+    "meaning": "DAP->CC库指令中的机构旋转方向变量sync_rot_dir数值超过了合理值",
+    "advice": "",
+    "english": "Cmd. Structure Rotation Error"
+   }
+  ],
+  "-6048": [
+   {
+    "component": "CC",
+    "name": "指令机构目标位置错误",
+    "meaning": "DAP->CC库指令中的机构目标位置变量sync_tgt_pose.x数值超过了合理值",
+    "advice": "",
+    "english": "Cmd. Structure Target Error"
+   }
+  ],
+  "-6049": [
+   {
+    "component": "CC",
+    "name": "指令微调参数状态错误",
+    "meaning": "DAP->CC库指令中的微调指令参数变量dap_ass.adj_cfg数值超过了合理值：值过大或过小，或者在微调指令下关闭空间。",
+    "advice": "",
+    "english": "Cmd. Fine-Tuning Status Error"
+   }
+  ],
+  "-6050": [
+   {
+    "component": "CC",
+    "name": "指令微调角度空间错误",
+    "meaning": "DAP->CC库指令中的微调角度空间变量dap_ass.adj_rot_min/max数值超过了合理值：超过±360或min > max",
+    "advice": "",
+    "english": "Cmd. Fine-Tuning Angle Error"
+   }
+  ],
+  "-6051": [
+   {
+    "component": "CC",
+    "name": "指令微调位置空间错误",
+    "meaning": "DAP->CC库指令中的空间多边形顶点变量adj_area.vertex_num数值超过了合理值：小于3或大于6",
+    "advice": "",
+    "english": "Cmd. Fine-Tuning Position Error"
+   }
+  ],
+  "-6052": [
+   {
+    "component": "CC",
+    "name": "指令停止距离错误",
+    "meaning": "DAP->CC库指令中的停止距离变量stop_dis数值超过了合理值：小于-1",
+    "advice": "",
+    "english": "Command Stop Distance Error"
+   }
+  ],
+  "-6053": [
+   {
+    "component": "CC",
+    "name": "指令cmd_id错误",
+    "meaning": "DAP->CC库指令中的cmd_id变量数值不合理：非单调不减",
+    "advice": "",
+    "english": "Command CMD_ID Error"
+   }
+  ],
+  "-6054": [
+   {
+    "component": "CC",
+    "name": "指令微调目标过远错误",
+    "meaning": "DAP->CC库指令中的自动微调的目标位姿过远：超过1000mm",
+    "advice": "",
+    "english": "Cmd. Fine-Tuning Far Error"
+   }
+  ],
+  "-6055": [
+   {
+    "component": "CC",
+    "name": "指令牵引弧线后退错误",
+    "meaning": "DAP->CC库指令为牵引车弧线后退，但目前不支持牵引车弧线后退。",
+    "advice": "",
+    "english": "Command Pull Arc Backward Error"
+   }
+  ],
+  "-6056": [
+   {
+    "component": "CC",
+    "name": "指令路径目标航向错误",
+    "meaning": "DAP->CC库指令在非全向车时发侧向平移指令",
+    "advice": "",
+    "english": "Cmd. Path Target Direct. Error"
+   }
+  ],
+  "-6057": [
+   {
+    "component": "CC",
+    "name": "指令首动作航向错误",
+    "meaning": "DAP->CC库指令在空闲状态下首次下发时距离机器人当前角度超过45度（牵引机器人不检测）",
+    "advice": "",
+    "english": "Cmd. First Action Direct. Error"
+   }
+  ],
+  "-6101": [
+   {
+    "component": "CC",
+    "name": "导航底盘位姿错误",
+    "meaning": "FLC->CC库底盘位姿信息错误：位置x、y超过1000km，theta超过±180度",
+    "advice": "",
+    "english": "Nav. Chassis Position Error"
+   }
+  ],
+  "-6102": [
+   {
+    "component": "CC",
+    "name": "导航货架有效位错误",
+    "meaning": "FLC->CC库货架有效标志位信息错误：超过合理值",
+    "advice": "",
+    "english": "Nav. Rack Significant Bit Error"
+   }
+  ],
+  "-6103": [
+   {
+    "component": "CC",
+    "name": "导航货架位姿错误",
+    "meaning": "FLC->CC库货架位姿信息错误：相对小车的位置x、y超过1000mm，或角度超过±180度",
+    "advice": "",
+    "english": "Navigation Rack Position Error"
+   }
+  ],
+  "-6104": [
+   {
+    "component": "CC",
+    "name": "导航底盘速度错误",
+    "meaning": "FLC->CC库底盘速度信息错误：超过10m/s",
+    "advice": "",
+    "english": "Navigation Chassis Speed Error"
+   }
+  ],
+  "-6105": [
+   {
+    "component": "CC",
+    "name": "导航底盘角速度错误",
+    "meaning": "FLC->CC库角速度信息错误：超过1000度/s",
+    "advice": "",
+    "english": "Nav. Chassis Angle Speed Error"
+   }
+  ],
+  "-6106": [
+   {
+    "component": "CC",
+    "name": "导航局部定位错误",
+    "meaning": "FLC->CC库局部定位信息错误：局部位置x、y超过1000km，或角度超过±180度。",
+    "advice": "",
+    "english": "Nav. Global Position Error"
+   }
+  ],
+  "-6107": [
+   {
+    "component": "CC",
+    "name": "导航巡线数量错误",
+    "meaning": "FLC->CC库巡线数量信息错误：超过3条线",
+    "advice": "",
+    "english": "Navigation Patrol Number Error"
+   }
+  ],
+  "-6108": [
+   {
+    "component": "CC",
+    "name": "导航货架位偏过大错误",
+    "meaning": "货架位置和机器人位置偏差过大：超过80mm",
+    "advice": "",
+    "english": "Nav. Rack Deviation Error"
+   }
+  ],
+  "-6109": [
+   {
+    "component": "CC",
+    "name": "导航无货架位姿错误",
+    "meaning": "DAP指令要求控制货架位姿，而FLC下发的货架位姿无效，无法进行货架位姿控制",
+    "advice": "",
+    "english": "Nav. without Rack Error"
+   }
+  ],
+  "-6110": [
+   {
+    "component": "CC",
+    "name": "导航货架角偏过大错误",
+    "meaning": "货架相对转盘角度滑动过大（转盘电机转的时候阈值为15度，转盘电机锁止时阈值为5度）",
+    "advice": "",
+    "english": "Nav. Rack Angle Deviation Error"
+   }
+  ],
+  "-6111": [
+   {
+    "component": "CC",
+    "name": "导航货架卡住错误",
+    "meaning": "货架卡住，与上一告警判断相同。区别在于检测到相对滑动后，判断货架全局航向的变化，若小于阈值，则报卡住，",
+    "advice": "",
+    "english": "Navigation Rack Stuck Error"
+   }
+  ],
+  "-6112": [
+   {
+    "component": "CC",
+    "name": "导航举升状态错误",
+    "meaning": "FLC->CC库信息举升标志位lift_sta信息错误：超过合理值",
+    "advice": "",
+    "english": "Navigation Lifting Status Error"
+   }
+  ],
+  "-6113": [
+   {
+    "component": "CC",
+    "name": "指令局部定位标志错误",
+    "meaning": "DAP->CC库的局部定位标志位loc_vld信息错误：超过合理值",
+    "advice": "",
+    "english": "Cmd. Local Position Mark Error"
+   }
+  ],
+  "-6114": [
+   {
+    "component": "CC",
+    "name": "指令局部位姿错误",
+    "meaning": "DAP->CC库的局部定位信息loc_pose信息错误：x/y超过1000m，或theta超过±180度",
+    "advice": "",
+    "english": "Command Local Position Error"
+   }
+  ],
+  "-6115": [
+   {
+    "component": "CC",
+    "name": "导航信息卡住错误",
+    "meaning": "FLC->CC库时间戳信息错误：超过20拍未更新导航时间戳",
+    "advice": "",
+    "english": "Navigation Info. Stuck Error"
+   }
+  ],
+  "-6116": [
+   {
+    "component": "CC",
+    "name": "导航无线信息错误",
+    "meaning": "在巡线指令中，连续300mm距离未收到线的信息。",
+    "advice": "",
+    "english": "Navigation Wireless Info. Error"
+   }
+  ],
+  "-6201": [
+   {
+    "component": "CC",
+    "name": "驱动位置错误",
+    "meaning": "AUC->CC库舵轮安装位置信息错误：x/y超过10m",
+    "advice": "",
+    "english": "Drive Position Error"
+   }
+  ],
+  "-6202": [
+   {
+    "component": "CC",
+    "name": "驱动丢失控制权错误",
+    "meaning": "AUC->CC库舵轮丢失控制权信息错误：超过合理值",
+    "advice": "",
+    "english": "Drive Losing Control Error"
+   }
+  ],
+  "-6203": [
+   {
+    "component": "CC",
+    "name": "驱动控制模式错误",
+    "meaning": "AUC->CC库舵轮控制模式信息错误：超过合理值",
+    "advice": "",
+    "english": "Drive Control Mode Error"
+   }
+  ],
+  "-6204": [
+   {
+    "component": "CC",
+    "name": "驱动航向错误",
+    "meaning": "AUC->CC库舵轮航向信息错误：超过±180度",
+    "advice": "",
+    "english": "Drive Direction Error"
+   }
+  ],
+  "-6205": [
+   {
+    "component": "CC",
+    "name": "驱动角速度错误",
+    "meaning": "AUC->CC库舵轮角速度信息错误：超过1000度/s",
+    "advice": "",
+    "english": "Drive Angular Speed Error"
+   }
+  ],
+  "-6206": [
+   {
+    "component": "CC",
+    "name": "驱动速度错误",
+    "meaning": "AUC->CC库舵轮速度信息错误：超过10m/s",
+    "advice": "",
+    "english": "Drive Speed Error"
+   }
+  ],
+  "-6207": [
+   {
+    "component": "CC",
+    "name": "驱动力矩错误",
+    "meaning": "AUC->CC库舵轮力矩信息错误：超过1000倍额定电流",
+    "advice": "",
+    "english": "Drive Torque Error"
+   }
+  ],
+  "-6208": [
+   {
+    "component": "CC",
+    "name": "驱动角度积分错误",
+    "meaning": "AUC->CC库里程计角度积分信息错误：超过±180度",
+    "advice": "",
+    "english": "Drive Angle Integral Error"
+   }
+  ],
+  "-6209": [
+   {
+    "component": "CC",
+    "name": "驱动位置积分错误",
+    "meaning": "AUC->CC库里程计位置积分信息错误：超过正负500m（需规整）",
+    "advice": "",
+    "english": "Drive Position Integral Error"
+   }
+  ],
+  "-6210": [
+   {
+    "component": "CC",
+    "name": "驱动角度限制错误",
+    "meaning": "AUC->CC库角度限位信息信息错误：超过合理值",
+    "advice": "",
+    "english": "Drive Angle Limitation Error"
+   }
+  ],
+  "-6211": [
+   {
+    "component": "CC",
+    "name": "驱动最大速度错误",
+    "meaning": "AUC->CC库舵轮最大速度信息错误：超过10m/s",
+    "advice": "",
+    "english": "Drive Max. Speed Error"
+   }
+  ],
+  "-6212": [
+   {
+    "component": "CC",
+    "name": "驱动最大加速度错误",
+    "meaning": "AUC->CC库舵轮最大加速度信息错误：超过100m/s2",
+    "advice": "",
+    "english": "Drive Max. Acceleration Error"
+   }
+  ],
+  "-6213": [
+   {
+    "component": "CC",
+    "name": "驱动最大减速度错误",
+    "meaning": "AUC->CC库舵轮最大减速度信息错误：超过100m/s2",
+    "advice": "",
+    "english": "Drive Max. Deceleration Error"
+   }
+  ],
+  "-6214": [
+   {
+    "component": "CC",
+    "name": "驱动最大角速度错误",
+    "meaning": "AUC->CC库舵轮最大角速度信息错误：超过10000度/s",
+    "advice": "",
+    "english": "Drive Max. Angular Speed Error"
+   }
+  ],
+  "-6215": [
+   {
+    "component": "CC",
+    "name": "驱动最大角加速度错误",
+    "meaning": "AUC->CC库舵轮最大角加速度信息错误：超过100000度/s2",
+    "advice": "",
+    "english": "Drive Max. Angle Accel. Error"
+   }
+  ],
+  "-6216": [
+   {
+    "component": "CC",
+    "name": "驱动最大角减速度错误",
+    "meaning": "AUC->CC库舵轮最大角减速度信息错误：超过100000度/s3",
+    "advice": "",
+    "english": "Drive Max. Angle Decel. Error"
+   }
+  ],
+  "-6217": [
+   {
+    "component": "CC",
+    "name": "驱动信息卡住错误",
+    "meaning": "AUC->CC库时间戳20拍未更新",
+    "advice": "",
+    "english": "Drive Information Stuck Error"
+   }
+  ],
+  "-6301": [
+   {
+    "component": "CC",
+    "name": "机构电机时间错误",
+    "meaning": "主控->CC库的机构电机时间错误，间隔超过设定值的20倍",
+    "advice": "",
+    "english": "Structure Motor Time Error"
+   }
+  ],
+  "-6302": [
+   {
+    "component": "CC",
+    "name": "机构电机类型错误",
+    "meaning": "主控->CC库的机构电机类型错误：和GetMemSize时ability配置的值对应不起来",
+    "advice": "",
+    "english": "Structure Motor Type Error"
+   }
+  ],
+  "-6303": [
+   {
+    "component": "CC",
+    "name": "机构电机模式错误",
+    "meaning": "主控->CC库的机构电机运行模式错误：超过合理值",
+    "advice": "",
+    "english": "Structure Motor Mode Error"
+   }
+  ],
+  "-6304": [
+   {
+    "component": "CC",
+    "name": "机构电机力矩错误",
+    "meaning": "主控->CC库的机构电机电流信息错误：超过±10倍额定电流",
+    "advice": "",
+    "english": "Structure Motor Torque Error"
+   }
+  ],
+  "-6305": [
+   {
+    "component": "CC",
+    "name": "机构电机速度错误",
+    "meaning": "主控->CC库的机构电机速度信息错误：超过1000度/s（转盘末端）",
+    "advice": "",
+    "english": "Structure Motor Speed Error"
+   }
+  ],
+  "-6401": [
+   {
+    "component": "CC",
+    "name": "系统时间错误",
+    "meaning": "主控->CC库的时间戳间隔值超过了设定值的20倍",
+    "advice": "",
+    "english": "System Time Error"
+   }
+  ],
+  "-6501": [
+   {
+    "component": "CC",
+    "name": "系统周期故障",
+    "meaning": "在1秒时间内主控调用CC库的dt和设定dt偏差的绝对值积分超过50%",
+    "advice": "",
+    "english": "System Period Failure"
+   }
+  ],
+  "-6601": [
+   {
+    "component": "CC",
+    "name": "0驱动内部故障",
+    "meaning": "0号驱动单元内部告警（AUC库），对应查看AUC告警信息",
+    "advice": "",
+    "english": "0 Drive Internal Failure"
+   }
+  ],
+  "-6602": [
+   {
+    "component": "CC",
+    "name": "0驱动航向控制故障",
+    "meaning": "0号驱动单元航向控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "0Drive Direction Ctrl. Failed"
+   }
+  ],
+  "-6603": [
+   {
+    "component": "CC",
+    "name": "0驱动角速度控制故障",
+    "meaning": "0号驱动单元角速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "0Drive Angle Speed Ctrl. Failed"
+   }
+  ],
+  "-6604": [
+   {
+    "component": "CC",
+    "name": "0驱动速度控制故障",
+    "meaning": "0号驱动单元速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "0 Drive Speed Control Failure"
+   }
+  ],
+  "-6605": [
+   {
+    "component": "CC",
+    "name": "0驱动力矩控制故障",
+    "meaning": "0号驱动单元电流控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "0 Drive Torque Control Failure"
+   }
+  ],
+  "-6606": [
+   {
+    "component": "CC",
+    "name": "1驱动内部故障",
+    "meaning": "1号驱动单元内部告警（AUC库），对应查看AUC告警信息",
+    "advice": "",
+    "english": "1 Drive Internal Failure"
+   }
+  ],
+  "-6607": [
+   {
+    "component": "CC",
+    "name": "1驱动航向控制故障",
+    "meaning": "1号驱动单元航向控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "1Drive Direction Ctrl. Failed"
+   }
+  ],
+  "-6608": [
+   {
+    "component": "CC",
+    "name": "1驱动角速度控制故障",
+    "meaning": "1号驱动单元角速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "1Drive Angle Speed Ctrl. Failed"
+   }
+  ],
+  "-6609": [
+   {
+    "component": "CC",
+    "name": "1驱动速度控制故障",
+    "meaning": "1号驱动单元速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "1 Drive Speed Control Failure"
+   }
+  ],
+  "-6610": [
+   {
+    "component": "CC",
+    "name": "1驱动力矩控制故障",
+    "meaning": "1号驱动单元电流控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "1 Drive Torque Control Failure"
+   }
+  ],
+  "-6611": [
+   {
+    "component": "CC",
+    "name": "2驱动内部故障",
+    "meaning": "2号驱动单元内部告警（AUC库），对应查看AUC告警信息",
+    "advice": "",
+    "english": "2 Drive Internal Failure"
+   }
+  ],
+  "-6612": [
+   {
+    "component": "CC",
+    "name": "2驱动航向控制故障",
+    "meaning": "2号驱动单元航向控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "2Drive Direction Ctrl. Failed"
+   }
+  ],
+  "-6613": [
+   {
+    "component": "CC",
+    "name": "2驱动角速度控制故障",
+    "meaning": "2号驱动单元角速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "2Drive Angle Speed Ctrl. Failed"
+   }
+  ],
+  "-6614": [
+   {
+    "component": "CC",
+    "name": "2驱动速度控制故障",
+    "meaning": "2号驱动单元速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "2 Drive Speed Control Failure"
+   }
+  ],
+  "-6615": [
+   {
+    "component": "CC",
+    "name": "2驱动力矩控制故障",
+    "meaning": "2号驱动单元电流控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "2 Drive Torque Control Failure"
+   }
+  ],
+  "-6616": [
+   {
+    "component": "CC",
+    "name": "3驱动内部故障",
+    "meaning": "3号驱动单元内部告警（AUC库），对应查看AUC告警信息",
+    "advice": "",
+    "english": "3 Drive Internal Failure"
+   }
+  ],
+  "-6617": [
+   {
+    "component": "CC",
+    "name": "3驱动航向控制故障",
+    "meaning": "3号驱动单元航向控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "3Drive Direction Ctrl. Failed"
+   }
+  ],
+  "-6618": [
+   {
+    "component": "CC",
+    "name": "3驱动角速度控制故障",
+    "meaning": "3号驱动单元角速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "3Drive Angle Speed Ctrl. Failed"
+   }
+  ],
+  "-6619": [
+   {
+    "component": "CC",
+    "name": "3驱动速度控制故障",
+    "meaning": "3号驱动单元速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "3 Drive Speed Control Failure"
+   }
+  ],
+  "-6620": [
+   {
+    "component": "CC",
+    "name": "3驱动力矩控制故障",
+    "meaning": "3号驱动单元电流控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "3 Drive Torque Control Failure"
+   }
+  ],
+  "-6621": [
+   {
+    "component": "CC",
+    "name": "0号AUC与CC通信故障",
+    "meaning": "CC库输出的指令0号舵轮的AUC库没收到，即主控->RCU通信异常",
+    "advice": "",
+    "english": "Comm. Failed Btw. Zeroth AUC&CC"
+   }
+  ],
+  "-6622": [
+   {
+    "component": "CC",
+    "name": "1号AUC与CC通信故障",
+    "meaning": "CC库输出的指令1号舵轮的AUC库没收到，即主控->RCU通信异常",
+    "advice": "",
+    "english": "Comm. Failed Btw. First AUC&CC"
+   }
+  ],
+  "-6623": [
+   {
+    "component": "CC",
+    "name": "2号AUC与CC通信故障",
+    "meaning": "CC库输出的指令2号舵轮的AUC库没收到，即主控->RCU通信异常",
+    "advice": "",
+    "english": "Comm. Failed Btw. Second AUC&CC"
+   }
+  ],
+  "-6624": [
+   {
+    "component": "CC",
+    "name": "3号AUC与CC通信故障",
+    "meaning": "CC库输出的指令3号舵轮的AUC库没收到，即主控->RCU通信异常",
+    "advice": "",
+    "english": "Comm. Failed Btw. Third AUC&CC"
+   }
+  ],
+  "-6701": [
+   {
+    "component": "CC",
+    "name": "底盘航向控制故障",
+    "meaning": "底盘航向控制偏差在一段时间内的平均值超过DAP指令中的过程精度theta",
+    "advice": "",
+    "english": "Chassis Direction Ctrl. Failed"
+   }
+  ],
+  "-6702": [
+   {
+    "component": "CC",
+    "name": "底盘角速度控制故障",
+    "meaning": "底盘角速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "Chassis Speed Ctrl. Failed"
+   }
+  ],
+  "-6703": [
+   {
+    "component": "CC",
+    "name": "底盘位置控制故障",
+    "meaning": "底盘位置控制偏差在一段时间内的平均值超过DAP指令中的过程精度y",
+    "advice": "",
+    "english": "Chassis Position Ctrl. Failed"
+   }
+  ],
+  "-6704": [
+   {
+    "component": "CC",
+    "name": "底盘速度控制故障",
+    "meaning": "底盘速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "Chassis Speed Control Failure"
+   }
+  ],
+  "-6705": [
+   {
+    "component": "CC",
+    "name": "底盘航向过冲故障",
+    "meaning": "底盘连续旋转超过540度",
+    "advice": "",
+    "english": "Chassis Direction Failed"
+   }
+  ],
+  "-6706": [
+   {
+    "component": "CC",
+    "name": "底盘微调时间过长",
+    "meaning": "底盘连续微调超过300秒",
+    "advice": "",
+    "english": "Chassis Long-Time Fine-Tuning"
+   }
+  ],
+  "-6707": [
+   {
+    "component": "CC",
+    "name": "底盘驱动限位故障",
+    "meaning": "目前要执行的动作必须经过驱动单元限位外，无法执行",
+    "advice": "",
+    "english": "Chassis Drive Limitation Failed"
+   }
+  ],
+  "-6708": [
+   {
+    "component": "CC",
+    "name": "底盘微调次数过多",
+    "meaning": "底盘连续微调超过10次",
+    "advice": "",
+    "english": "Chassis Frequent Fine-Tuning"
+   }
+  ],
+  "-6801": [
+   {
+    "component": "CC",
+    "name": "机构速度控制故障",
+    "meaning": "同步机构速度控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "Structure Speed Control Failure"
+   }
+  ],
+  "-6802": [
+   {
+    "component": "CC",
+    "name": "机构力矩控制故障",
+    "meaning": "同步机构力矩控制偏差在一段时间内的平均值超过阈值（参数配置）",
+    "advice": "",
+    "english": "Structure Torque Ctrl. Failure"
+   }
+  ],
+  "-6803": [
+   {
+    "component": "CC",
+    "name": "机构航向过冲故障",
+    "meaning": "同步机构连续旋转超过540度",
+    "advice": "",
+    "english": "Structure Direction Failure"
+   }
+  ],
+  "-1000": [
+   {
+    "component": "FLC",
+    "name": "无全局定位信息",
+    "meaning": "无全局定位信息",
+    "advice": "按照配置的导航模式（二维码/LSLAM/VSLAM)选择以下方式：\n推到地码上，保证地码是可识别的；\n推到纹理上线点，保证纹理能够识别且上线；\n触发slam重定位，保证slam得分",
+    "english": "No Global Position Init"
+   }
+  ],
+  "-1005": [
+   {
+    "component": "FLC",
+    "name": "陀螺仪z角速度数据异常不变",
+    "meaning": "陀螺仪z角速度数据异常不变",
+    "advice": "陀螺仪数据满足正常波动范围",
+    "english": "Gyro Z Rot Constant"
+   }
+  ],
+  "-1006": [
+   {
+    "component": "FLC",
+    "name": "陀螺仪z轴加速度异常",
+    "meaning": "陀螺仪z轴加速度异常",
+    "advice": "陀螺仪z轴加速度满足阈值要求",
+    "english": "Gyro Z ACC Error"
+   }
+  ],
+  "-1007": [
+   {
+    "component": "FLC",
+    "name": "陀螺仪时戳异常",
+    "meaning": "陀螺仪时戳异常",
+    "advice": "时戳恢复正常",
+    "english": "Gyro Timestamp Error"
+   }
+  ],
+  "-1008": [
+   {
+    "component": "FLC",
+    "name": "陀螺仪消零漂失败",
+    "meaning": "陀螺仪消零漂失败",
+    "advice": "消零漂成功则状态恢复",
+    "english": "Gyro Calibration Error"
+   }
+  ],
+  "-1009": [
+   {
+    "component": "FLC",
+    "name": "地码偏差过大",
+    "meaning": "地码偏差过大",
+    "advice": "检查地码是否贴错，坐标是否和其他导航方式对齐，推到正确的地码上可恢复",
+    "english": "DM Position Error"
+   }
+  ],
+  "-1015": [
+   {
+    "component": "FLC",
+    "name": "标识全局位姿偏差过大",
+    "meaning": "标识全局位姿偏差过大",
+    "advice": "满足阈值即恢复状态",
+    "english": "Tag Position Error"
+   }
+  ],
+  "-1016": [
+   {
+    "component": "FLC",
+    "name": "读码头时间戳异常",
+    "meaning": "读码头时间戳异常",
+    "advice": "时戳恢复正常",
+    "english": "Cam Timestamp Error"
+   }
+  ],
+  "-1017": [
+   {
+    "component": "FLC",
+    "name": "混合导航坐标差异大",
+    "meaning": "混合导航坐标差异大",
+    "advice": "检查是否在坐标未对齐区域配置了多种导航方式，\n混合导航要求个定位坐标系统一",
+    "english": "Mixed Coordinate Unaligned"
+   }
+  ],
+  "-1018": [
+   {
+    "component": "FLC",
+    "name": "地图切换地码未识别",
+    "meaning": "地图切换地码未识别",
+    "advice": "检查车子是否在地码上，地码是否识别",
+    "english": "Map Switch Code Unrecognized"
+   }
+  ],
+  "-1019": [
+   {
+    "component": "FLC",
+    "name": "连续无全局定位观测",
+    "meaning": "连续无全局定位观测",
+    "advice": "castor_conf.xml 里面 navi_safe_level字段，  /**< 安全等级:(低\\中\\高 = 0\\1\\2,默认值为0) */    \n0:无定位距离阈值4.5m\n1:无定位距离阈值2m\n2:无定位距离阈值0.2m或无定位角度大于5度",
+    "english": "Continue No Global Pos Info"
+   }
+  ],
+  "-1023": [
+   {
+    "component": "FLC",
+    "name": "纹理建图信标未识别",
+    "meaning": "纹理建图信标未识别",
+    "advice": "确认车子是否走偏，若未走偏，检查地码是否识别，十字是否能够识别\n检查该拓扑节点类型是否与实际匹配，是否是实际是二维码，拓扑地图配置为十字",
+    "english": "Tex Mapping Mark Unrecognized"
+   }
+  ],
+  "-1024": [
+   {
+    "component": "FLC",
+    "name": "纹理建图连续巡线未识别",
+    "meaning": "纹理建图连续巡线未识别",
+    "advice": "检查线的布置是否正常，是否污损，是否能够正常识别",
+    "english": "Tex Mapping Line Unrecognized"
+   }
+  ],
+  "-4041001": [
+   {
+    "component": "SENSE",
+    "name": "传感器数据不更新",
+    "meaning": "某个2D激光雷达连续30帧数据未更新",
+    "advice": "1、使用robox依次查看各个2D激光点云，无法正常显示或者点云无变化的是故障雷达；\n2、收集日志反馈给嵌入式同事；",
+    "english": "Sensor Data Not Updated"
+   }
+  ],
+  "-4041002": [
+   {
+    "component": "SENSE",
+    "name": "传感器数据全0",
+    "meaning": "某个2D激光雷达连续30帧所有数据全为0",
+    "advice": "1、使用robox依次查看各个2D激光点云，无法正常显示点云的是故障雷达；\n2、收集日志反馈给嵌入式同事；",
+    "english": "Sensor Data All Zero"
+   }
+  ],
+  "-4041003": [
+   {
+    "component": "SENSE",
+    "name": "传感器数据缺失",
+    "meaning": "某个2D激光雷达连续30帧有30度以上数据连续为0",
+    "advice": "1、使用robox依次查看各个2D激光点云，无法正常显示点云或部分角度数据缺失的是故障雷达；\n2、收集日志反馈给嵌入式同事；",
+    "english": "Sensor Data Deficiency"
+   }
+  ],
+  "-4042007": [
+   {
+    "component": "SENSE",
+    "name": "传感器有重度灰尘",
+    "meaning": "激光雷达表面有重度灰尘",
+    "advice": "1、擦拭激光雷达，看告警是否消失；\n2、若擦拭后仍然告警，则联系硬件同事看雷达是否已损坏；",
+    "english": "Sensor Data Dusk Covered"
+   }
+  ],
+  "-4043001": [
+   {
+    "component": "SENSE",
+    "name": "货架配置尺寸偏差过大",
+    "meaning": "动态进货架时，货架配置尺寸偏差过大",
+    "advice": "使用刻度尺，或者Robox/IAS软件中的尺子工具，测量货架的内长，内宽，腿长，腿宽。\n根据上述测得值，重新配置货架的内长，内宽，腿长，腿宽参数。",
+    "english": "Large Rack Dimension Deviation"
+   }
+  ],
+  "-4043002": [
+   {
+    "component": "SENSE",
+    "name": "货架摆放偏差过大",
+    "meaning": "动态进货架时，货架实际摆放位置中心点与拓扑点偏差是否超过20cm，货架摆歪角度是否超过20度。",
+    "advice": "1、若是人工摆放导致偏差过大，则需要将货架摆偏差限制在20cm，20度以内；\n2、若是拓扑点偏差大，则重新设置拓扑点位置。",
+    "english": "Large Rack Placement Deviation"
+   }
+  ],
+  "-4043003": [
+   {
+    "component": "SENSE",
+    "name": "雷达与货架腿过于靠近",
+    "meaning": "动态进货架时，雷达与货架腿过于靠近",
+    "advice": "1、检查小车开始动态进货架任务时，车头到货架腿的距离是否小于10cm；若是，则动态进货架空间不足，需要调整开始动态进货架的点位。\n2、若上述检查无问题，则按照-4043001中所述检查货架 内长，内宽，腿长，腿宽参数是否正确。",
+    "english": "Close Btw. Radar and Rack Leg"
+   }
+  ],
+  "-4043004": [
+   {
+    "component": "SENSE",
+    "name": "未找到足够的货架腿",
+    "meaning": "动态进货架时，未找到足够的货架腿",
+    "advice": "1、检查要进的货架的货架腿与背景距离是否小于5cm；\n2、若上述检查无问题，则按照-4043001中所述检查货架 内长，内宽，腿长，腿宽参数是否正确。",
+    "english": "Enough Rack Leg Unfound"
+   }
+  ],
+  "-225": [
+   {
+    "component": "TAG",
+    "name": "摆放过偏",
+    "meaning": "标识摆放位姿与目标点位姿相差过大",
+    "advice": "1、ROBOX/IAS中用测距和测角工具量一下目标点到标识中心的前向距离和角度偏差；\n2、若是人工摆放导致偏差过大，则需要将标识摆偏差限制在10cm，5度以内；\n3、若是拓扑点偏差大，则重新设置拓扑点位置。",
+    "english": "Placement Deviation"
+   }
+  ],
+  "-251": [
+   {
+    "component": "TAG",
+    "name": "反光板间距误差超限",
+    "meaning": "标识中的两个反光板间距和标准相差过大",
+    "advice": "1、在IAS中用测距工具量一下标识的两个反光板的内侧间距，标准间距需要在18cm~28cm之间；\n2、如果间距超出了范围，则需要重新粘贴反光板。",
+    "english": "Reflector Panel Distance Error"
+   }
+  ],
+  "-234": [
+   {
+    "component": "TAG",
+    "name": "直线拟合误差超限",
+    "meaning": "反光板点数据波动过大",
+    "advice": "1、ROBOX观察标识板的点云分布，\n2、擦拭激光、调整激光安装位姿，观察标识板数据是否变整齐或者告警是否消失；\n3、如果告警未消失或者数据无变化，则收集该段过程中的相关日志反馈给研发。",
+    "english": "Line Fitting Error"
+   }
+  ],
+  "-230": [
+   {
+    "component": "TAG",
+    "name": "无足够反光板",
+    "meaning": "没有足够的反光板聚类",
+    "advice": "1、IAS回放整个过程中是否能够提取到标识板上的两个反光条；\n2、如果没有两个反光条，需要观察激光是否水平、激光光平面距离标识上下沿的距离是否超过±5cm，如果任意条件不满足，则调整激光或者标识；\n3、如果有两个反光条，则收集相关日志反馈研发。",
+    "english": "Insufficient Reflector Panel"
+   }
+  ],
+  "-224": [
+   {
+    "component": "TAG",
+    "name": "前向过小",
+    "meaning": "标识距离车太近",
+    "advice": "1、若是人工摆放导致，则重新摆放标识，前向距离需要保持在800mm到2000mm\n2、其他情况，则收集相关日志反馈研发。",
+    "english": "Too Small Froward Direction"
+   }
+  ],
+  "-223": [
+   {
+    "component": "TAG",
+    "name": "前向过大",
+    "meaning": "标识距离车太远",
+    "advice": "1、若是人工摆放导致，则重新摆放标识，前向距离需要保持在800mm到2000mm\n2、其他情况，则收集相关日志反馈研发。",
+    "english": "Too Large Froward Direction"
+   }
+  ]
+ },
+ "decision_states": {
+  "main": {
+   "-4": "故障",
+   "-3": "等待人工恢复",
+   "-2": "等待指令恢复",
+   "-1": "等待自动恢复",
+   "0": "任务空闲",
+   "1": "停止",
+   "2": "回归路径",
+   "3": "平台指令跟踪",
+   "4": "微调",
+   "5": "遇障停止",
+   "6": "动态对接",
+   "7": "静态自适应到达",
+   "8": "充电对接",
+   "9": "自适应离开",
+   "10": "绕障",
+   "11": "遥控",
+   "12": "等待初始化",
+   "13": "微入侵绕障"
+  },
+  "sub": {
+   "1": "—空间申请",
+   "2": "—规划路径跟踪",
+   "3": "—空间不足",
+   "4": "—旋转微调",
+   "5": "—前后微调"
+  },
+  "pairs": [
+   {
+    "main": "2",
+    "sub": "1",
+    "main_name": "回归路径",
+    "sub_name": "—空间申请",
+    "en_main": "Back to Topological Path",
+    "en_sub": "—Space Applying"
+   },
+   {
+    "main": "2",
+    "sub": "2",
+    "main_name": "回归路径",
+    "sub_name": "—规划路径跟踪",
+    "en_main": "Back to Topological Path",
+    "en_sub": "—Planning Path Tracking"
+   },
+   {
+    "main": "4",
+    "sub": "1",
+    "main_name": "微调",
+    "sub_name": "—空间申请",
+    "en_main": "Fine-Tuning",
+    "en_sub": "—Space Applying"
+   },
+   {
+    "main": "4",
+    "sub": "2",
+    "main_name": "微调",
+    "sub_name": "—底盘自主微调",
+    "en_main": "Fine-Tuning",
+    "en_sub": "—Chassis Auto Fine-Tuning"
+   },
+   {
+    "main": "4",
+    "sub": "3",
+    "main_name": "微调",
+    "sub_name": "—空间不足",
+    "en_main": "Fine-Tuning",
+    "en_sub": "—Insufficient Space"
+   },
+   {
+    "main": "4",
+    "sub": "4",
+    "main_name": "微调",
+    "sub_name": "—旋转微调",
+    "en_main": "Fine-Tuning",
+    "en_sub": "—Rotation Fine-Tuning"
+   },
+   {
+    "main": "4",
+    "sub": "5",
+    "main_name": "微调",
+    "sub_name": "—前后微调",
+    "en_main": "Fine-Tuning",
+    "en_sub": "—Front and Rear Fine-Tuning"
+   },
+   {
+    "main": "6",
+    "sub": "0",
+    "main_name": "动态对接",
+    "sub_name": "—等待识别结果",
+    "en_main": "Dynamic Connection",
+    "en_sub": "—Waiting for Result"
+   },
+   {
+    "main": "6",
+    "sub": "1",
+    "main_name": "动态对接",
+    "sub_name": "—空间申请中",
+    "en_main": "Dynamic Connection",
+    "en_sub": "—Space Applying"
+   },
+   {
+    "main": "6",
+    "sub": "2",
+    "main_name": "动态对接",
+    "sub_name": "—规划路径跟踪",
+    "en_main": "Dynamic Connection",
+    "en_sub": "—Planning Path Tracking"
+   },
+   {
+    "main": "7",
+    "sub": "0",
+    "main_name": "静态自适应到达",
+    "sub_name": "—等待传感器结果",
+    "en_main": "Static Self-Adaptive Arrival",
+    "en_sub": "—Wait for Sensor Result"
+   },
+   {
+    "main": "7",
+    "sub": "1",
+    "main_name": "静态自适应到达",
+    "sub_name": "—空间申请中",
+    "en_main": "Static Self-Adaptive Arrival",
+    "en_sub": "—Space Applying"
+   },
+   {
+    "main": "7",
+    "sub": "2",
+    "main_name": "静态自适应到达",
+    "sub_name": "—规划路径跟踪",
+    "en_main": "Static Self-Adaptive Arrival",
+    "en_sub": "—Planning Path Tracking"
+   },
+   {
+    "main": "8",
+    "sub": "0",
+    "main_name": "充电对接",
+    "sub_name": "—空间申请中",
+    "en_main": "Charge Connection",
+    "en_sub": "—Space Applying"
+   },
+   {
+    "main": "8",
+    "sub": "1",
+    "main_name": "充电对接",
+    "sub_name": "—规划路径跟踪",
+    "en_main": "Charge Connection",
+    "en_sub": "—Planning Path Tracking"
+   },
+   {
+    "main": "8",
+    "sub": "2",
+    "main_name": "充电对接",
+    "sub_name": "—等待旋转指令",
+    "en_main": "Charge Connection",
+    "en_sub": "—Wait for Rotation Command"
+   },
+   {
+    "main": "8",
+    "sub": "3",
+    "main_name": "充电对接",
+    "sub_name": "—旋转动作执行",
+    "en_main": "Charge Connection",
+    "en_sub": "—Rotation Action Execution"
+   },
+   {
+    "main": "8",
+    "sub": "4",
+    "main_name": "充电对接",
+    "sub_name": "—等待移动指令",
+    "en_main": "Charge Connection",
+    "en_sub": "—Wait for Movement Command"
+   },
+   {
+    "main": "8",
+    "sub": "5",
+    "main_name": "充电对接",
+    "sub_name": "—移动对接中",
+    "en_main": "Charge Connection",
+    "en_sub": "—Dynamic Connection"
+   },
+   {
+    "main": "9",
+    "sub": "0",
+    "main_name": "自适应离开",
+    "sub_name": "—等待传感器结果",
+    "en_main": "Self-Adaptive Left",
+    "en_sub": "—Wait for Sensor Result"
+   },
+   {
+    "main": "9",
+    "sub": "1",
+    "main_name": "自适应离开",
+    "sub_name": "—等待路径指令延长",
+    "en_main": "Self-Adaptive Left",
+    "en_sub": "—Wait for Path Cmd. Extension"
+   },
+   {
+    "main": "9",
+    "sub": "2",
+    "main_name": "自适应离开",
+    "sub_name": "—空间申请中",
+    "en_main": "Self-Adaptive Left",
+    "en_sub": "—Space Applying"
+   },
+   {
+    "main": "9",
+    "sub": "3",
+    "main_name": "自适应离开",
+    "sub_name": "—规划路径跟踪",
+    "en_main": "Self-Adaptive Left",
+    "en_sub": "—Planning Path Tracking"
+   },
+   {
+    "main": "10",
+    "sub": "0",
+    "main_name": "绕障",
+    "sub_name": "—路径规划中",
+    "en_main": "Obstacle Avoidance",
+    "en_sub": "—Path Planning"
+   },
+   {
+    "main": "10",
+    "sub": "1",
+    "main_name": "绕障",
+    "sub_name": "—空间申请中",
+    "en_main": "Obstacle Avoidance",
+    "en_sub": "—Space Applying"
+   },
+   {
+    "main": "10",
+    "sub": "2",
+    "main_name": "绕障",
+    "sub_name": "—路径执行中",
+    "en_main": "Obstacle Avoidance",
+    "en_sub": "—Path Executing"
+   },
+   {
+    "main": "10",
+    "sub": "3",
+    "main_name": "绕障",
+    "sub_name": "—异常",
+    "en_main": "Obstacle Avoidance",
+    "en_sub": "—Exception"
+   },
+   {
+    "main": "13",
+    "sub": "0",
+    "main_name": "微入侵绕障",
+    "sub_name": "—路径规划中",
+    "en_main": "Obstacle Avoidance Too Close",
+    "en_sub": "—Path Planning"
+   },
+   {
+    "main": "13",
+    "sub": "1",
+    "main_name": "微入侵绕障",
+    "sub_name": "—空间申请中",
+    "en_main": "Obstacle Avoidance Too Close",
+    "en_sub": "—Space Applying"
+   },
+   {
+    "main": "13",
+    "sub": "2",
+    "main_name": "微入侵绕障",
+    "sub_name": "—路径执行中",
+    "en_main": "Obstacle Avoidance Too Close",
+    "en_sub": "—Path Executing"
+   },
+   {
+    "main": "13",
+    "sub": "3",
+    "main_name": "微入侵绕障",
+    "sub_name": "—异常",
+    "en_main": "Obstacle Avoidance Too Close",
+    "en_sub": "—Exception"
+   }
+  ]
+ },
+ "perception_codes": {
+  "-1900": {
+   "name": "感知库组件",
+   "meaning": "感知库组件层检查错误",
+   "advice": "开启打印：castor_set_redirection_out 1\\r\\ncastor_sens_set_print 1\\r\\n"
+  },
+  "-1911": {
+   "name": "区域传感器避障",
+   "meaning": "区域传感器避障检查错误",
+   "advice": "关闭打印：castor_set_redirection_out 0\\r\\ncastor_sens_set_print 0\\r\\n"
+  },
+  "-1912": {
+   "name": "单点传感器避障",
+   "meaning": "单点传感器避障检查错误",
+   "advice": ""
+  },
+  "-1913": {
+   "name": "2D激光雷达避障",
+   "meaning": "2D激光雷达避障检查错误",
+   "advice": "2、打印信息含义"
+  },
+  "-1914": {
+   "name": "点云传感器避障",
+   "meaning": "点云传感器避障检查错误",
+   "advice": ""
+  },
+  "-1915": {
+   "name": "深度传感器避障",
+   "meaning": "深度传感器避障检查错误",
+   "advice": ""
+  },
+  "-1916": {
+   "name": "3D激光雷达避障",
+   "meaning": "3D激光雷达避障检查错误",
+   "advice": ""
+  },
+  "-1931": {
+   "name": "激光货架识别",
+   "meaning": "激光货架识别检查错误",
+   "advice": ""
+  },
+  "-1932": {
+   "name": "双目货架识别",
+   "meaning": "双目货架识别检查错误",
+   "advice": ""
+  },
+  "-1933": {
+   "name": "ToF栈板识别",
+   "meaning": "ToF栈板识别检查错误",
+   "advice": ""
+  },
+  "-1934": {
+   "name": "双目栈板识别",
+   "meaning": "双目栈板识别检查错误",
+   "advice": ""
+  },
+  "-1951": {
+   "name": "跟踪模块",
+   "meaning": "跟踪模块检查错误",
+   "advice": ""
+  },
+  "-1952": {
+   "name": "地图模块",
+   "meaning": "地图模块检查错误",
+   "advice": ""
+  },
+  "-1953": {
+   "name": "融合模块",
+   "meaning": "融合模块检查错误",
+   "advice": ""
+  },
+  "-1954": {
+   "name": "标定模块",
+   "meaning": "标定模块检查错误",
+   "advice": ""
+  },
+  "-1001": {
+   "name": "小车类型错误",
+   "meaning": "初始化处理输入中的rbt_type不在枚举列表MRASENS_RBT_TYPE的范围内",
+   "advice": ""
+  },
+  "-1002": {
+   "name": "部件类型错误",
+   "meaning": "部件类型不在枚举列表MRA_PART_TYP的范围内",
+   "advice": ""
+  },
+  "-1003": {
+   "name": "运动状态错误",
+   "meaning": "运动状态(rbt_state.motion_state)不在枚举列表MRASENS_RBT_MOTION_STATE中",
+   "advice": ""
+  },
+  "-1004": {
+   "name": "背货状态错误",
+   "meaning": "背货状态(rbt_state.pod_state)不在列表{0, 1, 2}中",
+   "advice": ""
+  },
+  "-1005": {
+   "name": "货架类型错误",
+   "meaning": "货架类型(rbt_state.pod.pod_type)不在列表{0,1,2}中",
+   "advice": ""
+  },
+  "-1006": {
+   "name": "过滤模式错误",
+   "meaning": "过滤模式(rbt_state.filter_type)不在枚举列表MRASENS_FILTER_TYPE中",
+   "advice": ""
+  },
+  "-1007": {
+   "name": "定位标志错误",
+   "meaning": "定位标志(rbt_state.pos_rbt_valid_flag)不在列表{0,1}中",
+   "advice": ""
+  },
+  "-1008": {
+   "name": "货码标志错误",
+   "meaning": "货码标志(inp.rbt_state.pos_pod_valid_flag)不在区间[0, MRA_POD_LFT_NUM_MAX]内",
+   "advice": ""
+  },
+  "-1009": {
+   "name": "传感器类型错误",
+   "meaning": "传感器类型(sensor_type)不在列表MRASENS_SENSOR_TYPE中",
+   "advice": ""
+  },
+  "-1010": {
+   "name": "传感器子类型错误",
+   "meaning": "传感器子类型(sub_type)和主类型（sensor_type）不匹配，主类型列表为MRASENS_SENSOR_TYPE，MRASENS_SENSOR_SUB_TYPE为子类型列表。主类型是二维传感器，子类型必须为通用、r2000、realsense；主类型是三维传感器，子类型必须是对应的三维传感器。",
+   "advice": ""
+  },
+  "-1011": {
+   "name": "传感器功能类型错误",
+   "meaning": "传感器功能 (sensor_cfg.func_type) 没有包含功能列表中的任何一个功能MRASENS_SENSOR_FUNC，（注：该变量功能按位表示，可以或）",
+   "advice": ""
+  },
+  "-1012": {
+   "name": "传感器融合标记错误",
+   "meaning": "传感器融合标志(sensor_cfg.group_id)不在列表MRASENS_MERGE_TYPE中。",
+   "advice": ""
+  },
+  "-1013": {
+   "name": "OBS3D参数错误",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-1014": {
+   "name": "日志记录模式错误",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-1015": {
+   "name": "识别对象类型错误",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-1016": {
+   "name": "小车定位类型错误",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-1017": {
+   "name": "激光顺逆时针错误",
+   "meaning": "激光旋转方向(sensor_abl.seq)不为0(逆时针)或1(顺时针)。",
+   "advice": ""
+  },
+  "-1018": {
+   "name": "标定模型类型错误",
+   "meaning": "3d标定输入中标定目标类型(calib_input.target_type)不在列表MRASENS_CALIB3D_TARGET_TYPE中。",
+   "advice": ""
+  },
+  "-2000": {
+   "name": "输入传感器数量与长度不匹配",
+   "meaning": "输入单点传感器或区域传感器数据真实长度（sensor_struct.sensor_data_length）和结构体(MRASENS_SENSOR_ZONE_DATA, MRASENS_SENSOR_POINT_DATA)的长度不相等.",
+   "advice": ""
+  },
+  "-2001": {
+   "name": "2D传感器点数错误",
+   "meaning": "2d传感器数据中激光雷达点数（point2d_data.LiDAR_data_num）超出限制, 大于MRASENS_MAX_LIDAR_DATA_NUM或小于0",
+   "advice": ""
+  },
+  "-2002": {
+   "name": "2D传感器数据数量与长度不匹配",
+   "meaning": "输入2d传感器数据真实长度（sensor_struct.sensor_data_length）和结构体(MRASENS_SENSOR_POINT2D_DATA)的长度不相等.",
+   "advice": ""
+  },
+  "-2003": {
+   "name": "3D传感器点数错误",
+   "meaning": "输入3d传感器数据中点数(point3d_data.point_num)不等于点云像素长宽乘积（img_size.width * img_size.height）",
+   "advice": ""
+  },
+  "-2004": {
+   "name": "3D传感器数据数量与长度不匹配",
+   "meaning": "输入3d传感器数据真实长度（sensor_struct.sensor_data_length）和结构体(MRASENS_SENSOR_POINT3D_DATA)的长度不相等.",
+   "advice": ""
+  },
+  "-2005": {
+   "name": "传感器数量超限",
+   "meaning": "输入传感器数量(sensor_num)小于0或者大于能力集中配置个数.",
+   "advice": ""
+  },
+  "-2006": {
+   "name": "车体部件数量错误",
+   "meaning": "初始化输入中车体部件个数（init_inp.rbt.part_num)小于0或者大于MRA_RBT_PRT_NUM_MAX。",
+   "advice": ""
+  },
+  "-2007": {
+   "name": "车体可移动部件数量错误",
+   "meaning": "可移动部件个数（rbt_state.part_num)小于0或者大于MRASENS_MAX_MOVE_PART_NUM。",
+   "advice": ""
+  },
+  "-2008": {
+   "name": "货架部件数量错误",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-2009": {
+   "name": "货架参数列表错误",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-2010": {
+   "name": "部件顶点个数错误",
+   "meaning": "部件顶点个数（parts.ploy.vertex_num)小于3或者大于MRA_VTX_NUM_MAX或者顶点坐标全为0",
+   "advice": ""
+  },
+  "-2011": {
+   "name": "感知组件个数超限",
+   "meaning": "感知组件个数(inp.module_data_num)小于0或者大于能力集中设置",
+   "advice": ""
+  },
+  "-2012": {
+   "name": "感知组件输入障碍个数超限",
+   "meaning": "输入感知组件数据中障碍物个数（module_data.obs_num）小于0或者大于MRASENS_MAX_OBS_NUM",
+   "advice": ""
+  },
+  "-2013": {
+   "name": "感知组件输入目标个数超限",
+   "meaning": "输入感知组件数据中目标个数（module_data.target_num）小于0或者大于MRASENS_STS_ERR_NUM_MODULE_RECO",
+   "advice": ""
+  },
+  "-2014": {
+   "name": "感知组件输入区域个数超限",
+   "meaning": "输入感知组件数据中障碍物个数（module_data.zone_num）小于0或者大于MRASENS_STS_ERR_NUM_MODULE_ZONE",
+   "advice": ""
+  },
+  "-3001": {
+   "name": "小车定位theta角超限",
+   "meaning": "小车定位theta角超限，不在区间[0,360)度内",
+   "advice": ""
+  },
+  "-3002": {
+   "name": "传感器使用角度范围超限",
+   "meaning": "传感器使用角度范围超限，不在区间[0,360]度内",
+   "advice": ""
+  },
+  "-3003": {
+   "name": "配置背货膨胀尺寸设置超限",
+   "meaning": "配置中背货膨胀尺寸不在对应限制区间内，例如前方膨胀的可配置区间为[MRASENS_PARAM_RBT_OCCUPY_DLT_TOP_MIN, MRASENS_PARAM_RBT_OCCUPY_DLT_TOP_MAX]，其他方向类似",
+   "advice": ""
+  },
+  "-3004": {
+   "name": "配置障碍检测范围设置超限",
+   "meaning": "配置中障碍检测范围不在对应限制区间内，例如前方检测范围的可配置区间为[MRASENS_PARAM_DETECT_RANGE_TOP_MIN, MRASENS_PARAM_DETECT_RANGE_TOP_MAX]，其他方向类似",
+   "advice": ""
+  },
+  "-3005": {
+   "name": "配置插齿下方障碍检测范围设置超限",
+   "meaning": "配置中插齿下方障碍检测范围不在对应限制区间内，例如插齿下方障碍的前方检测范围可配置区间为[MRASENS_PARAM_UNDERFORK_RANGE_TOP_MIN, MRASENS_PARAM_UNDERFORK_RANGE_TOP_MAX]，其他方向类似",
+   "advice": ""
+  },
+  "-3006": {
+   "name": "配置插齿前方障碍检测范围设置超限",
+   "meaning": "配置中插齿前方障碍检测范围不在对应限制区间内，例如插齿前方障碍的前方检测范围可配置区间为[MRASENS_PARAM_FORKTOP_RANGE_TOP_MIN, MRASENS_PARAM_FORKTOP_RANGE_TOP_MAX]，其他方向类似",
+   "advice": ""
+  },
+  "-3007": {
+   "name": "配置识别范围设置超限",
+   "meaning": "配置中识别检测范围不在对应限制区间内，例如前方识别范围的可配置区间为[MRASENS_PARAM_RECO_RANGE_TOP_MIN, MRASENS_PARAM_RECO_RANGE_TOP_MAX]，其他方向类似",
+   "advice": ""
+  },
+  "-4001": {
+   "name": "车身尺寸合理性校验失败",
+   "meaning": "车高或车宽大于100000或者小于0",
+   "advice": ""
+  },
+  "-4002": {
+   "name": "部件的top和bottom合理性校验失败",
+   "meaning": "部件的top小于bottom",
+   "advice": ""
+  },
+  "-4003": {
+   "name": "小车线速度不合理",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-4004": {
+   "name": "小车角速度不合理",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-4005": {
+   "name": "传感器安装位置不合理",
+   "meaning": "传感器安装位置（sensor_cfg.location.x/y/z）全0",
+   "advice": ""
+  },
+  "-4006": {
+   "name": "传感器使用角度最值关系校验失败",
+   "meaning": "sensor_abl.angle_min > sensor_abl.angle_max",
+   "advice": ""
+  },
+  "-4007": {
+   "name": "传感器使用角度范围与最值关系校验失败",
+   "meaning": "sensor_abl.angle_range > sensor_abl.angle_max - sensor_abl.angle_min",
+   "advice": ""
+  },
+  "-4008": {
+   "name": "传感器扫描距离最值校验失败",
+   "meaning": "sensor_abl.dist_min > sensor_abl.dist_max",
+   "advice": ""
+  },
+  "-4009": {
+   "name": "传感器分辨率不合理",
+   "meaning": "sensor_abl.resolution < HKA_EPS_F32",
+   "advice": ""
+  },
+  "-4010": {
+   "name": "配置障碍检测范围最值关系校验失败",
+   "meaning": "配置障碍检测范围detect_range.top < detect_range.bottom 或 detect_range.left < detect_range.right 或 detect_range.max_height < detect_range.min_height",
+   "advice": ""
+  },
+  "-4011": {
+   "name": "配置插齿下方障碍检测范围最值关系校验失败",
+   "meaning": "配置叉齿下方障碍检测范围underfork_range.top < underfork_range.bottom 或 underfork_range.left < underfork_range.right 或 underfork_range.max_height < underfork_range.min_height",
+   "advice": ""
+  },
+  "-4012": {
+   "name": "配置插齿前方障碍检测范围最值关系校验失败",
+   "meaning": "配置叉齿前方障碍检测范围forktop_range.top < forktop_range.bottom 或 forktop_range.left < forktop_range.right 或 forktop_range.max_height < forktop_range.min_height",
+   "advice": ""
+  },
+  "-4013": {
+   "name": "配置识别范围最值关系校验失败",
+   "meaning": "配置识别范围reco_range.top < reco_range.bottom 或 reco_range.left < reco_range.right 或 reco_range.max_height < reco_range.min_height",
+   "advice": ""
+  },
+  "-4014": {
+   "name": "区域传感器区域阈值关系校验失败",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-4015": {
+   "name": "传感器数据距离数据非法",
+   "meaning": "激光数据中有测量值小于0",
+   "advice": ""
+  },
+  "-4016": {
+   "name": "激光反光板阈值非法",
+   "meaning": "sensor_abl->threshold < 0",
+   "advice": ""
+  },
+  "-4017": {
+   "name": "3D传感器数据长宽超过能力范围",
+   "meaning": "3d传感器数据的长宽大于能力设置",
+   "advice": ""
+  },
+  "-4018": {
+   "name": "3D相机内参不合理",
+   "meaning": "(HKA_FABS(depth3d_data->cam_param.fx) < HKA_EPS_F32 ||\n(HKA_FABS(depth3d_data->cam_param.fy) < HKA_EPS_F32 ||\n(HKA_FABS(depth3d_data->cam_param.cx) < HKA_EPS_F32 ||\n(HKA_FABS(depth3d_data->cam_param.cy) < HKA_EPS_F32",
+   "advice": ""
+  },
+  "-4019": {
+   "name": "3D相机配置参数不合理",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-5001": {
+   "name": "小车运动状态和速度校验失败",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-5002": {
+   "name": "背货信息不完整",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-5003": {
+   "name": "过滤信息不完整",
+   "meaning": "非叉车开启了过滤。",
+   "advice": ""
+  },
+  "-5004": {
+   "name": "小车定位信息不完整",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-5005": {
+   "name": "传感器类型和子类型校验失败",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-5006": {
+   "name": "传感器功能设置不完整",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-5007": {
+   "name": "传感器融合标志校验失败",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-5008": {
+   "name": "功能模块未开启, 和传感器functype不匹配",
+   "meaning": "传感器配置的功能和开启的模块不匹配，例如开启MRASENS_SENSOR_FUNC_OBS_TRAVEL",
+   "advice": ""
+  },
+  "-6001": {
+   "name": "车身和传感器位置校验失败",
+   "meaning": "传感器安装位置超出车体边界50mm以上",
+   "advice": ""
+  },
+  "-6002": {
+   "name": "传感器安装位置和朝向校验失败",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-6003": {
+   "name": "车身和可移动部件位姿校验失败",
+   "meaning": "可移动部件位置全部在车身外",
+   "advice": ""
+  },
+  "-6004": {
+   "name": "车身和可移动部件尺寸校验失败",
+   "meaning": "可移动部件尺寸大于车体尺寸",
+   "advice": ""
+  },
+  "-6005": {
+   "name": "车身和有腿货架尺寸校验失败",
+   "meaning": "有腿货架最小腿间距大于车体最小尺寸",
+   "advice": ""
+  },
+  "-6006": {
+   "name": "车身和有腿腿距校验失败",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-6007": {
+   "name": "货架各子部件校验失败",
+   "meaning": "暂未使用。",
+   "advice": ""
+  },
+  "-4043001": {
+   "name": "货架配置尺寸偏差过大",
+   "meaning": "货架配置尺寸配置误差超出5cm",
+   "advice": ""
+  },
+  "-4043002": {
+   "name": "货架摆放偏差过大",
+   "meaning": "货架摆放位姿与目标点位姿相差超过20cm（任意方向）或者20°",
+   "advice": ""
+  },
+  "-4043003": {
+   "name": "雷达与货架腿过于靠近",
+   "meaning": "货架腿距离激光雷达的最近前向距离小于10cm",
+   "advice": ""
+  },
+  "-4043004": {
+   "name": "未找到足够的货架腿",
+   "meaning": "没有找到足够的货架腿聚类",
+   "advice": ""
+  },
+  "-201": {
+   "name": "标识摆放偏差过大",
+   "meaning": "标识摆放位姿与目标点位姿相差超过10cm（任意方向）或者10°",
+   "advice": ""
+  },
+  "-202": {
+   "name": "反光板间距偏差过大",
+   "meaning": "反光板间距配置误差超过10cm",
+   "advice": ""
+  },
+  "-203": {
+   "name": "直线拟合误差过大",
+   "meaning": "数据质量差，反光板点拟合直线误差超出阈值（参数表中，与激光型号相关）",
+   "advice": ""
+  },
+  "-204": {
+   "name": "未找到足够反光板",
+   "meaning": "没有找到足够的反光板聚类（3个点，尺寸4cm~10cm）",
+   "advice": ""
+  },
+  "-205": {
+   "name": "标识前向距离太近",
+   "meaning": "标识前向距离小于800mm",
+   "advice": ""
+  },
+  "-206": {
+   "name": "标识前向距离太远",
+   "meaning": "标识前向距离大于2000mm",
+   "advice": ""
+  }
+ },
+ "embedded_alarms": {
+  "运动/2": {
+   "31": {
+    "name": "决策初始化条件未满足",
+    "level": "2",
+    "advice": "查看日志定位问题原因",
+    "meaning": "决策相关资源准备失败，一般可能为：1.运动参数配置异常；2.底盘状态未满足移动；3.运动库未初始成功"
+   },
+   "32": {
+    "name": "决策处理错误",
+    "level": "2",
+    "advice": "查看相关错误进行",
+    "meaning": "决策process反馈错误"
+   },
+   "33": {
+    "name": "决策参数错误",
+    "level": "2",
+    "advice": "检查初始化参数",
+    "meaning": "决策检测到算法反馈参数配置错误"
+   },
+   "34": {
+    "name": "AGV指令错误",
+    "level": "2",
+    "advice": "查看显示屏提供信息或日志告警码进令错误定位",
+    "meaning": "决策检测到算法反馈指令的恢复错误"
+   },
+   "35": {
+    "name": "AGV控制错误",
+    "level": "2",
+    "advice": "查看显示屏提供信息或日志告警码进令错误定位",
+    "meaning": "决策调用底盘控制组件产生的告警"
+   },
+   "36": {
+    "name": "AGV定位错误",
+    "level": "2",
+    "advice": "查看显示屏提供信息或日志告警码进令错误定位",
+    "meaning": "决策定位输入告警(暂未实现）"
+   },
+   "37": {
+    "name": "AGV感知错误",
+    "level": "2",
+    "advice": "查看显示屏提供信息或日志告警码进令错误定位",
+    "meaning": "决策感知输入相关告警"
+   },
+   "38": {
+    "name": "决策系统调用错误",
+    "level": "2",
+    "advice": "查看显示屏提供信息或日志告警码进令错误定位",
+    "meaning": "决策系统调用错误（如时间戳问题等）"
+   },
+   "39": {
+    "name": "AGV决策错误",
+    "level": "2",
+    "advice": "查看显示屏提供信息或日志告警码进令错误定位",
+    "meaning": "决策内部模块告警"
+   },
+   "40": {
+    "name": "故障",
+    "level": "3",
+    "advice": "查看显示屏提供信息或日志告警码进令错误定位",
+    "meaning": "决策库反馈故障"
+   },
+   "41": {
+    "name": "等待人工恢复",
+    "level": "3",
+    "advice": "通过急停尝试恢复",
+    "meaning": "决策反馈等待人工恢复"
+   },
+   "42": {
+    "name": "检测指令异常",
+    "level": "3",
+    "advice": "通过急停尝试恢复",
+    "meaning": "决策反馈指令异常---请结合<决策状态机跳转说明书>"
+   },
+   "43": {
+    "name": "停车状态",
+    "level": "2",
+    "advice": "",
+    "meaning": "决策触发停车，详细原因详见显示屏，决策库会进行输出"
+   }
+  },
+  "导感告警/5 (导航控制传感器告警)": {
+   "1": {
+    "name": "地码视频丢失",
+    "level": "3",
+    "advice": "1.长时间视频丢失会重启系统；\n2.确认视频连接线",
+    "meaning": "DSP反馈检测不到地码视频输入，产生此告警，长时间视频丢失，将重启系统"
+   },
+   "4": {
+    "name": "地码补光不足",
+    "level": "3",
+    "advice": "1.排查补光灯是否被遮挡",
+    "meaning": "DSP反馈地码对应的补光灯异常，产生此告警"
+   },
+   "7": {
+    "name": "货码视频丢失",
+    "level": "3",
+    "advice": "1.长时间视频丢失会重启系统；\n2.确认视频连接线",
+    "meaning": "DSP反馈检测不到货码视频输入，产生此告警，长时间视频丢失，将重启系统"
+   },
+   "10": {
+    "name": "货码补光不足",
+    "level": "3",
+    "advice": "1.排查补光灯是否被遮挡",
+    "meaning": "DSP反馈货码对应的补光灯异常，产生此告警"
+   },
+   "16": {
+    "name": "左电机电流异常",
+    "level": "3",
+    "advice": "1.检查电机、驱动器连线、供电\n2.检测脚轮、主动轮是否卡住",
+    "meaning": "PLC检测到左电机启动器告警电流过大、过小等异常(驱动器决定)"
+   },
+   "17": {
+    "name": "右电机电流异常",
+    "level": "3",
+    "advice": "1.检查电机、驱动器连线、供电\n2.检测脚轮、主动轮是否卡住",
+    "meaning": "PLC检测到右电机启动器告警电流过大、过小等异常(驱动器决定)"
+   },
+   "18": {
+    "name": "地码图像未更新",
+    "level": "3",
+    "advice": "尝试断电重启",
+    "meaning": "主控判断DSP上传的图像信息时间连续200ms未更新，产生此告警(目前针对地感图像的判断)"
+   },
+   "19": {
+    "name": "DSP失联",
+    "level": "3",
+    "advice": "尝试断电重启",
+    "meaning": "DSP心跳1秒内没有更新产生此告警"
+   },
+   "20": {
+    "name": "旋转电机电流异常",
+    "level": "3",
+    "advice": "1.检查电机、驱动器连线、供电\n2.检测转盘是否卡住",
+    "meaning": "PLC检测到旋转电机启动器告警电流过大、过小等异常(驱动器决定)"
+   },
+   "21": {
+    "name": "左电机异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "22": {
+    "name": "右电机异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "23": {
+    "name": "旋转电机异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "24": {
+    "name": "举升电机异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "25": {
+    "name": "举升电机电流异常",
+    "level": "3",
+    "advice": "1.检查电机、驱动器连线、供电\n2.检测举升机构是否卡住",
+    "meaning": "PLC检测到举升电机启动器告警电流过大、过小等异常(驱动器决定)"
+   },
+   "26": {
+    "name": "车道线图像未更新",
+    "level": "2",
+    "advice": "1.检查车道线环境\n2.检查车道线小板是否正常",
+    "meaning": "主控端无法获取最新的车道线信息"
+   },
+   "27": {
+    "name": "电机结构件卡住",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "29": {
+    "name": "电机堵转异常(3分钟内连续出现电流过载异常)",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "30": {
+    "name": "下读码组件通信失败",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "31": {
+    "name": "下读码组件内参未标",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "32": {
+    "name": "下读码组件外参未标",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "33": {
+    "name": "上读码组件通信失败",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "34": {
+    "name": "上读码组件内参未标",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "35": {
+    "name": "上读码组件外参未标",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   }
+  },
+  "导航库告警/6": {
+   "1": {
+    "name": "定位初始化中",
+    "level": "3",
+    "advice": "1.尝试将小车推到码上\n2.尝试校准陀螺仪",
+    "meaning": "在小车启动时，需要进行导航初始化，若初始化失败(如：小车未在码上)，产生此告警信号。"
+   },
+   "2": {
+    "name": "货架卡住",
+    "level": "3",
+    "advice": "1.尝试急停恢复货架位置",
+    "meaning": "货架无法转动到指定的角度"
+   },
+   "3": {
+    "name": "电机自我保护",
+    "level": "3",
+    "advice": "1.重启恢复",
+    "meaning": "电机无法接受指令控制"
+   },
+   "4": {
+    "name": "非地码转弯告警",
+    "level": "1",
+    "advice": "",
+    "meaning": "定位库判断小车在没有识别地码的环境下转弯超过60度"
+   },
+   "6": {
+    "name": "撞击告警",
+    "level": "3",
+    "advice": "1.拍急停推到码上，拔起恢复",
+    "meaning": "定位库判断来自陀螺仪传感器传过来的加速度源数据，突然增大，那么产生此告警信号。"
+   },
+   "7": {
+    "name": "陀螺仪数据异常",
+    "level": "2",
+    "advice": "1.尝试校准陀螺仪",
+    "meaning": "导航库判断来自传感器传过来的陀螺仪源数据不可信，那么产生此告警信号。"
+   },
+   "8": {
+    "name": "连续未识别地码",
+    "level": "3",
+    "advice": "1.拍急停推到码上，拔起恢复",
+    "meaning": "导航库处理来自传感器传过来的地面二维码源数据时，连续两个码没有识别地码，那么产生此告警信号。"
+   },
+   "9": {
+    "name": "下镜头被更换",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "10": {
+    "name": "上镜头被更换",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "14": {
+    "name": "左轮打滑",
+    "level": "3",
+    "advice": "",
+    "meaning": "导航库处理来自传感器传过来的电机源数据时，若与陀螺仪数据差别过大，判定为打滑导致，那么产生此告警信号。"
+   },
+   "15": {
+    "name": "右轮打滑",
+    "level": "3",
+    "advice": "",
+    "meaning": "导航库处理来自传感器传过来的电机源数据时，若与陀螺仪数据差别过大，判定为打滑导致，那么产生此告警信号。"
+   },
+   "17": {
+    "name": "走偏告警",
+    "level": "3",
+    "advice": "1.拍急停推到码上，拔起恢复",
+    "meaning": "小车运行过程中，位置偏离中心航线位置超过100mm(定位库确定的一个值)，产生此告警"
+   },
+   "18": {
+    "name": "背货未识别",
+    "level": "2",
+    "advice": "排查货架位置以及货架二维码",
+    "meaning": "背着货架在运动过程中，连续500ms(共25拍，每拍20ms)没有识别到货架"
+   },
+   "19": {
+    "name": "货架偏角过大",
+    "level": "2",
+    "advice": "调整货架和小车位置",
+    "meaning": "背着货架在运动过程中：\n1.连续100ms(共5拍，每拍20ms)检测到货架与小车角度差超过5度；\n2.连续100ms(共5拍，每拍20ms)检测到货架与小车中心位置偏差超过65mm；"
+   },
+   "20": {
+    "name": "货架未识别",
+    "level": "2",
+    "advice": "排查货架位置以及货架二维码",
+    "meaning": "举升或下放货架任务，校验货架id时，货架id持续3000次(即30秒)无法识别"
+   },
+   "21": {
+    "name": "货架不匹配",
+    "level": "2",
+    "advice": "排查货架二维码编号以及平台任务编号",
+    "meaning": "举升或下放货架时校验货架id时，发现实际识别到的货架ID与平台下发需要搬运的目标货架ID不一致"
+   },
+   "22": {
+    "name": "货架位置不可信",
+    "level": "2",
+    "advice": "排查货架位置以及货架二维码",
+    "meaning": "举升或下放货架时校验货架时，发现识别的货架中心与小车中心位置偏差超过150mm"
+   },
+   "23": {
+    "name": "货架位置偏移",
+    "level": "2",
+    "advice": "排查货架位置是否正确",
+    "meaning": "被货架任务时，货架相对于小车距离过大，大于50mm"
+   },
+   "25": {
+    "name": "地感图像异常",
+    "level": "3",
+    "advice": "1.拍急停推到码上，拔起恢复",
+    "meaning": "定位库判断里程计数据在增加，但是一直识别到地码图像信息，产生此告警"
+   },
+   "27": {
+    "name": "地码贴错",
+    "level": "3",
+    "advice": "",
+    "meaning": "定位库根据前面的码和位置判断下一个码的坐标，但是在下一个码实际识别的地码坐标与预计的不一致"
+   },
+   "29": {
+    "name": "地码污损",
+    "level": "1",
+    "advice": "",
+    "meaning": "定位库根据前面的码和位置判断下一个码的位置，但是等到该位置并没有识别到码且再过一个码间距识别到了再后一个码"
+   },
+   "31": {
+    "name": "地码类型不一致",
+    "level": "1",
+    "advice": "",
+    "meaning": "小车注册上线时，平台下发一个对应该地图的地码类型，定位库识别到地码发现与平台下发的不一致，产生此告警"
+   },
+   "32": {
+    "name": "地码贴歪",
+    "level": "2",
+    "advice": "排查地码情况及时更新地码",
+    "meaning": "识别到的地码角度与AGV定位的中心线相差超过3度"
+   },
+   "33": {
+    "name": "SLAM激光无数据",
+    "level": "3",
+    "advice": "slam激光连接线是否正常",
+    "meaning": "到主控无法接受到slam激光上传的数据"
+   },
+   "34": {
+    "name": "SLAM定位出错",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "35": {
+    "name": "SLAM数据不可信",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "36": {
+    "name": "slam定位警告",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "37": {
+    "name": "SLAM定位未更新",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "38": {
+    "name": "SLAM传感器异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "39": {
+    "name": "SLAM地图未配置",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "40": {
+    "name": "双目传感器异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "41": {
+    "name": "小车震动",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "42": {
+    "name": "双目未标定",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "43": {
+    "name": "SLAM激光未标定",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "44": {
+    "name": "深度相机异常",
+    "level": "2",
+    "advice": "",
+    "meaning": "tof相机数据接收异常"
+   },
+   "45": {
+    "name": "3Dtof相机未标定",
+    "level": "2",
+    "advice": "",
+    "meaning": "tof相机没有经过标定，未应用标定数据"
+   },
+   "46": {
+    "name": "视觉避障异常",
+    "level": "3",
+    "advice": "",
+    "meaning": "视觉（主要是双目）避障异常，如没有接收到数据"
+   },
+   "47": {
+    "name": "SLAM定位跳变",
+    "level": "3",
+    "advice": "",
+    "meaning": "SLAM定位跳变，主要应用于叉车，按急停、恢复尝试自恢复"
+   },
+   "48": {
+    "name": "坐标转换表异常",
+    "level": "2",
+    "advice": "",
+    "meaning": "坐标转换表异常，无法进行应用"
+   },
+   "49": {
+    "name": "坐标转换表缺失",
+    "level": "2",
+    "advice": "",
+    "meaning": "坐标转换表缺失，cvs表没有从平台下载到"
+   }
+  },
+  "辊筒告警/11": {
+   "1": {
+    "name": "执行机构货物卡住",
+    "level": "3",
+    "advice": "辊筒1取放货时，货物被卡住",
+    "meaning": "取货或者放货时，最外侧传感器（取）和最内侧传感器（放）一直检测到"
+   },
+   "5": {
+    "name": "执行机构异常取放货",
+    "level": "3",
+    "advice": "辊筒1未动作时，传感器检测出现变化，\n是否有货物异常或传感器异常",
+    "meaning": "辊筒未动作，传感器变化，说明货物不是由正常流程取走或放入"
+   },
+   "17": {
+    "name": "执行机构挡板执行异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   }
+  },
+  "执行机构告警/12": {
+   "1": {
+    "name": "执行机构1货物卡住",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "2": {
+    "name": "执行机构2货物卡住",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "3": {
+    "name": "执行机构3货物卡住",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "4": {
+    "name": "执行机构4货物卡住",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "5": {
+    "name": "执行机构5货物卡住",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "6": {
+    "name": "执行机构6货物卡住",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "7": {
+    "name": "执行机构7货物卡住",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "8": {
+    "name": "执行机构8货物卡住",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   }
+  },
+  "充电桩在线管理/转发器告警/13": {
+   "1": {
+    "name": "充电桩过温保护",
+    "level": "2",
+    "advice": "充电连接是否出现短路等异常，及时断电排查",
+    "meaning": "充电站自身报温度过高告警"
+   },
+   "2": {
+    "name": "输出过压保护",
+    "level": "2",
+    "advice": "检查充电桩端电压是否过高",
+    "meaning": "充电桩充电时报电压过高，充电桩端执行保护动作"
+   },
+   "3": {
+    "name": "输出过流告警",
+    "level": "2",
+    "advice": "检查充电桩端电流是否过大",
+    "meaning": "充电桩充电时报电流过大"
+   },
+   "4": {
+    "name": "输出过压告警",
+    "level": "2",
+    "advice": "检查充电桩端电压是否过高",
+    "meaning": "充电桩充电时报电压过高，充电桩端发出告警提示"
+   },
+   "5": {
+    "name": "交流输入异常",
+    "level": "2",
+    "advice": "检查充电桩接的交流电是否异常",
+    "meaning": "充电桩端报交流电异常"
+   },
+   "6": {
+    "name": "转发器和rcs通信异常",
+    "level": "2",
+    "advice": "检查转发器端的配置是否正确，rcs是否正常开启",
+    "meaning": "转发器无法和rcs正常通信告警"
+   },
+   "7": {
+    "name": "转发器与充电桩通信异常",
+    "level": "2",
+    "advice": "检查转发器和充电桩之间的485连接是否正常，充电桩软硬件是否正常",
+    "meaning": "转发器无法正常和充电桩进行485通信"
+   }
+  },
+  "感知库告警/14": {
+   "1": {
+    "name": "感知库初始化异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "2": {
+    "name": "感知库运行异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "3": {
+    "name": "感知库组件未更新",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "4": {
+    "name": "感知库参数设置失败",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "5": {
+    "name": "感知组件检测到异常",
+    "level": "2",
+    "advice": "",
+    "meaning": "检测到感知库告警，轻度灰层等"
+   }
+  },
+  "平台通知告警/16": {
+   "1": {
+    "name": "平台通知异常",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "2": {
+    "name": "不在拓扑地图",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "3": {
+    "name": "不在拓扑路径",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "4": {
+    "name": "载货状态异常",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "5": {
+    "name": "无有效路径",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "6": {
+    "name": "无合适上线点位",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "7": {
+    "name": "交通管制中",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   }
+  },
+  "纹理相关告警/18": {
+   "1": {
+    "name": "相机未获取到导航数据",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "2": {
+    "name": "建图没有巡线数据",
+    "level": "3",
+    "advice": "确定地面是否有色带，色带是否符合实施标准",
+    "meaning": "建图未接收到有效的巡线数据，巡线库中输出的find_flag为0"
+   },
+   "3": {
+    "name": "建图定位初始化没有十字",
+    "level": "3",
+    "advice": "确定初始化位置是否有十字，十字是否完整没有破损",
+    "meaning": "建图初始化过程中未能有效识别十字，巡线库中输出的find_cross为0"
+   },
+   "4": {
+    "name": "建图连续十字未识别",
+    "level": "2",
+    "advice": "",
+    "meaning": ""
+   },
+   "5": {
+    "name": "建图采集点未识别十字",
+    "level": "3",
+    "advice": "确定十字采集点上是否有十字，十字是否完整没有破损",
+    "meaning": "建图采集过程中十字未能有效识别，巡线库中输出的find_cross为0"
+   },
+   "6": {
+    "name": "建图定位不可信",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "7": {
+    "name": "获取纹理数据异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "8": {
+    "name": "相机无纹理地图",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "9": {
+    "name": "AGV未配置纹理地图",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "10": {
+    "name": "纹理连续未识别",
+    "level": "3",
+    "advice": "",
+    "meaning": "3.x主控超出配置的距离会告警停车；4.x主控纹理库内部不再进行告警"
+   },
+   "11": {
+    "name": "相机文件传输链路异常",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "12": {
+    "name": "相机未获取到关键地图",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "13": {
+    "name": "纹理污损",
+    "level": "1",
+    "advice": "",
+    "meaning": "不再使用"
+   },
+   "14": {
+    "name": "地图信息错误",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "15": {
+    "name": "相机内存分配失败",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "16": {
+    "name": "纹理算法库错误",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "17": {
+    "name": "纹理建图数据数量超限",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "18": {
+    "name": "纹理建图数据频率过低",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "19": {
+    "name": "纹理建图数据数量超限",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "20": {
+    "name": "地图版本信息错误",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   },
+   "21": {
+    "name": "相机版本信息错误",
+    "level": "3",
+    "advice": "",
+    "meaning": ""
+   }
+  }
+ },
+ "analysis_advice": {
+  "locate": {
+   "100": {
+    "meaning": "二维码位姿跳变",
+    "advice": "检查提示的地码，若地码存在污损、贴歪，则更新地码后再观察，若修复后仍出现跳变，请联系厂家解决；若为全向车，且确认地码粘贴正确，且每次扫码跳变一致（扫码扭动一致），则需要重新标定舵轮零位。"
+   },
+   "101": {
+    "meaning": "持续无定位",
+    "advice": "根据不同导航方式输出：\n二维码导航：请检查告警区域是否存在地码污损；IAS回放找到最后一个扫到的地码，检查该地码是否存在2度以内的角度贴歪；码间距是否超过1.5m，超过需补码，若修复后仍出现跳变，请联系厂家解决；\n激光SLAM：进行激光SLAM地图核查，并参考地图核查结果进行地图修复，若修复后仍出现跳变，请联系厂家解决；\n下视VSLAM：进行VSLAM地图核查，并参考地图核查结果进行地图修复，若修复后仍出现跳变，请联系厂家解决。"
+   },
+   "102": {
+    "meaning": "打滑",
+    "advice": "请检查打滑原因，常见的打滑原因有：干涉、碰撞、地面平整度、结构因素等等。"
+   },
+   "103": {
+    "meaning": "异常告警：地码偏差过大",
+    "advice": "检查提示的地码坐标和方向是否与拓扑地图差异过大，若修复后仍出现跳变，请联系厂家解决。"
+   },
+   "104": {
+    "meaning": "slam定位跳变",
+    "advice": "进行激光SLAM地图核查，并参考地图核查结果进行地图修复，若修复后仍出现跳变，请联系厂家解决。"
+   },
+   "105": {
+    "meaning": "纹理定位跳变",
+    "advice": "进行VSLAM地图核查，并参考地图核查结果进行地图修复，若修复后仍出现跳变，请联系厂家解决。"
+   },
+   "200": {
+    "meaning": "货码识别率低",
+    "advice": "请检查货码粘贴，并使用roboX查看货码图像以确定是否存在污损、反光等等情况，确认货码在图像中是否过小（占比低于30%），如以上检查不存在异常，请联系厂家解决"
+   },
+   "201": {
+    "meaning": "货码识别跳变",
+    "advice": "请检查货码粘贴，并使用roboX查看货码图像以确定是否存在污损、反光等等情况，确认货码在图像中是否过小（占比低于30%），如以上检查不存在异常，请联系厂家解决"
+   },
+   "202": {
+    "meaning": "举升精度不足",
+    "advice": "请检查货架举升精度配置是否满足实际业务要求，如配置精度不满足请修改举升精度配置；如配置精度已满足但仍然出现精度不足问题，请联系厂家解决"
+   },
+   "203": {
+    "meaning": "货架举偏",
+    "advice": "数据上未见明显异常，此时货架举偏可能由于货码贴偏、上读码头标定异常导致的货码顶偏，可检查货码粘贴或一体化标定解决"
+   },
+   "0": {
+    "meaning": "到位精度不足",
+    "advice": "1、请检查到位精度是否符合实际测量值2、请检查点位配置任务精度是否满足使用需求"
+   },
+   "1000": {
+    "meaning": "CC库存在告警",
+    "advice": "查看对应的告警描述。"
+   },
+   "1001": {
+    "meaning": "里程计与定位偏差",
+    "advice": "描述为“当前时刻定位与导航偏差过大”时参考定位模块中的定位跳变，其余情况检查激光外参标定是否存在异常。"
+   },
+   "1002": {
+    "meaning": "驱动单元打滑",
+    "advice": "同定位给模块打滑。"
+   },
+   "1003": {
+    "meaning": "编码器数据丢失",
+    "advice": "检查对应舵轮是否存在悬空或者编码器数据丢失的现象。"
+   }
+  },
+  "identify": {
+   "100": {
+    "meaning": "识别基本信息",
+    "advice": "非告警，提供识别基本信息（识别对象、对接方式等）"
+   },
+   "101": {
+    "meaning": "识别位姿跳变",
+    "advice": "请检查识别对象（货架、栈板、标识）的安装部署、外形尺寸（以及与之关联的参数配置）是否符合要求，是否存在过偏或者不规则形状等情况，如无以上异常，请联系厂家解决"
+   },
+   "102": {
+    "meaning": "识别不稳定",
+    "advice": "请检查识别对象（货架、栈板、标识）的安装部署、外形尺寸（以及与之关联的参数配置）是否符合要求，是否存在过偏或者不规则形状等情况，如无以上异常，请联系厂家解决"
+   },
+   "0": {
+    "meaning": "到位精度不足",
+    "advice": "1、请检查到位精度是否符合实际测量值2、请检查点位配置任务精度是否满足使用需求"
+   },
+   "1000": {
+    "meaning": "CC库存在告警",
+    "advice": "查看对应的告警描述。"
+   },
+   "1001": {
+    "meaning": "里程计与定位偏差",
+    "advice": "描述为“当前时刻定位与导航偏差过大”时参考定位模块中的定位跳变，其余情况检查激光外参标定是否存在异常"
+   },
+   "1002": {
+    "meaning": "驱动单元打滑",
+    "advice": "同定位给模块打滑。"
+   },
+   "1003": {
+    "meaning": "编码器数据丢失",
+    "advice": "检查对应舵轮是否存在悬空或者编码器数据丢失的现象。"
+   }
+  }
+ }
+}

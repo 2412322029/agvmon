@@ -1,0 +1,3912 @@
+{
+	"rcu": {
+		"rcu_vehical": {
+			"run_mode": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "正常模式"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "升级模式"
+				}
+			],
+			"rcu_sm": [
+				{
+					"key": 0,
+					"level": "alarm",
+					"str": "在初始化过程中"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "等待主控握手"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "与主控握手成功/正常工作模式"
+				},
+				{
+					"key": 3,
+					"level": "alarm",
+					"str": "升级模式"
+				},
+				{
+					"key": 4,
+					"level": "alarm",
+					"str": "裸测模式"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "全部初始化完成，正常工作模式，控制开始完全接收主控命令"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "全部初始化完成，升级模块，执行机构不接收主控命令"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "全部初始化完成，裸测模式"
+				},
+				{
+					"key": 8,
+					"level": "normal",
+					"str": "初始化失败"
+				}
+			],
+			"init_state": [
+				{
+					"key": 0,
+					"level": "alarm",
+					"str": "复位状态"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "初始化状态"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "初始化完成，准备好了"
+				}
+			],
+			"btn": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "未触发"
+				},
+				{
+					"key": 1,
+					"level": "error",
+					"str": "触发"
+				}
+			],
+			"safe_abnormal_code": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "无异常"
+				},
+				{
+					"key": 1,
+					"level": "error",
+					"str": "二代-存在安全CAN IO小板模块异常|四代-存在行走驱动器失联异常"
+				},
+				{
+					"key": 2,
+					"level": "error",
+					"str": "二代-存在安全功率输出小板模块异常|四代-存在安全CAN IO小板模块异常"
+				},
+				{
+					"key": 3,
+					"level": "error",
+					"str": "二代-存在CE电源小板离线异常|四代-存在超声小板离线异常"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "二代-存在超声小板离线异常|四代-存在安全激光安全区域触发异常"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "二代-存在安全激光安全区域触发异常|四代-存在超声安全区域触发异常"
+				},
+				{
+					"key": 6,
+					"level": "error",
+					"str": "二代-存在超声安全区域触发异常|四代-存在行走电机驱动器失联或运动监控异常"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "二代-存在行走电机驱动器失联或运动监控异常|四代-存在主从控制器配对对象离线异常"
+				},
+				{
+					"key": 8,
+					"level": "error",
+					"str": "二代-存在主从控制器配对对象离线异常|四代-存在RCU离线异常"
+				},
+				{
+					"key": 9,
+					"level": "error",
+					"str": "二代-存在RCU离线异常|四代-存在安全开关触发异常"
+				},
+				{
+					"key": 10,
+					"level": "error",
+					"str": "二代-存在安全开关触发异常|四代-存在软件安全触发异常"
+				},
+				{
+					"key": 11,
+					"level": "error",
+					"str": "二代-存在安全控制输出状态异常|四代-存在过温异常"
+				},
+				{
+					"key": 12,
+					"level": "error",
+					"str": "二代-存在预充反馈状态异常|四代-存在安全驱动器安全保护状态反馈异常"
+				},
+				{
+					"key": 13,
+					"level": "error",
+					"str": "二代-存在软件安全触发异常|四代-存在配置参数异常"
+				},
+				{
+					"key": 14,
+					"level": "error",
+					"str": "二代-存在过温异常"
+				},
+				{
+					"key": 15,
+					"level": "error",
+					"str": "二代-存在配置参数异常"
+				},
+				{
+					"key": 16,
+					"level": "error",
+					"str": "二代-存在行走驱动器失联异常"
+				}
+			]
+		},
+		"wheel": {
+			"b_under_ctrl": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "可接收控制"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "丢失控制权"
+				}
+			],
+			"state": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "0行走轮处于初始上电状态"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "1异常恢复后等待行走模块静止"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "2异常恢复后等待行走模块静止-电机需要重新位置初始化"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "3等待所有驱动轮都已接收到控制命令"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "4异常恢复后-延时进入正常模式"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "5行走模块完全正常"
+				},
+				{
+					"key": 6,
+					"level": "alarm",
+					"str": "6急停或碰撞触发-等待主控控制所有行走轮停止"
+				},
+				{
+					"key": 7,
+					"level": "alarm",
+					"str": "7急停或碰撞触发-等待RCU控制所有行走轮停止"
+				},
+				{
+					"key": 8,
+					"level": "alarm",
+					"str": "8行走模块处于异常停止"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "9等待行走模块轮组开始旋转角度校正动作"
+				},
+				{
+					"key": 10,
+					"level": "alarm",
+					"str": "10行走模块处于轮组旋转角度校正过程中"
+				},
+				{
+					"key": 11,
+					"level": "alarm",
+					"str": "11行走模块轮组处于手动解抱闸中"
+				}
+			],
+			"inc_cali_state": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "stop"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "开始逆时针找z信号动作"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "逆时针找z信号动作过程"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "若逆时针找到机械限位找z信号未完成则反向找z信号"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "逆时针找到Z信号后顺时针高速接近正0度"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "轮组位置初始化的方向与编码器反馈相反不一致"
+				},
+				{
+					"key": 6,
+					"level": "error",
+					"str": "轮组动作超时"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "轮组反馈角度无变化"
+				},
+				{
+					"key": 8,
+					"level": "error",
+					"str": "轮组反馈角度发生堵转"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "轮组逆时针找到机械限位延时一段时间再反转"
+				}
+			],
+			"b_credible": [
+				{
+					"key": 0,
+					"level": "alarm",
+					"str": "角度偏差值不可信"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "角度偏差值可信"
+				}
+			],
+			"b_cali_ok": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "角度未校正"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "角度校正完成"
+				}
+			],
+			"cail_type": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "不存在角度定位方法"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "绝对值编码器角度定位方式"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "立式舵轮+零位IO的定位方式"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "差速轮方式的零位Z信号+增量式编码器"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "绝对值编码器+零位IO型"
+				}
+			]
+		},
+		"lift": {
+			"state": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "未知状态"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "上升完成"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "下降完成"
+				},
+				{
+					"key": 3,
+					"level": "alarm",
+					"str": "中间状态强制停止"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "处理过程中"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "顶部脱离"
+				},
+				{
+					"key": 6,
+					"level": "error",
+					"str": "底部脱离"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "举升时上传感器超时未检测到"
+				},
+				{
+					"key": 8,
+					"level": "error",
+					"str": "下放时下传感器超时未检测到"
+				},
+				{
+					"key": 9,
+					"level": "error",
+					"str": "上下传感器都检测到"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "运行到达目标位置"
+				},
+				{
+					"key": 11,
+					"level": "error",
+					"str": "运行超时"
+				},
+				{
+					"key": 12,
+					"level": "error",
+					"str": "脱离目标位置"
+				},
+				{
+					"key": 13,
+					"level": "error",
+					"str": "传感器异常"
+				},
+				{
+					"key": 14,
+					"level": "error",
+					"str": "运行错误"
+				},
+				{
+					"key": 15,
+					"level": "error",
+					"str": "命令发送失败需要重新下发指令"
+				},
+				{
+					"key": 16,
+					"level": "normal",
+					"str": "运行到零位"
+				}
+			],
+			"cmd": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "停止"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "上升"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "下降"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "位置初始化"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "运行到指定位置"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "油门模式"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "运行到零位"
+				}
+			],
+			"node_state": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "初始化状态"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "停止状态"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "预初始化状态"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "正常状态"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "离线状态"
+				}
+			],
+			"run_mode": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "空闲"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "自动"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "手动"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "测试"
+				}
+			],
+			"b_online": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "离线"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "在线"
+				}
+			]
+		},
+		"linear": {
+			"state": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "状态未知-未初始化"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "动作执行中"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "动作完成"
+				},
+				{
+					"key": 3,
+					"level": "error",
+					"str": "动作超时"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "动作完成但是不可信"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "传感器异常"
+				},
+				{
+					"key": 6,
+					"level": "error",
+					"str": "电机异常"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "强制停止"
+				},
+				{
+					"key": 8,
+					"level": "alarm",
+					"str": "扩展状态-特殊状态"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "零位动作完成"
+				},
+				{
+					"key": 10,
+					"level": "error",
+					"str": "运行错误"
+				},
+				{
+					"key": 11,
+					"level": "alarm",
+					"str": "主动停止"
+				},
+				{
+					"key": 12,
+					"level": "normal",
+					"str": "限位测试完成"
+				}
+			],
+			"cmd": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "无效"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "停止"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "初始化"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "运行到零位"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "运行到绝对位置"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "运行相对位置"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "速度模式"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "运行力矩"
+				},
+				{
+					"key": 8,
+					"level": "normal",
+					"str": "设置不使能"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "设置执行机构不动作，整车相对机构运动到某个状态"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "保持角度"
+				},
+				{
+					"key": 11,
+					"level": "normal",
+					"str": "设置夹抱宽度"
+				},
+				{
+					"key": 12,
+					"level": "normal",
+					"str": "设置夹抱力矩"
+				},
+				{
+					"key": 13,
+					"level": "normal",
+					"str": "极限位传感器测试-正"
+				},
+				{
+					"key": 14,
+					"level": "normal",
+					"str": "自校准动作"
+				},
+				{
+					"key": 15,
+					"level": "normal",
+					"str": "极限位传感器测试-负"
+				},
+				{
+					"key": 16,
+					"level": "normal",
+					"str": "设置运行电流测试"
+				}
+			],
+			"ctu_sway_point_value": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "零位"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "前极限"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "后极限"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "方向传感器"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "备用零位0"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "备用零位1"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "到位检测0"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "到位检测1"
+				},
+				{
+					"key": 8,
+					"level": "normal",
+					"str": "避障0"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "避障1"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "避障2"
+				},
+				{
+					"key": 11,
+					"level": "normal",
+					"str": "避障3"
+				},
+				{
+					"key": 12,
+					"level": "normal",
+					"str": "居中检测0"
+				},
+				{
+					"key": 13,
+					"level": "normal",
+					"str": "居中检测1"
+				}
+			],
+			"ctu_lift_point_value": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "零位"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "高位到位"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "高位限位"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "行程标定"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "内门架到位"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "叉体到位"
+				}
+			],
+			"linear_servo_point_value": [
+				{
+					"key": 0,
+					"level": "alarm",
+					"str": "正极限"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "负极限"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "零位"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "到位0"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "到位1"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "到位2"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "到位3"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "到位4"
+				}
+			],
+			"linear_servo_exp_point_value": [
+				{
+					"key": 0,
+					"level": "alarm",
+					"str": "防夹手0"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "防夹手1"
+				},
+				{
+					"key": 2,
+					"level": "alarm",
+					"str": "防夹手2"
+				},
+				{
+					"key": 3,
+					"level": "alarm",
+					"str": "防夹手3"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "对接0"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "对接1"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "对接2"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "对接3"
+				}
+			],
+			"b_pos_init": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "未初始化"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "初始化完成"
+				}
+			],
+			"b_online": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "离线"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "在线"
+				}
+			],
+			"angle_sensor_type": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "倾角传感器类型-BWM426"
+				}
+			]
+		},
+		"rot": {
+			"state": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "状态未知-未初始化"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "强制停止"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "动作执行中"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "动作完成"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "动作超时"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "正在位置初始化"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "零位完成"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "到达目标零位后未检测到零位传感器"
+				},
+				{
+					"key": 8,
+					"level": "error",
+					"str": "离开目标位置"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "转盘处于主控控制模式"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "转盘处于舵轮库控制模式"
+				},
+				{
+					"key": 11,
+					"level": "normal",
+					"str": "转盘处于主控控制或舵轮库控制结束停止模式"
+				}
+			],
+			"cmd": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "停止"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "初始化"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "运行到零位"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "运行相对位置"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "运行到绝对位置"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "旋转电机运动到与零位垂直的位置"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "旋转电机设置零位位置"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "旋转电机以速度模式运行"
+				},
+				{
+					"key": 8,
+					"level": "normal",
+					"str": "旋转电机以速度模式回零"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "旋转电机运行到位置校正位置"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "旋转电机电流测试"
+				}
+			]
+		},
+		"sync_lift": {
+			"state": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "状态未知-未初始化"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "上升完成"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "下降完成"
+				},
+				{
+					"key": 3,
+					"level": "error",
+					"str": "强制停止"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "动作执行中"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "顶部脱离"
+				},
+				{
+					"key": 6,
+					"level": "error",
+					"str": "底部脱离"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "举升时上传感器超时未检测到"
+				},
+				{
+					"key": 8,
+					"level": "error",
+					"str": "下放时下传感器超时未检测到"
+				},
+				{
+					"key": 9,
+					"level": "error",
+					"str": "上下传感器都检测到"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "运行到达目标位置"
+				},
+				{
+					"key": 11,
+					"level": "error",
+					"str": "运行超时"
+				},
+				{
+					"key": 12,
+					"level": "error",
+					"str": "脱离目标位置"
+				},
+				{
+					"key": 13,
+					"level": "error",
+					"str": "传感器异常"
+				},
+				{
+					"key": 14,
+					"level": "error",
+					"str": "运行错误"
+				},
+				{
+					"key": 15,
+					"level": "error",
+					"str": "命令发送失败需要重新下发指令"
+				},
+				{
+					"key": 16,
+					"level": "error",
+					"str": "位置同步异常"
+				},
+				{
+					"key": 17,
+					"level": "normal",
+					"str": "到达零位位置"
+				},
+				{
+					"key": 18,
+					"level": "normal",
+					"str": "主动停止"
+				},
+				{
+					"key": 19,
+					"level": "normal",
+					"str": "预初始化完成"
+				},
+				{
+					"key": 20,
+					"level": "error",
+					"str": "叉腿偏载"
+				}
+			],
+			"cmd": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "停止"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "上升"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "下降"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "位置初始化"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "运行到指定位置"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "油门模式"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "运行到零位"
+				}
+			],
+			"run_mode": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "空闲"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "自动"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "手动"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "测试"
+				}
+			]
+		},
+		"sync_linear": {
+			"state": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "状态未知-未初始化"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "归零完成"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "运行到达目标位置"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "动作执行中"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "强制停止"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "动作超时"
+				},
+				{
+					"key": 6,
+					"level": "error",
+					"str": "脱离目标位置"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "异常，传感器异常"
+				},
+				{
+					"key": 8,
+					"level": "error",
+					"str": "运行错误"
+				},
+				{
+					"key": 9,
+					"level": "error",
+					"str": "位置同步动作异常"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "单独归零完成，在零位"
+				},
+				{
+					"key": 11,
+					"level": "normal",
+					"str": "单独运行到目标位置"
+				},
+				{
+					"key": 12,
+					"level": "normal",
+					"str": "同步运行到达目标位置"
+				},
+				{
+					"key": 13,
+					"level": "normal",
+					"str": "单独推压完成"
+				},
+				{
+					"key": 14,
+					"level": "normal",
+					"str": "夹紧动作完成"
+				},
+				{
+					"key": 15,
+					"level": "normal",
+					"str": "夹抱动作异常"
+				},
+				{
+					"key": 16,
+					"level": "normal",
+					"str": "拉线校正完成"
+				},
+				{
+					"key": 17,
+					"level": "normal",
+					"str": "电机FREERUN"
+				},
+				{
+					"key": 18,
+					"level": "normal",
+					"str": "电机LOCK"
+				},
+				{
+					"key": 19,
+					"level": "normal",
+					"str": "限位光电测试完成"
+				},
+				{
+					"key": 20,
+					"level": "normal",
+					"str": "主动停止"
+				}
+			],
+			"cmd": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "停止"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "初始化"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "运行到相同位置后保持同步"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "归零"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "保持偏差同步动作"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "夹持调整宽度"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "单侧机构初始话"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "单侧机构位置控制"
+				},
+				{
+					"key": 8,
+					"level": "normal",
+					"str": "单侧机构归零"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "单侧机构力矩推压"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "拉线校正"
+				},
+				{
+					"key": 11,
+					"level": "normal",
+					"str": "速度模式控制"
+				},
+				{
+					"key": 12,
+					"level": "normal",
+					"str": "失能电机"
+				},
+				{
+					"key": 13,
+					"level": "normal",
+					"str": "锁止电机"
+				},
+				{
+					"key": 14,
+					"level": "normal",
+					"str": "夹持-DI检测"
+				},
+				{
+					"key": 15,
+					"level": "normal",
+					"str": "限位传感器测试"
+				},
+				{
+					"key": 16,
+					"level": "normal",
+					"str": "夹持保持宽度移动"
+				},
+				{
+					"key": 17,
+					"level": "normal",
+					"str": "运行电流测试"
+				}
+			],
+			"sensor_value": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "正极限"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "负极限"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "零位"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "到位0"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "到位1"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "到位2"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "到位3"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "到位4"
+				}
+			],
+			"clamp_val": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "机构0扩展DI0"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "机构0扩展DI1"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "机构0扩展DI2"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "机构0扩展DI3"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "机构1扩展DI0"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "机构1扩展DI1"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "机构1扩展DI2"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "机构1扩展DI3"
+				}
+			],
+			"b_standstill": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "运动中"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "静止中"
+				}
+			],
+			"b_pos_init": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "未初始化成功"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "已初始化成功"
+				}
+			]
+		},
+		"roller": {
+			"state": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "停止"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "滚动中"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "动作完成"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "电机失能"
+				},
+				{
+					"key": 4,
+					"level": "alarm",
+					"str": "运行超时"
+				}
+			],
+			"di_value": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "io0"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "io1"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "io2"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "io3"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "io4"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "io5"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "io6"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "io7"
+				}
+			],
+			"b_freerun": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "电机输出已使能"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "电机输出未使能"
+				}
+			],
+			"b_standstill": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "运动中"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "静止中"
+				}
+			]
+		},
+		"block": {
+			"state": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "状态未知"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "外放完成"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "内收完成"
+				},
+				{
+					"key": 3,
+					"level": "error",
+					"str": "强制停止"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "运行中"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "脱离外放位置"
+				},
+				{
+					"key": 6,
+					"level": "error",
+					"str": "脱离内收位置"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "外放超时"
+				},
+				{
+					"key": 8,
+					"level": "error",
+					"str": "内收超时"
+				},
+				{
+					"key": 9,
+					"level": "error",
+					"str": "初始化超时"
+				},
+				{
+					"key": 10,
+					"level": "error",
+					"str": "上下传感器都检测到"
+				},
+				{
+					"key": 11,
+					"level": "alarm",
+					"str": "初始化时需离开零位的情况下上升延时结束后低位仍检测到"
+				},
+				{
+					"key": 12,
+					"level": "error",
+					"str": "舵机自由状态"
+				},
+				{
+					"key": 13,
+					"level": "error",
+					"str": "舵机离线"
+				},
+				{
+					"key": 14,
+					"level": "error",
+					"str": "舵机状态堵转等错误"
+				},
+				{
+					"key": 15,
+					"level": "error",
+					"str": "低位传感器检测异常"
+				},
+				{
+					"key": 16,
+					"level": "error",
+					"str": "处于电机错误状态"
+				},
+				{
+					"key": 17,
+					"level": "error",
+					"str": "标定失败"
+				}
+			],
+			"mode": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "空闲模式"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "速度模式"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "位置模式"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "自由模式，相当于电机不通电"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "力矩模式"
+				}
+			],
+			"sensor": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "阻挡"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "不阻挡"
+				}
+			],
+			"b_enable": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "电机输出未使能"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "电机输出已使能"
+				}
+			],
+			"error_flag": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "控制板离线"
+				},
+				{
+					"key": 1,
+					"level": "error",
+					"str": "未配置成功"
+				}
+			],
+			"err_type": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "无告警"
+				},
+				{
+					"key": 1,
+					"level": "error",
+					"str": "驱动器低压告警"
+				},
+				{
+					"key": 2,
+					"level": "error",
+					"str": "驱动器过压告警"
+				},
+				{
+					"key": 3,
+					"level": "error",
+					"str": "驱动器短路告警"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "驱动器过温告警"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "驱动器VP过压告警"
+				},
+				{
+					"key": 6,
+					"level": "error",
+					"str": "驱动器预驱动芯片或者相电流过流告警"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "电机过温告警"
+				},
+				{
+					"key": 8,
+					"level": "error",
+					"str": "预充错误告警"
+				},
+				{
+					"key": 9,
+					"level": "error",
+					"str": "算法库告警"
+				}
+			],
+			"error_code": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "正常"
+				},
+				{
+					"key": 1,
+					"level": "error",
+					"str": "数据类型大小不符"
+				},
+				{
+					"key": 2,
+					"level": "error",
+					"str": "指针异常"
+				},
+				{
+					"key": 3,
+					"level": "error",
+					"str": "外部配置的参数异常"
+				},
+				{
+					"key": 100,
+					"level": "error",
+					"str": "电机连续电流保护"
+				},
+				{
+					"key": 101,
+					"level": "error",
+					"str": "电机限幅电流保护"
+				},
+				{
+					"key": 102,
+					"level": "error",
+					"str": "电机温度保护"
+				},
+				{
+					"key": 103,
+					"level": "error",
+					"str": "电机速度跟随保护"
+				},
+				{
+					"key": 104,
+					"level": "error",
+					"str": "电机电流跟随保护"
+				},
+				{
+					"key": 105,
+					"level": "error",
+					"str": "电机连续电流保护未恢复"
+				},
+				{
+					"key": 106,
+					"level": "error",
+					"str": "电机限幅电流保护未恢复"
+				},
+				{
+					"key": 107,
+					"level": "error",
+					"str": "电机电流积分量未清零"
+				},
+				{
+					"key": 108,
+					"level": "error",
+					"str": "电机连续电流保护类型1，仅针对开环控制"
+				},
+				{
+					"key": 109,
+					"level": "error",
+					"str": "电机连续电流保护类型2，仅针对开环控制"
+				},
+				{
+					"key": 110,
+					"level": "error",
+					"str": "电机连续电流保护类型3，仅针对开环控制"
+				},
+				{
+					"key": 200,
+					"level": "error",
+					"str": "驱动器连续电流保护"
+				},
+				{
+					"key": 201,
+					"level": "error",
+					"str": "驱动器限幅电流保护"
+				},
+				{
+					"key": 202,
+					"level": "error",
+					"str": "驱动器温度保护"
+				},
+				{
+					"key": 203,
+					"level": "error",
+					"str": "驱动器相电流过流"
+				},
+				{
+					"key": 204,
+					"level": "error",
+					"str": "驱动器连续电流保护未恢复"
+				},
+				{
+					"key": 205,
+					"level": "error",
+					"str": "驱动器限幅电流保护未恢复"
+				},
+				{
+					"key": 300,
+					"level": "error",
+					"str": "算法库控制模式错误，无反馈情况下只支持开环控制"
+				}
+			]
+		},
+		"fork": {
+			"state": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "状态未知"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "工作完成"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "上升完成状态"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "下降完成状态"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "中间状态强制停止"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "异常停止"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "处理过程中"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "校准完成"
+				}
+			],
+			"cmd": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "停止"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "运动到高位"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "运动到低位"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "运动到高位忽略传感器"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "运动到低位忽略传感器"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "位置初始化"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "位置模式"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "位置模式忽略传感器"
+				},
+				{
+					"key": 8,
+					"level": "normal",
+					"str": "油门模式，控制量为百分比"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "强制停止 rcu端直接输出0"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "传感器校准"
+				},
+				{
+					"key": 11,
+					"level": "normal",
+					"str": "举升算法自标定指令"
+				},
+				{
+					"key": 12,
+					"level": "normal",
+					"str": "速度模式"
+				}
+			]
+		},
+		"gantry": {
+			"state": [
+				{
+					"key": 0,
+					"level": "alarm",
+					"str": "状态空闲"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "执行中"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "停止中"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "主动停止"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "异常强制停止"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "动作完成"
+				},
+				{
+					"key": 6,
+					"level": "alarm",
+					"str": "手动解抱闸"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "命令错误"
+				},
+				{
+					"key": 8,
+					"level": "alarm",
+					"str": "恢复中"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "正常空闲"
+				}
+			],
+			"rcu_stc_state": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "完成"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "错误"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "轨道控制"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "举升控制"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "轨道位置有效"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "举升位置有效"
+				}
+			],
+			"track_io": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "左限速"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "右限速"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "倾角io(左下|右上)"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "倾角io(左上|右下)"
+				}
+			],
+			"obs_sta": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "未遇障"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "前侧遇障"
+				},
+				{
+					"key": 2,
+					"level": "alarm",
+					"str": "后侧遇障"
+				},
+				{
+					"key": 3,
+					"level": "alarm",
+					"str": "上侧遇障"
+				},
+				{
+					"key": 4,
+					"level": "alarm",
+					"str": "下侧遇障"
+				}
+			],
+			"slift_io": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "左零位"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "右零位"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "左维修"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "右维修"
+				}
+			],
+			"run_cmd": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "停止"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "举升初始化"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "轨道初始化"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "运动到目标点"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "手动控制"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "手动解抱闸命令"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "轨道居中"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "轨道单独运行"
+				},
+				{
+					"key": 8,
+					"level": "normal",
+					"str": "举升单独运行"
+				},
+				{
+					"key": 9,
+					"level": "normal",
+					"str": "轨道直控电机"
+				},
+				{
+					"key": 10,
+					"level": "normal",
+					"str": "举升直控电机"
+				},
+				{
+					"key": 11,
+					"level": "normal",
+					"str": "分段运行"
+				}
+			],
+			"sub_run_sta": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "IDLE"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "执行中"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "完成"
+				},
+				{
+					"key": 3,
+					"level": "alarm",
+					"str": "错误"
+				}
+			],
+			"track_state": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "状态未知"
+				},
+				{
+					"key": 1,
+					"level": "error",
+					"str": "异常强制停止"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "执行中"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "正常停止"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "stc主动停止"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "手动解抱闸"
+				}
+			],
+			"lift_state": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "状态未知"
+				},
+				{
+					"key": 1,
+					"level": "error",
+					"str": "异常强制停止"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "执行中"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "主动停止"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "停止中"
+				}
+			]
+		},
+		"motor": {
+			"error_type": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "不存在错误"
+				},
+				{
+					"key": 1,
+					"level": "error",
+					"str": "存在具体告警码"
+				},
+				{
+					"key": 2,
+					"level": "error",
+					"str": "紧急状态字错误"
+				},
+				{
+					"key": 3,
+					"level": "error",
+					"str": "节点状态异常"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "参数初始化异常"
+				},
+				{
+					"key": 5,
+					"level": "error",
+					"str": "通信状态异常心跳正常但是SDO异常"
+				},
+				{
+					"key": 6,
+					"level": "error",
+					"str": "电流状态错误仅限ELMO驱动器"
+				},
+				{
+					"key": 7,
+					"level": "error",
+					"str": "速度异常"
+				},
+				{
+					"key": 8,
+					"level": "error",
+					"str": "速度跟随异常"
+				},
+				{
+					"key": 9,
+					"level": "error",
+					"str": "DI输入异常"
+				},
+				{
+					"key": 10,
+					"level": "error",
+					"str": "APP通信超时"
+				}
+			],
+			"b_under_ctrl": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "可接收控制"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "丢失控制权"
+				}
+			],
+			"node_state": [
+				{
+					"key": 0,
+					"level": "alarm",
+					"str": "初始化状态"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "停止状态"
+				},
+				{
+					"key": 2,
+					"level": "alarm",
+					"str": "预初始化状态"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "正常状态"
+				},
+				{
+					"key": 4,
+					"level": "error",
+					"str": "离线状态"
+				}
+			],
+			"b_init_ok": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "未初始化"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "初始化完成"
+				}
+			],
+			"b_online": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "离线"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "在线"
+				}
+			],
+			"b_exist": [
+				{
+					"key": 0,
+					"level": "error",
+					"str": "不存在"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "存在"
+				}
+			],
+			"b_abnormal_protect": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "无异常"
+				},
+				{
+					"key": 1,
+					"level": "alarm",
+					"str": "触发连续异常保护"
+				}
+			],
+			"run_mode": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "空闲"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "速度模式"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "位置模式"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "Freerun"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "力矩模式"
+				}
+			],
+			"servo_type": [
+				{
+					"key": 0,
+					"level": "normal",
+					"str": "自动获取"
+				},
+				{
+					"key": 1,
+					"level": "normal",
+					"str": "标准CANOPEN驱动器"
+				},
+				{
+					"key": 2,
+					"level": "normal",
+					"str": "ELMO驱动器"
+				},
+				{
+					"key": 3,
+					"level": "normal",
+					"str": "自研驱动器"
+				},
+				{
+					"key": 4,
+					"level": "normal",
+					"str": "森创驱动器"
+				},
+				{
+					"key": 5,
+					"level": "normal",
+					"str": "柯蒂斯驱动器"
+				},
+				{
+					"key": 6,
+					"level": "normal",
+					"str": "金陵智造驱动器"
+				},
+				{
+					"key": 7,
+					"level": "normal",
+					"str": "zapi驱动器"
+				},
+				{
+					"key": 8,
+					"level": "normal",
+					"str": "步科驱动器"
+				}
+			],
+			"err_code": [
+				{
+					"key": 12576,
+					"hex": "0x3120",
+					"str": "低压告警"
+				},
+				{
+					"key": 13072,
+					"hex": "0x3310",
+					"str": "过压告警"
+				},
+				{
+					"key": 17168,
+					"hex": "0x4310",
+					"str": "驱动器过温告警"
+				},
+				{
+					"key": 17169,
+					"hex": "0x4311",
+					"str": "电机过温告警"
+				},
+				{
+					"key": 21521,
+					"hex": "0x5411",
+					"str": "驱动器IO输入触发"
+				},
+				{
+					"key": 21776,
+					"hex": "0x5510",
+					"str": "驱动器主控制器安全防护触发"
+				},
+				{
+					"key": 21777,
+					"hex": "0x5511",
+					"str": "安全控制器主机失联触发"
+				},
+				{
+					"key": 21778,
+					"hex": "0x5512",
+					"str": "安全控制器从机失联触发"
+				},
+				{
+					"key": 21792,
+					"hex": "0x5520",
+					"str": "从机失联告警"
+				},
+				{
+					"key": 21808,
+					"hex": "0x5530",
+					"str": "主控制器STO触发"
+				},
+				{
+					"key": 21824,
+					"hex": "0x5540",
+					"str": "从机配置失败告警"
+				},
+				{
+					"key": 21840,
+					"hex": "0x5550",
+					"str": "从机检测到主机失联"
+				},
+				{
+					"key": 21856,
+					"hex": "0x5560",
+					"str": "从机STO触发告警"
+				},
+				{
+					"key": 21872,
+					"hex": "0x5570",
+					"str": "从机编码器和霍尔校验失败"
+				},
+				{
+					"key": 21888,
+					"hex": "0x5580",
+					"str": "从机安全防护触发"
+				},
+				{
+					"key": 24576,
+					"hex": "0x6000",
+					"str": "电机抱闸断路或者未连接"
+				},
+				{
+					"key": 24577,
+					"hex": "0x6001",
+					"str": "电机抱闸未设置存在"
+				},
+				{
+					"key": 24578,
+					"hex": "0x6002",
+					"str": "电机抱闸短路"
+				},
+				{
+					"key": 28961,
+					"hex": "0x7121",
+					"str": "电机堵转"
+				},
+				{
+					"key": 29440,
+					"hex": "0x7300",
+					"str": "编码器反馈中的AB信号丢失"
+				},
+				{
+					"key": 29569,
+					"hex": "0x7381",
+					"str": "霍尔异常"
+				},
+				{
+					"key": 33072,
+					"hex": "0x8130",
+					"str": "伺服心跳失败"
+				},
+				{
+					"key": 33554,
+					"hex": "0x8312",
+					"str": "电机电流积分量未回0"
+				},
+				{
+					"key": 33920,
+					"hex": "0x8480",
+					"str": "电机速度跟随异常"
+				},
+				{
+					"key": 34432,
+					"hex": "0x8680",
+					"str": "电机电流跟随异常"
+				},
+				{
+					"key": 61568,
+					"hex": "0xF080",
+					"str": "预驱动故障"
+				},
+				{
+					"key": 61569,
+					"hex": "0xF081",
+					"str": "VP过压故障"
+				},
+				{
+					"key": 65281,
+					"hex": "0xFF01",
+					"str": "同步运行模式错误"
+				},
+				{
+					"key": 65282,
+					"hex": "0xFF02",
+					"str": "同步偏差过大"
+				},
+				{
+					"key": 65296,
+					"hex": "0xFF10",
+					"str": "电机启动错误"
+				},
+				{
+					"key": 65312,
+					"hex": "0xFF20",
+					"str": "电机或者霍尔电角度异常"
+				},
+				{
+					"key": 65328,
+					"hex": "0xFF30",
+					"str": "驱动器过流"
+				},
+				{
+					"key": 65329,
+					"hex": "0xFF31",
+					"str": "驱动器传感器配置错误"
+				},
+				{
+					"key": 65344,
+					"hex": "0xFF40",
+					"str": "驱动器额外电流保护触发"
+				},
+				{
+					"key": 65345,
+					"hex": "0xFF41",
+					"str": "驱动器在FREERUN状态下等待时间未达到"
+				},
+				{
+					"key": 65346,
+					"hex": "0xFF42",
+					"str": "驱动器报错之后需要初始化，但是状态还未跳转告警"
+				},
+				{
+					"key": 65424,
+					"hex": "0xFF90",
+					"str": "预充失败告警"
+				}
+			]
+		},
+		"act_comm": {
+			"err_code": [
+				{
+					"key": 0,
+					"hex": "0",
+					"str": "正常"
+				},
+				{
+					"key": 1,
+					"hex": "0x1",
+					"str": "RCU内部接口错误1"
+				},
+				{
+					"key": 2,
+					"hex": "0x2",
+					"str": "RCU内部接口错误2"
+				},
+				{
+					"key": 16,
+					"hex": "0x10",
+					"str": "RCU与主控的串口通信异常"
+				},
+				{
+					"key": 17,
+					"hex": "0x11",
+					"str": "RCU与主控的USB通信异常"
+				},
+				{
+					"key": 18,
+					"hex": "0x12",
+					"str": "RCU的CANOPEN通信异常"
+				},
+				{
+					"key": 19,
+					"hex": "0x13",
+					"str": "RCU的UCAN通信异常"
+				},
+				{
+					"key": 32,
+					"hex": "0x20",
+					"str": "急停离线"
+				},
+				{
+					"key": 33,
+					"hex": "0x21",
+					"str": "急停触发异常"
+				},
+				{
+					"key": 34,
+					"hex": "0x22",
+					"str": "碰撞离线"
+				},
+				{
+					"key": 35,
+					"hex": "0x23",
+					"str": "碰撞触发异常"
+				},
+				{
+					"key": 36,
+					"hex": "0x24",
+					"str": "安全回路离线"
+				},
+				{
+					"key": 37,
+					"hex": "0x25",
+					"str": "安全回路异常"
+				},
+				{
+					"key": 64,
+					"hex": "0x40",
+					"str": "避障传感器离线"
+				},
+				{
+					"key": 65,
+					"hex": "0x41",
+					"str": "避障传感器异常"
+				},
+				{
+					"key": 4128,
+					"hex": "0x1020",
+					"str": "左电机或转向电机离线"
+				},
+				{
+					"key": 4129,
+					"hex": "0x1021",
+					"str": "右电机或行走电机离线"
+				},
+				{
+					"key": 4130,
+					"hex": "0x1022",
+					"str": "轮组校正模块异常"
+				},
+				{
+					"key": 4131,
+					"hex": "0x1023",
+					"str": "左电机或转向电机异常"
+				},
+				{
+					"key": 4132,
+					"hex": "0x1024",
+					"str": "右电机或行走电机异常"
+				},
+				{
+					"key": 4133,
+					"hex": "0x1025",
+					"str": "左电机或转向电机连续异常保护"
+				},
+				{
+					"key": 4134,
+					"hex": "0x1026",
+					"str": "右电机或行走电机连续异常保护"
+				},
+				{
+					"key": 4135,
+					"hex": "0x1027",
+					"str": "处于手动解抱闸状态中"
+				},
+				{
+					"key": 4160,
+					"hex": "0x1040",
+					"str": "启动异常"
+				},
+				{
+					"key": 4161,
+					"hex": "0x1041",
+					"str": "电机离线"
+				},
+				{
+					"key": 4162,
+					"hex": "0x1042",
+					"str": "电机异常"
+				},
+				{
+					"key": 4163,
+					"hex": "0x1043",
+					"str": "电机连续异常保护"
+				},
+				{
+					"key": 4164,
+					"hex": "0x1044",
+					"str": "电机状态异常"
+				},
+				{
+					"key": 4165,
+					"hex": "0x1045",
+					"str": "电机离线(主)"
+				},
+				{
+					"key": 4166,
+					"hex": "0x1046",
+					"str": "电机离线(从)"
+				},
+				{
+					"key": 4167,
+					"hex": "0x1047",
+					"str": "电机错误(主)"
+				},
+				{
+					"key": 4168,
+					"hex": "0x1048",
+					"str": "电机错误(从)"
+				},
+				{
+					"key": 4169,
+					"hex": "0x1049",
+					"str": "电机连续异常保护(主)"
+				},
+				{
+					"key": 4170,
+					"hex": "0x104a",
+					"str": "电机连续异常保护(从)"
+				},
+				{
+					"key": 4171,
+					"hex": "0x104b",
+					"str": "电机状态异常(主)"
+				},
+				{
+					"key": 4172,
+					"hex": "0x104c",
+					"str": "电机状态异常(从)"
+				},
+				{
+					"key": 4173,
+					"hex": "0x104d",
+					"str": "电机告警1"
+				},
+				{
+					"key": 4174,
+					"hex": "0x104e",
+					"str": "电机告警2"
+				},
+				{
+					"key": 4175,
+					"hex": "0x104f",
+					"str": "电机告警3"
+				},
+				{
+					"key": 4176,
+					"hex": "0x1050",
+					"str": "电机告警4"
+				},
+				{
+					"key": 4177,
+					"hex": "0x1051",
+					"str": "电机告警5"
+				},
+				{
+					"key": 4178,
+					"hex": "0x1052",
+					"str": "电机告警6"
+				},
+				{
+					"key": 4179,
+					"hex": "0x1053",
+					"str": "电机告警7"
+				},
+				{
+					"key": 4180,
+					"hex": "0x1054",
+					"str": "电机瞬时电流异常"
+				},
+				{
+					"key": 4181,
+					"hex": "0x1055",
+					"str": "电机mfst温度过高异常"
+				},
+				{
+					"key": 4182,
+					"hex": "0x1056",
+					"str": "电机chip温度过高异常"
+				},
+				{
+					"key": 4183,
+					"hex": "0x1057",
+					"str": "启动异常(主)"
+				},
+				{
+					"key": 4184,
+					"hex": "0x1058",
+					"str": "启动异常(从)"
+				},
+				{
+					"key": 4185,
+					"hex": "0x1059",
+					"str": "电机瞬时电流异常(主)"
+				},
+				{
+					"key": 4186,
+					"hex": "0x105a",
+					"str": "电机瞬时电流异常(从)"
+				},
+				{
+					"key": 4187,
+					"hex": "0x105b",
+					"str": "电机mfst温度过高异常(主)"
+				},
+				{
+					"key": 4188,
+					"hex": "0x105c",
+					"str": "电机mfst温度过高异常(从)"
+				},
+				{
+					"key": 4189,
+					"hex": "0x105d",
+					"str": "电机chip温度过高异常(主)"
+				},
+				{
+					"key": 4190,
+					"hex": "0x105e",
+					"str": "电机chip温度过高异常(从)"
+				},
+				{
+					"key": 4191,
+					"hex": "0x105f",
+					"str": "同步异常"
+				},
+				{
+					"key": 4192,
+					"hex": "0x1060",
+					"str": "编码器离线"
+				},
+				{
+					"key": 4193,
+					"hex": "0x1061",
+					"str": "IO传感器离线"
+				},
+				{
+					"key": 4194,
+					"hex": "0x1062",
+					"str": "传感器离线"
+				},
+				{
+					"key": 4195,
+					"hex": "0x1063",
+					"str": "驱动内部异常"
+				},
+				{
+					"key": 4196,
+					"hex": "0x1064",
+					"str": "执行驱动掉线"
+				},
+				{
+					"key": 4200,
+					"hex": "0x1068",
+					"str": "编码器离线(主)"
+				},
+				{
+					"key": 4201,
+					"hex": "0x1069",
+					"str": "编码器离线(从)"
+				},
+				{
+					"key": 4202,
+					"hex": "0x106a",
+					"str": "IO传感器离线(主)"
+				},
+				{
+					"key": 4203,
+					"hex": "0x106b",
+					"str": "IO传感器离线(从)"
+				},
+				{
+					"key": 4204,
+					"hex": "0x106c",
+					"str": "传感器离线(主)"
+				},
+				{
+					"key": 4205,
+					"hex": "0x106d",
+					"str": "传感器离线(从)"
+				},
+				{
+					"key": 4206,
+					"hex": "0x106e",
+					"str": "编码器传感器异常(主)"
+				},
+				{
+					"key": 4207,
+					"hex": "0x106f",
+					"str": "编码器传感器异常(从)"
+				},
+				{
+					"key": 4208,
+					"hex": "0x1070",
+					"str": "IO传感器内部异常"
+				},
+				{
+					"key": 4209,
+					"hex": "0x1071",
+					"str": "传感器内部异常"
+				},
+				{
+					"key": 4210,
+					"hex": "0x1072",
+					"str": "编码器未标定"
+				},
+				{
+					"key": 4211,
+					"hex": "0x1073",
+					"str": "拉绳断裂"
+				},
+				{
+					"key": 4212,
+					"hex": "0x1074",
+					"str": "编码器内部异常"
+				},
+				{
+					"key": 4213,
+					"hex": "0x1075",
+					"str": "状态机异常"
+				},
+				{
+					"key": 4214,
+					"hex": "0x1076",
+					"str": "断带检测触发"
+				},
+				{
+					"key": 4215,
+					"hex": "0x1077",
+					"str": "连续控制异常保护"
+				},
+				{
+					"key": 4216,
+					"hex": "0x1078",
+					"str": "二级门架保护传感器异常"
+				},
+				{
+					"key": 4217,
+					"hex": "0x1079",
+					"str": "配置异常"
+				},
+				{
+					"key": 4224,
+					"hex": "0x1080",
+					"str": "拉绳断裂(主)"
+				},
+				{
+					"key": 4225,
+					"hex": "0x1081",
+					"str": "拉绳断裂(从)"
+				},
+				{
+					"key": 4608,
+					"hex": "0x1200",
+					"str": "安全按钮触发"
+				},
+				{
+					"key": 4609,
+					"hex": "0x1201",
+					"str": "异常模块触发"
+				},
+				{
+					"key": 4610,
+					"hex": "0x1202",
+					"str": "主控通信异常"
+				},
+				{
+					"key": 4624,
+					"hex": "0x1210",
+					"str": "手柄通用按钮离线"
+				},
+				{
+					"key": 4625,
+					"hex": "0x1211",
+					"str": "手柄模拟量按钮离线"
+				},
+				{
+					"key": 4626,
+					"hex": "0x1212",
+					"str": "手柄离线"
+				},
+				{
+					"key": 4627,
+					"hex": "0x1213",
+					"str": "手柄部分设备内部"
+				},
+				{
+					"key": 32768,
+					"hex": "0x8000",
+					"str": "RCU异常"
+				},
+				{
+					"key": 32800,
+					"hex": "0x8020",
+					"str": "轮组未初始化"
+				},
+				{
+					"key": 32832,
+					"hex": "0x8040",
+					"str": "未初始化"
+				},
+				{
+					"key": 32833,
+					"hex": "0x8041",
+					"str": "传感器校验失败"
+				},
+				{
+					"key": 32834,
+					"hex": "0x8042",
+					"str": "电机控制异常"
+				},
+				{
+					"key": 32835,
+					"hex": "0x8043",
+					"str": "电机位置丢失"
+				},
+				{
+					"key": 32836,
+					"hex": "0x8044",
+					"str": "找零异常"
+				},
+				{
+					"key": 32837,
+					"hex": "0x8045",
+					"str": "传感器脱落"
+				},
+				{
+					"key": 32838,
+					"hex": "0x8046",
+					"str": "动作超时"
+				},
+				{
+					"key": 32839,
+					"hex": "0x8047",
+					"str": "触发正行程保护"
+				},
+				{
+					"key": 32840,
+					"hex": "0x8048",
+					"str": "触发负行程保护"
+				},
+				{
+					"key": 32841,
+					"hex": "0x8049",
+					"str": "触发IO正限位"
+				},
+				{
+					"key": 32842,
+					"hex": "0x804a",
+					"str": "触发IO负限位"
+				},
+				{
+					"key": 32843,
+					"hex": "0x804b",
+					"str": "电机命令设置失败"
+				},
+				{
+					"key": 32844,
+					"hex": "0x804c",
+					"str": "算法运行错误"
+				},
+				{
+					"key": 32845,
+					"hex": "0x804d",
+					"str": "防夹手触发"
+				},
+				{
+					"key": 32846,
+					"hex": "0x804e",
+					"str": "堵转错误"
+				},
+				{
+					"key": 32847,
+					"hex": "0x804f",
+					"str": "结构限制"
+				},
+				{
+					"key": 32848,
+					"hex": "0x8050",
+					"str": "拉绳与光电校验异常"
+				},
+				{
+					"key": 32849,
+					"hex": "0x8051",
+					"str": "避障触发"
+				},
+				{
+					"key": 32850,
+					"hex": "0x8052",
+					"str": "校正误差超限制"
+				},
+				{
+					"key": 32851,
+					"hex": "0x8053",
+					"str": "未检测到停止条件"
+				},
+				{
+					"key": 32852,
+					"hex": "0x8054",
+					"str": "算法状态错误"
+				},
+				{
+					"key": 32853,
+					"hex": "0x8055",
+					"str": "光电异常检测到"
+				},
+				{
+					"key": 32854,
+					"hex": "0x8056",
+					"str": "多个位置IO同时检测到"
+				},
+				{
+					"key": 32855,
+					"hex": "0x8057",
+					"str": "夹持完成但宽度不匹配"
+				},
+				{
+					"key": 32856,
+					"hex": "0x8058",
+					"str": "电机位置脱离"
+				},
+				{
+					"key": 32857,
+					"hex": "0x8059",
+					"str": "运行模式错误"
+				},
+				{
+					"key": 32858,
+					"hex": "0x805a",
+					"str": "零位脱离"
+				},
+				{
+					"key": 32859,
+					"hex": "0x805b",
+					"str": "位置0脱离目标位置"
+				},
+				{
+					"key": 32860,
+					"hex": "0x805c",
+					"str": "位置1脱离目标位置"
+				},
+				{
+					"key": 32861,
+					"hex": "0x805d",
+					"str": "零位异常触发"
+				},
+				{
+					"key": 32862,
+					"hex": "0x805e",
+					"str": "位置0传感器异常触发"
+				},
+				{
+					"key": 32863,
+					"hex": "0x805f",
+					"str": "位置1传感器异常触发"
+				},
+				{
+					"key": 32864,
+					"hex": "0x8060",
+					"str": "零位校验异常"
+				},
+				{
+					"key": 32865,
+					"hex": "0x8061",
+					"str": "位置0传感器校验失败"
+				},
+				{
+					"key": 32866,
+					"hex": "0x8062",
+					"str": "位置1传感器校验失败"
+				},
+				{
+					"key": 32867,
+					"hex": "0x8063",
+					"str": "异常FREERUN"
+				},
+				{
+					"key": 32868,
+					"hex": "0x8064",
+					"str": "校正失败"
+				},
+				{
+					"key": 32869,
+					"hex": "0x8065",
+					"str": "同步异常"
+				},
+				{
+					"key": 32870,
+					"hex": "0x8066",
+					"str": "偏载异常"
+				},
+				{
+					"key": 32874,
+					"hex": "0x806a",
+					"str": "电机堵转"
+				},
+				{
+					"key": 32875,
+					"hex": "0x806b",
+					"str": "电机速度跟随异常"
+				},
+				{
+					"key": 32876,
+					"hex": "0x806c",
+					"str": "状态异常"
+				},
+				{
+					"key": 32877,
+					"hex": "0x806d",
+					"str": "速度检测异常"
+				},
+				{
+					"key": 32878,
+					"hex": "0x806e",
+					"str": "收到主控命令参数错误"
+				},
+				{
+					"key": 32879,
+					"hex": "0x806f",
+					"str": "过冲错误"
+				},
+				{
+					"key": 32880,
+					"hex": "0x8070",
+					"str": "到达目标位置后位置脱离"
+				},
+				{
+					"key": 32881,
+					"hex": "0x8071",
+					"str": "算法报错，结构卡主错误"
+				},
+				{
+					"key": 32882,
+					"hex": "0x8072",
+					"str": "算法报错，速度过慢"
+				},
+				{
+					"key": 32883,
+					"hex": "0x8073",
+					"str": "算法报错，速度过快"
+				},
+				{
+					"key": 32884,
+					"hex": "0x8074",
+					"str": "电流堵转保护"
+				},
+				{
+					"key": 32885,
+					"hex": "0x8075",
+					"str": "对接检测异常"
+				},
+				{
+					"key": 32886,
+					"hex": "0x8076",
+					"str": "栈板移位"
+				},
+				{
+					"key": 32887,
+					"hex": "0x8077",
+					"str": "剪叉测距传感器异常"
+				},
+				{
+					"key": 32888,
+					"hex": "0x8078",
+					"str": "机构扩展光电触发异常"
+				},
+				{
+					"key": 32889,
+					"hex": "0x8079",
+					"str": "机构扩展光电校验异常"
+				},
+				{
+					"key": 32890,
+					"hex": "0x807a",
+					"str": "命令超时"
+				},
+				{
+					"key": 32891,
+					"hex": "0x807b",
+					"str": "手动解包闸"
+				},
+				{
+					"key": 32892,
+					"hex": "0x807c",
+					"str": "轨道异常"
+				},
+				{
+					"key": 32893,
+					"hex": "0x807d",
+					"str": "举升异常"
+				},
+				{
+					"key": 32894,
+					"hex": "0x807e",
+					"str": "stc异常"
+				},
+				{
+					"key": 32895,
+					"hex": "0x807f",
+					"str": "停止超时"
+				},
+				{
+					"key": 32896,
+					"hex": "0x8080",
+					"str": "控制丢失"
+				},
+				{
+					"key": 33024,
+					"hex": "0x8100",
+					"str": "传感器校验失败(主)"
+				},
+				{
+					"key": 33025,
+					"hex": "0x8101",
+					"str": "传感器校验失败(从)"
+				},
+				{
+					"key": 33026,
+					"hex": "0x8102",
+					"str": "电机控制异常(主)"
+				},
+				{
+					"key": 33027,
+					"hex": "0x8103",
+					"str": "电机控制异常(从)"
+				},
+				{
+					"key": 33028,
+					"hex": "0x8104",
+					"str": "电机位置丢失(主)"
+				},
+				{
+					"key": 33029,
+					"hex": "0x8105",
+					"str": "电机位置丢失(从)"
+				},
+				{
+					"key": 33030,
+					"hex": "0x8106",
+					"str": "找零异常(主)"
+				},
+				{
+					"key": 33031,
+					"hex": "0x8107",
+					"str": "找零异常(从)"
+				},
+				{
+					"key": 33032,
+					"hex": "0x8108",
+					"str": "触发正行程保护(主)"
+				},
+				{
+					"key": 33033,
+					"hex": "0x8109",
+					"str": "触发正行程保护(从)"
+				},
+				{
+					"key": 33034,
+					"hex": "0x810a",
+					"str": "触发负行程保护(主)"
+				},
+				{
+					"key": 33035,
+					"hex": "0x810b",
+					"str": "触发负行程保护(从)"
+				},
+				{
+					"key": 33036,
+					"hex": "0x810c",
+					"str": "触发IO正限位(主)"
+				},
+				{
+					"key": 33037,
+					"hex": "0x810d",
+					"str": "触发IO正限位(从)"
+				},
+				{
+					"key": 33038,
+					"hex": "0x810e",
+					"str": "触发IO负限位(主)"
+				},
+				{
+					"key": 33039,
+					"hex": "0x810f",
+					"str": "触发IO负限位(从)"
+				},
+				{
+					"key": 33040,
+					"hex": "0x8110",
+					"str": "传感器异常触发(主)"
+				},
+				{
+					"key": 33041,
+					"hex": "0x8111",
+					"str": "传感器异常触发(从)"
+				},
+				{
+					"key": 33042,
+					"hex": "0x8112",
+					"str": "零位脱离(主)"
+				},
+				{
+					"key": 33043,
+					"hex": "0x8113",
+					"str": "零位脱离(从)"
+				},
+				{
+					"key": 33044,
+					"hex": "0x8114",
+					"str": "零位触发异常(主)"
+				},
+				{
+					"key": 33045,
+					"hex": "0x8115",
+					"str": "零位触发异常(从)"
+				},
+				{
+					"key": 33046,
+					"hex": "0x8116",
+					"str": "零位校验异常(主)"
+				},
+				{
+					"key": 33047,
+					"hex": "0x8117",
+					"str": "零位校验异常(从)"
+				},
+				{
+					"key": 33048,
+					"hex": "0x8118",
+					"str": "传感器脱落(主)"
+				},
+				{
+					"key": 33049,
+					"hex": "0x8119",
+					"str": "传感器脱落(从)"
+				},
+				{
+					"key": 33050,
+					"hex": "0x811a",
+					"str": "位置0传感器脱离(主)"
+				},
+				{
+					"key": 33051,
+					"hex": "0x811b",
+					"str": "位置0传感器脱离(从)"
+				},
+				{
+					"key": 33052,
+					"hex": "0x811c",
+					"str": "位置0传感器异常触发(主)"
+				},
+				{
+					"key": 33054,
+					"hex": "0x811e",
+					"str": "位置0传感器异常触发(从)"
+				},
+				{
+					"key": 33055,
+					"hex": "0x811f",
+					"str": "位置0传感器校验失败(主)"
+				},
+				{
+					"key": 33056,
+					"hex": "0x8120",
+					"str": "位置0传感器校验失败(从)"
+				},
+				{
+					"key": 33057,
+					"hex": "0x8121",
+					"str": "位置1传感器脱离(主)"
+				},
+				{
+					"key": 33058,
+					"hex": "0x8122",
+					"str": "位置1传感器脱离(从)"
+				},
+				{
+					"key": 33059,
+					"hex": "0x8123",
+					"str": "位置1传感器异常触发(主)"
+				},
+				{
+					"key": 33060,
+					"hex": "0x8124",
+					"str": "位置1传感器异常触发(从)"
+				},
+				{
+					"key": 33061,
+					"hex": "0x8125",
+					"str": "位置1传感器校验失败(主)"
+				},
+				{
+					"key": 33062,
+					"hex": "0x8126",
+					"str": "位置1传感器校验失败(从)"
+				},
+				{
+					"key": 33063,
+					"hex": "0x8127",
+					"str": "电机堵转(主)"
+				},
+				{
+					"key": 33064,
+					"hex": "0x8128",
+					"str": "电机堵转(从)"
+				},
+				{
+					"key": 33065,
+					"hex": "0x8129",
+					"str": "电机速度跟随异常(主)"
+				},
+				{
+					"key": 33066,
+					"hex": "0x812a",
+					"str": "电机速度跟随异常(从)"
+				}
+			]
+		},
+		"stc_v1": {
+			"err_code": [
+        {
+            "key": 12,
+            "hex": "0x000C",
+            "str": "指令控制模式错误"
+        },
+        {
+            "key": 28,
+            "hex": "0x001C",
+            "str": "上下相机未同时观测到定位，无法执行任务"
+        },
+        {
+            "key": 44,
+            "hex": "0x002C",
+            "str": "指令期望位置错误"
+        },
+        {
+            "key": 60,
+            "hex": "0x003C",
+            "str": "指令期望速度错误"
+        },
+        {
+            "key": 76,
+            "hex": "0x004C",
+            "str": "指令期望加速度错误"
+        },
+        {
+            "key": 92,
+            "hex": "0x005C",
+            "str": "指令期望减速度错误"
+        },
+        {
+            "key": 108,
+            "hex": "0x006C",
+            "str": "指令避障开关错误"
+        },
+        {
+            "key": 124,
+            "hex": "0x007C",
+            "str": "指令避障安全距离错误"
+        },
+        {
+            "key": 268,
+            "hex": "0x010C",
+            "str": "电机有效位错误"
+        },
+        {
+            "key": 284,
+            "hex": "0x011C",
+            "str": "电机时间戳长时间未更新错误"
+        },
+        {
+            "key": 300,
+            "hex": "0x012C",
+            "str": "电机丢失控制权位错误或丢失控制权"
+        },
+        {
+            "key": 316,
+            "hex": "0x013C",
+            "str": "电机运行模式错误"
+        },
+        {
+            "key": 332,
+            "hex": "0x014C",
+            "str": "电机电流值错误"
+        },
+        {
+            "key": 348,
+            "hex": "0x015C",
+            "str": "电机当前位置错误"
+        },
+        {
+            "key": 364,
+            "hex": "0x016C",
+            "str": "电机当前速度错误"
+        },
+        {
+            "key": 380,
+            "hex": "0x017C",
+            "str": "电机当前加速度错误"
+        },
+        {
+            "key": 396,
+            "hex": "0x018C",
+            "str": "电机当前减速度错误"
+        },
+        {
+            "key": 412,
+            "hex": "0x019C",
+            "str": "相机状态错误"
+        },
+        {
+            "key": 444,
+            "hex": "0x01AC",
+            "str": "相机时间戳长距离未更新错误（500mm）"
+        },
+        {
+            "key": 460,
+            "hex": "0x01BC",
+            "str": "相机观测位置错误"
+        },
+        {
+            "key": 476,
+            "hex": "0x01CC",
+            "str": "相机观测速度错误"
+        },
+        {
+            "key": 492,
+            "hex": "0x01DC",
+            "str": "倾角传感器状态错误"
+        },
+        {
+            "key": 508,
+            "hex": "0x01EC",
+            "str": "倾角传感器时间戳长时间未更新错误"
+        },
+        {
+            "key": 524,
+            "hex": "0x01FC",
+            "str": "倾角传感器观测角度错误"
+        },
+        {
+            "key": 780,
+            "hex": "0x030C",
+            "str": "感知时间戳未更新错误"
+        },
+        {
+            "key": 796,
+            "hex": "0x031C",
+            "str": "感知四周障碍物距离错误"
+        },
+        {
+            "key": 1036,
+            "hex": "0x040C",
+            "str": "主输入时间戳未更新错误"
+        },
+        {
+            "key": 1052,
+            "hex": "0x041C",
+            "str": "电流限制错误"
+        },
+        {
+            "key": 4108,
+            "hex": "0x100C",
+            "str": "系统周期故障"
+        },
+        {
+            "key": 4124,
+            "hex": "0x101C",
+            "str": "下驱动端速度控制故障"
+        },
+        {
+            "key": 4140,
+            "hex": "0x102C",
+            "str": "上驱动端速度控制故障"
+        },
+        {
+            "key": 4156,
+            "hex": "0x103C",
+            "str": "举升驱动端速度控制故障"
+        },
+        {
+            "key": 4172,
+            "hex": "0x104C",
+            "str": "上下位置误差过大故障"
+        },
+        {
+            "key": 4188,
+            "hex": "0x105C",
+            "str": "轨道机构倾角过大故障"
+        },
+        {
+            "key": 6156,
+            "hex": "0xF00C",
+            "str": "机构主状态机运行错误"
+        },
+        {
+            "key": 6172,
+            "hex": "0xF01C",
+            "str": "机构子状态机运行错误"
+        },
+        {
+            "key": 6188,
+            "hex": "0xF02C",
+            "str": "执行错误-RCU调用错误"
+        }
+    ]
+		}
+	}
+}

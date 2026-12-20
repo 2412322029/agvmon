@@ -8,20 +8,29 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
 import threading
 import uuid
 from collections import OrderedDict
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Body, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 
 from util.codec import rcd_log
+from util.core.projects import project_data_dir
 
 rcd_router = APIRouter(prefix="/rcd", tags=["rcd"])
 
-DATA_DIR = Path(__file__).parent.parent.parent / "util" / "data" / "rcd_log"
+_LEGACY_DATA_DIR = Path(__file__).parent.parent.parent / "util" / "data" / "rcd_log"
+DATA_DIR = project_data_dir() / "rcd_log"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+if _LEGACY_DATA_DIR.is_dir():
+    for _f in _LEGACY_DATA_DIR.iterdir():
+        if _f.is_file():
+            _dest = DATA_DIR / _f.name
+            if not _dest.exists():
+                shutil.move(str(_f), str(_dest))
 
 _ID_RE = re.compile(r"^[0-9a-f]{12}$")
 _upload_lock = threading.Lock()
@@ -255,6 +264,17 @@ def rcd_files():
     return {"files": items}
 
 
+@rcd_router.get("/files/{file_id}/download")
+def rcd_download(file_id: str):
+    if not _ID_RE.fullmatch(file_id or ""):
+        raise HTTPException(status_code=400, detail="无效的文件 id")
+    path = _find_file(file_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="RCD 日志不存在")
+    name = path.name.split("__", 1)[1] if "__" in path.name else path.name
+    return FileResponse(path, filename=name, media_type="application/octet-stream")
+
+
 @rcd_router.delete("/files/{file_id}")
 def rcd_delete(file_id: str):
     if not _ID_RE.fullmatch(file_id or ""):
@@ -318,13 +338,115 @@ def rcd_topic_rows(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     order: str = Query("asc", pattern="^(asc|desc)$"),
+    translate: bool = Query(False, description="附带字段值的中文含义翻译"),
 ):
     _handle, log = _load_log(file_id)
     schema = _resolve_topic(log, topic_id)
     try:
-        return log.rows_page(schema.id, offset=offset, limit=limit, order=order)
+        return log.rows_page(
+            schema.id, offset=offset, limit=limit, order=order, translate=translate
+        )
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"读取 topic 数据失败：{e}")
+
+
+@rcd_router.get("/{file_id}/fields")
+def rcd_fields(
+    file_id: str,
+    keyword: str | None = Query(None, description="按字段名/中文说明/模块过滤（空格分隔多关键字）"),
+    numeric_only: bool = Query(True, description="只返回可做数值分析的字段"),
+):
+    """当前日志中可映射的字段目录与数据分析预设。"""
+    _handle, log = _load_log(file_id)
+    try:
+        return log.field_catalog(keyword=keyword, numeric_only=numeric_only)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"生成字段目录失败：{e}")
+
+
+@rcd_router.get("/{file_id}/timeline")
+def rcd_timeline(
+    file_id: str,
+    module: str | None = Query(None, description="模块名筛选"),
+    level: str | None = Query(None, pattern="^(normal|alarm|error)$"),
+    keyword: str | None = Query(None, description="关键字筛选"),
+    topic_id: int | None = Query(None),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=1000),
+):
+    """基于字段映射生成状态变化时间线（值变化事件）。"""
+    _handle, log = _load_log(file_id)
+    try:
+        return log.timeline_page(
+            module=module,
+            level=level or None,
+            keyword=keyword,
+            topic_id=topic_id,
+            offset=offset,
+            limit=limit,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"生成时间线失败：{e}")
+
+
+@rcd_router.post("/{file_id}/chart")
+def rcd_chart(file_id: str, payload: dict = Body(...)):
+    """按字段返回曲线图数据，支持时间范围与降采样。"""
+    _handle, log = _load_log(file_id)
+    fields = payload.get("fields")
+    try:
+        max_points = payload.get("max_points", 3000)
+        max_points = 3000 if max_points is None else int(max_points)
+        if payload.get("xy") is not None:
+            return log.xy_chart_data(payload.get("xy"), max_points=max_points)
+        if fields is None:
+            raise ValueError("请提供图表字段或 XY 轨迹")
+        start = payload.get("start")
+        end = payload.get("end")
+        start = None if start is None else float(start)
+        end = None if end is None else float(end)
+        if start is not None and end is not None and end <= start:
+            raise ValueError("结束时间必须大于开始时间")
+        return log.chart_data(fields, start=start, end=end, max_points=max_points)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=f"未知 topic id: {e}")
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"生成图表数据失败：{e}")
+
+
+@rcd_router.get("/{file_id}/analysis")
+def rcd_analysis(
+    file_id: str,
+    func_name: str = Query(
+        "数据统计", alias="func", description="数据统计 / 过载检测 / 积分过流"
+    ),
+    title: str | None = Query(None, description="字段标题（如 linear1_mot_act_cur）"),
+    topic_id: int | None = Query(None),
+    label: str | None = Query(None),
+    threshold: float | None = Query(None, description="过载/积分阈值"),
+    interval: float | None = Query(None, ge=0, description="积分采样间隔（秒）"),
+    preset: str | None = Query(None, description="config.json 中的分析预设名"),
+):
+    """对指定字段执行数据统计、过载检测或积分过流分析。"""
+    _handle, log = _load_log(file_id)
+    try:
+        return log.analyze_field(
+            func=func_name,
+            title=title,
+            topic_id=topic_id,
+            label=label,
+            threshold=threshold,
+            interval=interval,
+            preset=preset,
+        )
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=f"未知 topic id: {e}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"数据分析失败：{e}")
 
 
 @rcd_router.get("/{file_id}/topics/{topic_id}/export")

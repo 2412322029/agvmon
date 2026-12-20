@@ -68,23 +68,15 @@ const router = createRouter({
       },
       component: () => import('../views/Map3DView.vue'),
     },
-    // 海康 SLAM 激光地图包（.hk）预览 / 关键帧激光回放
+    // 旧地址兼容：HK 地图 / 激光回放已并入 日志分析
     {
       path: '/hk-map',
-      name: 'hk-map',
-      meta: {
-        disc: 'HK 地图',
-      },
-      component: () => import('../views/HkMapView.vue'),
+      redirect: (to) => ({ path: '/log-parser', hash: '#hk', query: to.query }),
     },
-    // 海康 AGV RCD 日志（.hiklog）查看
+    // 旧地址兼容：RCD 日志已并入 日志分析 → AGV 日志
     {
       path: '/rcd-log',
-      name: 'rcd-log',
-      meta: {
-        disc: 'RCD 日志',
-      },
-      component: () => import('../views/RcdLogView.vue'),
+      redirect: () => ({ path: '/log-parser', hash: '#agv-rcd' }),
     },
     // 任务派发（绑定解绑 / 生成任务）
     {

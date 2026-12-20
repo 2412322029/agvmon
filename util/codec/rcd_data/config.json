@@ -1,0 +1,502 @@
+{
+    "draw_group": {
+        "ctu状态4.x": {
+            "major": [
+                "linear0_state",
+                "linear1_state",
+                "rot_0_state",
+                "block_ucan_0_state",
+                "block_ucan_1_state"
+            ],
+            "vice": [],
+            "hide": [],
+            "ver": [
+                "4"
+            ]
+        },
+        "挡块状态4.x": {
+            "major": [
+                "block_ucan_0_state",
+                "block_ucan_1_state"
+            ],
+            "vice": [
+                "block_ucan_0_ext_info_act_pos",
+                "block_ucan_1_ext_info_act_pos"
+            ],
+            "ver": [
+                "4"
+            ]
+        },
+        "ctu伸缩状态4.x": {
+            "major": [
+                "linear1_state",
+                "linear1_err_code"
+            ],
+            "vice": [
+                "linear1_act_pos"
+            ],
+            "ver": [
+                "4"
+            ]
+        },
+        "ctu伸缩堵转4.x": {
+            "major": [
+                "linear1_act_pos",
+                "linear1_mot_cur_err"
+            ],
+            "vice": [
+                "linear1_mot_act_cur"
+            ],
+            "hide": [
+                "linear1_act_pos"
+            ],
+            "ver": [
+                "4"
+            ]
+        },
+        "ctu伸缩速度跟随异常4.x": {
+            "major": [
+                "linear1_mot_cur_err",
+                "linear1_mot_act_cur"
+            ],
+            "vice": [
+                "linear1_mot_act_vel",
+                "linear1_mot_demand_vel"
+            ],
+            "hide": [
+                "linear1_mot_cur_err"
+            ],
+            "ver": [
+                "4"
+            ]
+        },
+        "ctu举升状态4.x": {
+            "major": [
+                "linear0_state",
+                "linear0_err_code"
+            ],
+            "vice": [
+                "linear0_act_pos"
+            ],
+            "ver": [
+                "4"
+            ]
+        },
+        "ctu举升抖动4.x": {
+            "major": [
+                "linear0_mot_act_cur"
+            ],
+            "vice": [
+                "linear0_mot_act_vel",
+                "linear0_mot_demand_vel"
+            ],
+            "ver": [
+                "4"
+            ]
+        },
+        "ctu举升堵转4.x": {
+            "major": [
+                "linear0_act_pos",
+                "linear0_mot_cur_err"
+            ],
+            "vice": [
+                "linear0_mot_act_cur"
+            ],
+            "hide": [
+                "linear0_act_pos"
+            ],
+            "ver": [
+                "4"
+            ]
+        },
+        "ctu举升速度跟随异常4.x": {
+            "major": [
+                "linear0_mot_cur_err",
+                "linear0_mot_act_cur"
+            ],
+            "vice": [
+                "linear0_mot_act_vel",
+                "linear0_mot_demand_vel"
+            ],
+            "hide": [
+                "linear0_mot_cur_err"
+            ],
+            "ver": [
+                "4"
+            ]
+        },
+        "ctu旋转状态4.x": {
+            "major": [
+                "rot_0_state"
+            ],
+            "vice": [
+                "rot_0_cur_angle"
+            ],
+            "ver": [
+                "4"
+            ]
+        },
+        "ctu状态2.x": {
+            "major": [
+                "lifter_state",
+                "rot_state",
+                "lengthways_plate_state",
+                "block_state[0]",
+                "block_state[1]"
+            ],
+            "vice": [],
+            "ver": [
+                "2"
+            ]
+        },
+        "挡块状态2.x": {
+            "major": [
+                "block_state[0]",
+                "block_state[1]"
+            ],
+            "vice": [
+                "block_ext[0].act_pos",
+                "block_ext[1].act_pos"
+            ],
+            "ver": [
+                "2"
+            ]
+        },
+        "ctu伸缩2.x": {
+            "major": [
+                "lengthways_plate_state"
+            ],
+            "vice": [
+                "lengthways_plate_cur_pos",
+                "motor[4].actual_current"
+            ],
+            "ver": [
+                "2"
+            ]
+        },
+        "ctu举升2.x": {
+            "major": [
+                "lifter_state"
+            ],
+            "vice": [
+                "lifter_cur_pos"
+            ],
+            "ver": [
+                "2"
+            ]
+        },
+        "ctu旋转2.x ": {
+            "major": [
+                "rot_state"
+            ],
+            "vice": [
+                "rot_cur_angle"
+            ],
+            "ver": [
+                "2"
+            ]
+        },
+        "ctu举升2.x电流": {
+            "major": [
+                "lifter_state",
+                "lifter_cur_pos"
+            ],
+            "vice": [
+                "motor[3].actual_current"
+            ],
+            "hide": [
+                "lifter_state"
+            ],
+            "ver": [
+                "2"
+            ]
+        },
+        "ctu伸缩2.x电流": {
+            "major": [
+                "lengthways_plate_state",
+                "lengthways_plate_cur_pos"
+            ],
+            "vice": [
+                "motor[4].actual_current"
+            ],
+            "hide": [
+                "lengthways_plate_state"
+            ],
+            "ver": [
+                "2"
+            ]
+        },
+        "ctu旋转2.x电流": {
+            "major": [
+                "rot_state"
+            ],
+            "vice": [
+                "motor[2].actual_current"
+            ],
+            "ver": [
+                "2"
+            ]
+        }
+    },
+    "search_list": {
+        "搜索框列表": [
+            "lengthways",
+            "lift",
+            "rot",
+            "linear",
+            "block",
+            "sync",
+            "motor",
+            "rcu",
+            "wheel",
+            "width"
+        ]
+    },
+    "state_enum": {
+        "lengthways_plate_state": [
+            "未知状态",
+            "运行到位",
+            "零位到达",
+            "强制停止",
+            "动作中",
+            "脱离目标位置",
+            "脱离零位位置",
+            "运行超时",
+            "归零超时",
+            "传感器检测异常",
+            "零位时副侧零位未检测到",
+            "位置初始化",
+            "算法库运行异常"
+        ],
+        "wide plate_state": [
+            "未知状态",
+            "运行到位",
+            "零位到达",
+            "强制停止",
+            "动作中",
+            "脱离目标位置",
+            "脱离零位位置",
+            "运行超时",
+            "归零超时",
+            "传感器检测异常",
+            "零位时副侧零位未检测到",
+            "位置初始化",
+            "算法库运行异常"
+        ],
+        "sync_sway.state": [
+            "未知状态",
+            "运行到位",
+            "零位到达",
+            "强制停止",
+            "动作中",
+            "脱离目标位置",
+            "脱离零位位置",
+            "运行超时",
+            "归零超时",
+            "传感器检测异常",
+            "运行错误",
+            "同步异常",
+            "同步运行到位",
+            "单独运行到位"
+        ],
+        "lifter_state": [
+            "未知状态",
+            "运行到位",
+            "零位到达",
+            "动作中",
+            "强制停止",
+            "运行超时",
+            "脱离零位位置",
+            "脱离目标位置",
+            "传感器检测异常",
+            "位置初始化",
+            "算法库运行异常"
+        ],
+        "rot_state": [
+            "未知状态",
+            "强制停止",
+            "动作中",
+            "运行到位",
+            "运行超时",
+            "位置初始化",
+            "零位到达",
+            "零位时未检测到零位",
+            "脱离目标位置"
+        ],
+        "rot_0_state": [
+            "未知状态",
+            "强制停止",
+            "动作中",
+            "运行到位",
+            "运行超时",
+            "位置初始化",
+            "零位到达",
+            "零位时未检测到零位",
+            "脱离目标位置",
+            "主控控制模式",
+            "舵轮库控制模式",
+            "主动停止"
+        ],
+        "sync ctu_state": [
+            "未知状态",
+            "零位到达",
+            "运行到位",
+            "动作中",
+            "强制停止",
+            "运行超时",
+            "脱离目标位置",
+            "传感器检测异常",
+            "运行错误",
+            "位置同步异常",
+            "单边零位到达",
+            "单边运行到位",
+            "同步运行到位",
+            "单独推压完成",
+            "夹紧动作完成",
+            "夹报动作异常",
+            "拉线校正完成",
+            "电机freerun",
+            "电机lock",
+            "限位光电测试完成",
+            "主动停止"
+        ],
+        "sync m state": [
+            "未知状态",
+            "动作中",
+            "运行到位",
+            "运行超时",
+            "脱离目标位置",
+            "传感器检测异常",
+            "电机异常",
+            "强制停止",
+            "扩展状态",
+            "零位到达",
+            "运行错误",
+            "主动停止",
+            "限位测试完成"
+        ],
+        "sync l state": [
+            "未知状态",
+            "动作中",
+            "运行到位",
+            "运行超时",
+            "脱离目标位置",
+            "传感器检测异常",
+            "电机异常",
+            "强制停止",
+            "扩展状态",
+            "零位到达",
+            "运行错误",
+            "主动停止",
+            "限位测试完成"
+        ],
+        "linear state": [
+            "未知状态",
+            "动作中",
+            "运行到位",
+            "运行超时",
+            "脱离目标位置",
+            "传感器检测异常",
+            "电机异常",
+            "强制停止",
+            "扩展状态",
+            "零位到达",
+            "运行错误",
+            "主动停止",
+            "限位测试完成"
+        ],
+        "linear cmd": [
+            "NULL",
+            "停止",
+            "回零",
+            "初始化",
+            "绝对位置运行",
+            "相对位置运行",
+            "速度模式运行",
+            "力矩模式运行",
+            "不使能",
+            "AGV_RUN_NOTIFY",
+            "保持某一角度",
+            "设置夹抱宽度",
+            "设置夹抱力矩",
+            "正限位传感器测试",
+            "自校准动作",
+            "负限位传感器测试",
+            "运行电流测试"
+        ],
+        "block_ucan state": [
+            "未知状态",
+            "外放完成",
+            "内收完成",
+            "强制停止",
+            "动作中",
+            "外放脱离",
+            "内收脱离",
+            "外放超时",
+            "内收超时",
+            "初始化超时",
+            "高低位传感器检测异常",
+            "初始化传感器异常",
+            "舵机自由状态",
+            "舵机离线",
+            "电机堵转",
+            "低位传感器检测异常",
+            "电机告警",
+            "标定失败"
+        ],
+        "block_state[": [
+            "未知状态",
+            "外放完成",
+            "内收完成",
+            "强制停止",
+            "动作中",
+            "外放脱离",
+            "内收脱离",
+            "外放超时",
+            "内收超时",
+            "传感器检测异常",
+            "舵机自由状态",
+            "舵机离线",
+            "电机堵转",
+            "初始化超时",
+            "初始化传感器异常",
+            "电机告警",
+            "标定失败",
+            "低位传感器异常"
+        ],
+        "mot mode": [
+            "空闲模式",
+            "速度模式",
+            "位置模式",
+            "自由模式",
+            "力矩模式"
+        ]
+    },
+    "data_analysis": {
+        "2.x伸缩电机过流": [
+            "{\"data_name\":\"motor[4].actual_current\"}",
+            "{\"threshold\":2000}"
+        ],
+        "4.x伸缩电机过流": [
+            "{\"data_name\":\"linear1_mot_act_cur\"}",
+            "{\"threshold\":2000}"
+        ]
+    },
+    "agv_search_list": {
+        "ctu": [
+            "software_id",
+            "trig_event m_type:17",
+            "trig_event m_type:19",
+            "trig_event m_type",
+            "[ERROR][ALM]",
+            "rcu_linear_set_cmd",
+            "rcu_gantry_cmd_ctrl",
+            "ctu_sm_check",
+            "ctu ctrl tsk post, ctu_act",
+            "ctu fork",
+            "[SWAY]set_fork_sway_plate_move",
+            "upgrade"
+        ]
+    },
+    "decode_rate": 4
+}

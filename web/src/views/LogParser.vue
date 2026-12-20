@@ -7,6 +7,24 @@ import {
 } from 'naive-ui';
 import { computed, h, ref, shallowRef, watch } from 'vue';
 import AGVProtocolParser from './AGVProtocolParser.js';
+import RcdLogView from './RcdLogView.vue';
+import HkMapView from './HkMapView.vue';
+import {
+  deleteLaserFile,
+  deleteMapFile,
+  laserFiles,
+  loadLaserFiles,
+  loadMapFiles,
+  mapFiles,
+  uploadLaserFile,
+  uploadMapFile,
+} from '@/composables/hkFiles';
+import {
+  deleteRcdFile,
+  loadRcdFiles,
+  rcdFiles,
+  uploadRcdFile,
+} from '@/composables/rcdFiles';
 
 const message = useMessage();
 const apiBase = '/api/log_parser';
@@ -27,25 +45,29 @@ function updateHash(main, sub) {
   if (route.hash !== h) router.replace({ hash: h });
 }
 
-const { main: initMain, sub: initSub } = parseHash();
-const mainTab = ref(initMain === 'clean' ? 'clean' : initMain === 'wcs' ? 'wcs' : 'agv');
-const agvTab = ref(initMain === 'agv' ? (initSub || 'download') : 'download');
-const wcsTab = ref(initMain === 'wcs' ? (initSub || 'local') : 'local');
-const wcsRemoteSubTab = ref((initMain === 'wcs' && initSub === 'logbak') ? 'logbak' :
-                              (initMain === 'wcs' && initSub === 'remote') ? 'remote' : 'default');
+const { main: initMainRaw, sub: initSub } = parseHash();
+const legacyWcsLogbak = initMainRaw === 'wcs' && initSub === 'logbak';
+const initMain = initMainRaw === 'clean' ? 'files' : legacyWcsLogbak ? 'files' : initMainRaw;
+const mainTab = ref(['agv', 'wcs', 'hk', 'files'].includes(initMain) ? initMain : 'agv');
+const agvTab = ref(initMain === 'agv' && ['download', 'rcd'].includes(initSub) ? initSub : 'download');
+const wcsTab = ref(initMain === 'wcs' && initSub === 'remote' ? 'remote' : 'local');
+const wcsRemoteSubTab = ref(initMain === 'wcs' && initSub === 'logbak' ? 'logbak' : 'default');
+const fileCategory = ref(
+  legacyWcsLogbak ? 'logbak'
+    : ['agvlog', 'tdcl', 'evt', 'rcd', 'lidar', 'sens', 'slam_log', 'wpa',
+       'wcslog', 'logbak', 'rcdlog', 'hkmap', 'hklaser'].includes(initSub) ? initSub : 'agvlog'
+);
 
 watch(mainTab, (v) => {
   if (v === 'agv') updateHash('agv', agvTab.value);
-  else if (v === 'wcs') updateHash('wcs', wcsTab.value === 'logbak' ? 'logbak' : wcsTab.value === 'remote' ? 'remote' : 'local');
-  else updateHash('clean', '');
+  else if (v === 'wcs') updateHash('wcs', wcsTab.value);
+  else if (v === 'hk') updateHash('hk', '');
+  else updateHash('files', fileCategory.value);
+  if (v === 'files') loadFileManager();
 });
 watch(agvTab, (v) => { if (mainTab.value === 'agv') updateHash('agv', v); });
-watch(wcsTab, (v) => {
-  if (mainTab.value === 'wcs') {
-    const sub = v === 'logbak' ? 'logbak' : v === 'remote' ? 'remote' : 'local';
-    updateHash('wcs', sub);
-  }
-});
+watch(wcsTab, (v) => { if (mainTab.value === 'wcs') updateHash('wcs', v); });
+watch(fileCategory, (v) => { if (mainTab.value === 'files') updateHash('files', v); });
 
 // ── AGV Logs state ────────────────────────────────────────────────────
 const agvLocalFiles = ref([]);
@@ -53,10 +75,96 @@ const agvLocalLoading = ref(false);
 const agvDownloading = ref(false);
 const agvDownloadLogs = ref([]);
 const agvDownloadFiles = ref([]);
-const agvForm = ref({ ip_or_carid: '', count: 1, filenames: '', prefix: '/mnt/agv_log/' });
+const agvForm = ref({ ip_or_carid: '', log_type: 'agv' });
 const agvRemoteFiles = ref([]);
 const agvRemoteLoading = ref(false);
 const agvSelectedFiles = ref([]);
+
+// ── AGV 车载日志类型（远程目录 → 服务端类型目录）────────────────────────
+const AGV_LOG_TYPE_FALLBACK = [
+  { key: 'agv', label: 'AGV', desc: 'AGV任务执行流程日志（主控 carServer）', remote_dir: '/mnt/agv_log' },
+  { key: 'tdcl', label: 'TDCL', desc: '上镜头不识别的图像信息', remote_dir: '/mnt/tdcl' },
+  { key: 'evt', label: 'evt', desc: '事件日志（任务与告警事件）', remote_dir: '/mnt/evt' },
+  { key: 'rcd', label: 'rcd', desc: '传感器、算法输入输出帧率日志与实时运行信息', remote_dir: '/mnt/rcd' },
+  { key: 'lidar', label: 'lidar', desc: '轮廓激光、导航激光日志', remote_dir: '/mnt/lidar' },
+  { key: 'sens', label: 'SENS', desc: '感知库、识别库输入输出日志', remote_dir: '/mnt/sens' },
+  { key: 'slam_log', label: 'SLAM_LOG', desc: 'Slam 定位库日志', remote_dir: '/mnt/llc_log' },
+  { key: 'wpa', label: 'WPA', desc: 'wifi 网络信息', remote_dir: '/mnt/wpa' },
+];
+const AGV_LOG_CATEGORY_TO_TYPE = {
+  agvlog: 'agv', tdcl: 'tdcl', evt: 'evt', rcd: 'rcd',
+  lidar: 'lidar', sens: 'sens', slam_log: 'slam_log', wpa: 'wpa',
+};
+
+function normalizeAgvLogTypes(list) {
+  return (list || []).map((t) => ({
+    file_count: 0,
+    total_size: 0,
+    total_size_str: '0.00 B',
+    ...t,
+    category: t.key === 'agv' ? 'agvlog' : t.key,
+  }));
+}
+
+const agvLogTypes = ref(normalizeAgvLogTypes(AGV_LOG_TYPE_FALLBACK));
+const currentAgvType = computed(
+  () => agvLogTypes.value.find((t) => t.key === agvForm.value.log_type)
+    || agvLogTypes.value.find((t) => t.key === 'agv')
+);
+const agvLogTypeSelectOptions = computed(() =>
+  agvLogTypes.value.map((t) => ({ label: `${t.label}（${t.remote_dir}）`, value: t.key }))
+);
+const agvLocalTypeFiles = ref([]);
+const agvLocalTypeLoading = ref(false);
+
+async function loadAgvLogTypes() {
+  try {
+    const res = await fetch(`${apiBase}/agv_log_types`);
+    if (!res.ok) throw new Error('请求失败');
+    agvLogTypes.value = normalizeAgvLogTypes(await res.json());
+  } catch (e) { /* 保留兜底列表 */ }
+}
+
+async function loadAgvLocalTypeFiles() {
+  const logType = agvForm.value.log_type;
+  agvLocalTypeLoading.value = true;
+  try {
+    const res = await fetch(`${apiBase}/agv_logs/types/${encodeURIComponent(logType)}/files`);
+    if (!res.ok) throw new Error('请求失败');
+    const data = await res.json();
+    if (agvForm.value.log_type === logType) agvLocalTypeFiles.value = data || [];
+  } catch (e) {
+    message.error('加载服务器日志列表失败');
+  } finally {
+    agvLocalTypeLoading.value = false;
+  }
+}
+
+function downloadAgvTypeFile(row) {
+  const url = `${apiBase}/agv_logs/types/${encodeURIComponent(agvForm.value.log_type)}/download?filename=${encodeURIComponent(row.filename)}`;
+  triggerBrowserDownload(url, row.filename);
+}
+
+function triggerBrowserDownload(url, filename) {
+  const a = document.createElement('a');
+  a.href = url;
+  if (filename) a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+const agvTypeFileColumns = computed(() => [
+  { title: '文件名', key: 'filename', ellipsis: { tooltip: true } },
+  { title: '大小', key: 'size_str', width: 100 },
+  { title: '修改时间', key: 'mtime', width: 180 },
+  {
+    title: '操作', key: 'actions', width: 80,
+    render: (row) => h(NButton, {
+      size: 'tiny', secondary: true, onClick: () => downloadAgvTypeFile(row),
+    }, { default: () => '下载' }),
+  },
+]);
 
 // ── PIO 分析 state ────────────────────────────────────────────────────
 const pioResult = ref(null);
@@ -107,26 +215,9 @@ const bakSelectAll = ref(false);
 const bakProgress = ref({ filename: '', percentage: 0, downloaded_str: '', total_str: '' });
 
 // ── log_bak 本地解压 ─────────────────────────────────────────────────
-const logbakLocalFiles = ref([]);
-const logbakLocalLoading = ref(false);
 const extractingFile = ref(null);       // currently extracting filename
 const extractingLogs = ref([]);         // SSE log lines
 const extractingProgress = ref({ current: 0, total: 0, percentage: 0 });
-
-async function loadLocalLogbak() {
-  logbakLocalLoading.value = true;
-  try {
-    const res = await fetch(`${apiBase}/clean/logbak`);
-    const data = await res.json();
-    logbakLocalFiles.value = (data.files || []).filter(f =>
-      f.filename.endsWith('.tar.bz2') || f.filename.endsWith('.tar.gz') || f.filename.endsWith('.zip')
-    );
-  } catch (e) {
-    message.error('加载 log_bak 文件列表失败');
-  } finally {
-    logbakLocalLoading.value = false;
-  }
-}
 
 async function extractLogbak(filename) {
   extractingFile.value = filename;
@@ -171,6 +262,7 @@ async function extractLogbak(filename) {
             message.success(`解压完成: ${event.count} 个文件 → wcslog/`);
             loadWcsFiles();
             loadCleanUsage();
+            if (fileCategory.value === 'logbak') loadFileManager();
           } else if (event.type === 'error') {
             addLog(event.message, 'error');
             message.error(event.message);
@@ -185,12 +277,6 @@ async function extractLogbak(filename) {
   }
 }
 
-// ── Clean state ────────────────────────────────────────────────────────
-const cleanTarget = ref('agvlog');
-const cleanFiles = ref([]);
-const cleanLoading = ref(false);
-const cleanSelected = ref([]);
-
 // ── AGV Local ─────────────────────────────────────────────────────────
 async function loadAgvLocalFiles() {
   agvLocalLoading.value = true;
@@ -204,43 +290,6 @@ async function loadAgvLocalFiles() {
   }
 }
 
-async function deleteLocalFile(filename) {
-  try {
-    const res = await fetch(`${apiBase}/agv_logs`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify([filename]),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      message.success(`已删除 ${data.count} 个文件`);
-      loadAgvLocalFiles();
-    } else {
-      message.error(data.detail || '删除失败');
-    }
-  } catch (e) {
-    message.error('删除失败');
-  }
-}
-
-async function deleteAllLocalFiles() {
-  try {
-    const res = await fetch(`${apiBase}/agv_logs`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: 'null',
-    });
-    const data = await res.json();
-    if (res.ok) {
-      message.success(`已删除 ${data.count} 个文件`);
-      loadAgvLocalFiles();
-    } else {
-      message.error(data.detail || '删除失败');
-    }
-  } catch (e) {
-    message.error('删除失败');
-  }
-}
 
 // ── AGV Remote Files ─────────────────────────────────────────────────
 async function loadAgvRemoteFiles() {
@@ -251,7 +300,8 @@ async function loadAgvRemoteFiles() {
   agvRemoteLoading.value = true;
   agvSelectedFiles.value = [];
   try {
-    const res = await fetch(`${apiBase}/agv_logs/remote_files`, {
+    const logType = encodeURIComponent(agvForm.value.log_type);
+    const res = await fetch(`${apiBase}/agv_logs/remote_files?log_type=${logType}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(agvForm.value.ip_or_carid),
@@ -259,7 +309,7 @@ async function loadAgvRemoteFiles() {
     const data = await res.json();
     if (res.ok) {
       agvRemoteFiles.value = data.files || [];
-      if (!agvRemoteFiles.value.length) message.warning('未找到AGV日志文件');
+      if (!agvRemoteFiles.value.length) message.warning('未找到远程文件');
     } else {
       message.error(data.detail || '获取远程文件列表失败');
     }
@@ -295,7 +345,7 @@ async function downloadAgvLogs() {
       body: JSON.stringify({
         ip_or_carid: agvForm.value.ip_or_carid,
         filenames,
-        prefix: '/mnt/agv_log/',
+        log_type: agvForm.value.log_type,
         count: filenames.length,
       }),
     });
@@ -334,7 +384,9 @@ async function downloadAgvLogs() {
     message.error('下载请求失败: ' + e.message);
   } finally {
     agvDownloading.value = false;
-    loadAgvLocalFiles();
+    await loadAgvLocalTypeFiles();
+    await reloadLocalFileLists();
+    if (mainTab.value === 'files') loadFileManager();
   }
 }
 
@@ -342,6 +394,10 @@ async function downloadAgvLogs() {
 async function runPioAnalysis() {
   if (!agvSelectedFiles.value.length) {
     message.warning('请选择要分析的文件');
+    return;
+  }
+  if (!agvSelectedFiles.value.every(f => f.startsWith('AGV_'))) {
+    message.warning('PIO 分析仅支持 AGV_ 开头的 AGV 日志文件');
     return;
   }
   pioLoading.value = true;
@@ -1042,59 +1098,11 @@ async function loadCleanUsage() {
   } catch (e) { /* ignore */ }
 }
 
-const cleanTargetOptions = [
-  { label: 'AGV 日志目录', value: 'agvlog' },
-  { label: 'WCS 日志目录', value: 'wcslog' },
-  { label: 'WCS log_bak 压缩包', value: 'logbak' },
-];
-
-const cleanTargetLabel = {
-  agvlog: 'AGV',
-  wcslog: 'WCS',
-  logbak: 'log_bak',
-};
-
-async function loadCleanFiles() {
-  cleanLoading.value = true;
-  cleanSelected.value = [];
-  try {
-    const res = await fetch(`${apiBase}/clean/${cleanTarget.value}`);
-    cleanFiles.value = (await res.json()).files || [];
-  } catch (e) {
-    message.error('加载文件列表失败');
-  } finally {
-    cleanLoading.value = false;
-  }
-}
-
-async function deleteCleanFiles() {
-  if (cleanSelected.value.length === 0) {
-    message.warning('请选择要删除的文件');
-    return;
-  }
-  try {
-    const res = await fetch(`${apiBase}/clean/${cleanTarget.value}`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(cleanSelected.value),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      message.success(`已删除 ${data.count} 个文件`);
-      loadCleanFiles();
-      loadCleanUsage();
-    } else {
-      message.error(data.detail || '删除失败');
-    }
-  } catch (e) {
-    message.error('删除请求失败');
-  }
-}
-
 // ── Watch ──────────────────────────────────────────────────────────────
 watch(wcsRemoteSubTab, (val) => {
   if (val === 'logbak' && !bakRemoteFiles.value.length) loadBakRemoteFiles();
 });
+watch(pioSource, () => { agvSelectedFiles.value = []; });
 watch(wcsTab, (val) => {
   if (val === 'remote') {
     if (wcsRemoteSubTab.value === 'logbak') {
@@ -1102,30 +1110,336 @@ watch(wcsTab, (val) => {
     } else {
       if (!wcsRemoteFiles.value.length) loadWcsRemoteFiles();
     }
-  } else if (val === 'logbak') {
-    if (!logbakLocalFiles.value.length) loadLocalLogbak();
   }
+});
+
+// ── 统一文件管理（AGV 各类型 / WCS / log_bak / RCD / 地图 / 激光）──────
+const fileCategoryOptions = [
+  { label: 'AGV 日志（AGV）', value: 'agvlog' },
+  { label: 'TDCL', value: 'tdcl' },
+  { label: 'evt', value: 'evt' },
+  { label: 'rcd（传感器/算法）', value: 'rcd' },
+  { label: 'lidar（激光）', value: 'lidar' },
+  { label: 'SENS', value: 'sens' },
+  { label: 'SLAM_LOG', value: 'slam_log' },
+  { label: 'WPA', value: 'wpa' },
+  { label: 'WCS 日志', value: 'wcslog' },
+  { label: 'log_bak 压缩包', value: 'logbak' },
+  { label: 'RCD 查看日志（.hiklog）', value: 'rcdlog' },
+  { label: 'HK 地图（.hk）', value: 'hkmap' },
+  { label: '激光回放日志', value: 'hklaser' },
+];
+const fmFiles = ref([]);
+const fmLoading = ref(false);
+const fmSelected = ref([]);
+const fmUploading = ref(false);
+const fmUploadInput = ref(null);
+
+const fmUploadAccept = computed(() => {
+  if (fileCategory.value === 'rcdlog') return '.hiklog';
+  if (fileCategory.value === 'hkmap') return '.hk';
+  return '';
+});
+
+function formatFileMtime(v) {
+  if (typeof v === 'number') {
+    return new Date(v * 1000).toLocaleString('zh-CN', { hour12: false });
+  }
+  return String(v || '').replace('T', ' ').slice(0, 19);
+}
+
+function fmDownloadUrl(row) {
+  const cat = fileCategory.value;
+  const agvType = AGV_LOG_CATEGORY_TO_TYPE[cat];
+  if (agvType) {
+    return `${apiBase}/agv_logs/types/${agvType}/download?filename=${encodeURIComponent(row.filename)}`;
+  }
+  if (cat === 'wcslog' || cat === 'logbak') {
+    return `${apiBase}/clean/${cat}/download?filename=${encodeURIComponent(row.filename)}`;
+  }
+  if (cat === 'rcdlog') return `/api/rcd/files/${encodeURIComponent(row.key)}/download`;
+  if (cat === 'hkmap') return `/api/hk/files/${encodeURIComponent(row.key)}/download`;
+  if (cat === 'hklaser') return `/api/hk/laser/files/${encodeURIComponent(row.key)}/download`;
+  return '';
+}
+
+function downloadFmFile(row) {
+  const url = fmDownloadUrl(row);
+  if (url) triggerBrowserDownload(url, row.filename);
+}
+
+const fmColumns = computed(() => {
+  const cols = [
+    { type: 'selection' },
+    { title: '文件名', key: 'filename', ellipsis: { tooltip: true } },
+    { title: '大小', key: 'size_str', width: 100 },
+    { title: '修改时间', key: 'mtime', width: 180 },
+  ];
+  cols.push({
+    title: '操作',
+    key: 'actions',
+    width: fileCategory.value === 'logbak' ? 130 : 80,
+    render: (row) => {
+      const downloadBtn = h(NButton, {
+        size: 'tiny',
+        secondary: true,
+        onClick: () => downloadFmFile(row),
+      }, { default: () => '下载' });
+      if (fileCategory.value === 'logbak') {
+        const extractBtn = h(NButton, {
+          size: 'tiny',
+          type: 'warning',
+          secondary: true,
+          loading: extractingFile.value === row.filename,
+          disabled: extractingFile.value !== null && extractingFile.value !== row.filename,
+          onClick: () => extractLogbak(row.filename),
+        }, { default: () => '解压' });
+        return h('div', { style: 'display:flex;gap:4px' }, [downloadBtn, extractBtn]);
+      }
+      return downloadBtn;
+    },
+  });
+  return cols;
+});
+
+async function loadFileManager() {
+  fmLoading.value = true;
+  fmSelected.value = [];
+  const cat = fileCategory.value;
+  const agvType = AGV_LOG_CATEGORY_TO_TYPE[cat];
+  try {
+    if (agvType) {
+      const res = await fetch(`${apiBase}/agv_logs/types/${agvType}/files`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || '加载失败');
+      fmFiles.value = (Array.isArray(data) ? data : []).map((f) => ({
+        key: f.filename,
+        filename: f.filename,
+        size_str: f.size_str,
+        mtime: formatFileMtime(f.mtime),
+      }));
+    } else if (cat === 'wcslog' || cat === 'logbak') {
+      const res = await fetch(`${apiBase}/clean/${cat}`);
+      const data = await res.json();
+      fmFiles.value = (data.files || []).map((f) => ({
+        key: f.index,
+        filename: f.filename,
+        size_str: f.size_str,
+        mtime: formatFileMtime(f.mtime),
+      }));
+    } else if (cat === 'rcdlog') {
+      await loadRcdFiles();
+      fmFiles.value = rcdFiles.value.map((f) => ({
+        key: f.id,
+        filename: f.name,
+        size_str: formatSize(f.size),
+        mtime: formatFileMtime(f.mtime),
+      }));
+    } else if (cat === 'hkmap') {
+      await loadMapFiles();
+      fmFiles.value = mapFiles.value.map((f) => ({
+        key: f.id,
+        filename: f.name,
+        size_str: formatSize(f.size),
+        mtime: formatFileMtime(f.mtime),
+      }));
+    } else if (cat === 'hklaser') {
+      await loadLaserFiles();
+      fmFiles.value = laserFiles.value.map((f) => ({
+        key: f.id,
+        filename: f.name,
+        size_str: formatSize(f.size),
+        mtime: formatFileMtime(f.mtime),
+      }));
+    }
+  } catch (e) {
+    message.error('加载文件列表失败：' + (e.message || e));
+  } finally {
+    fmLoading.value = false;
+  }
+}
+
+async function reloadLocalFileLists() {
+  await Promise.allSettled([
+    loadAgvLocalFiles(),
+    loadAgvLogTypes(),
+    loadAgvLocalTypeFiles(),
+    loadWcsFiles(),
+    loadCleanUsage(),
+    loadRcdFiles(),
+    loadMapFiles(),
+    loadLaserFiles(),
+  ]);
+}
+
+async function deleteFmKeys(keys) {
+  if (!keys.length) return;
+  const cat = fileCategory.value;
+  const agvType = AGV_LOG_CATEGORY_TO_TYPE[cat];
+  try {
+    if (agvType) {
+      const res = await fetch(`${apiBase}/agv_logs/types/${agvType}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(keys),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || '删除失败');
+      message.success(`已删除 ${data.count} 个文件`);
+      if (data.errors?.length) message.error(`部分删除失败：${data.errors[0].error}`);
+    } else if (cat === 'wcslog' || cat === 'logbak') {
+      const res = await fetch(`${apiBase}/clean/${cat}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(keys),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || '删除失败');
+      message.success(`已删除 ${data.count} 个文件`);
+    } else {
+      const deleter = cat === 'rcdlog' ? deleteRcdFile
+        : cat === 'hkmap' ? deleteMapFile
+          : deleteLaserFile;
+      let ok = 0;
+      const errors = [];
+      for (const k of keys) {
+        try {
+          await deleter(k);
+          ok++;
+        } catch (err) {
+          errors.push(`${k}: ${err.response?.data?.detail || err.message}`);
+        }
+      }
+      if (ok) message.success(`已删除 ${ok} 个文件`);
+      if (errors.length) message.error(`部分删除失败：${errors[0]}`);
+    }
+  } catch (e) {
+    message.error('删除失败：' + e.message);
+  } finally {
+    fmSelected.value = [];
+    await reloadLocalFileLists();
+    await loadFileManager();
+  }
+}
+
+function deleteFmSelected() {
+  deleteFmKeys([...fmSelected.value]);
+}
+
+function deleteFmAll() {
+  deleteFmKeys(fmFiles.value.map((f) => f.key));
+}
+
+function pickFmUpload() {
+  fmUploadInput.value?.click();
+}
+
+async function onFmUploadChange(e) {
+  const list = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (!list.length) return;
+  const cat = fileCategory.value;
+  const agvType = AGV_LOG_CATEGORY_TO_TYPE[cat];
+  fmUploading.value = true;
+  try {
+    for (const file of list) {
+      try {
+        if (cat === 'rcdlog') {
+          if (!file.name.toLowerCase().endsWith('.hiklog')) {
+            message.error(`${file.name}: 只支持 .hiklog 文件`);
+            continue;
+          }
+          const data = await uploadRcdFile(file);
+          if (data.duplicated) message.info(`相同文件已存在：${data.name}`);
+          else message.success(`上传成功：${data.name || file.name}`);
+        } else if (cat === 'hkmap') {
+          if (!file.name.toLowerCase().endsWith('.hk')) {
+            message.error(`${file.name}: 只支持 .hk 地图包`);
+            continue;
+          }
+          const data = await uploadMapFile(file);
+          if (data.duplicated) message.info(`相同文件已存在：${data.name}`);
+          else message.success(`上传成功：${data.name || file.name}`);
+        } else if (cat === 'hklaser') {
+          const data = await uploadLaserFile(file);
+          if (data.duplicated) message.info(`相同文件已存在：${data.name}`);
+          else message.success(`上传成功：${data.name || file.name}`);
+        } else if (agvType || cat === 'wcslog' || cat === 'logbak') {
+          const url = agvType
+            ? `${apiBase}/agv_logs/types/${agvType}/upload`
+            : `${apiBase}/clean/${cat}/upload`;
+          const fd = new FormData();
+          fd.append('file', file, file.name);
+          const res = await fetch(url, { method: 'POST', body: fd });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || '上传失败');
+          if (data.overwritten) message.info(`已覆盖：${data.filename}`);
+          else message.success(`上传成功：${data.filename}`);
+        }
+      } catch (err) {
+        message.error(`上传失败 ${file.name}：${err.response?.data?.detail || err.message}`);
+      }
+    }
+  } finally {
+    fmUploading.value = false;
+    await reloadLocalFileLists();
+    await loadFileManager();
+  }
+}
+
+watch(fileCategory, () => { loadFileManager(); });
+watch(() => agvForm.value.log_type, () => {
+  agvSelectedFiles.value = [];
+  agvRemoteFiles.value = [];
+  loadAgvLocalTypeFiles();
+});
+
+const rcdTotalSize = computed(() => rcdFiles.value.reduce((s, f) => s + (f.size || 0), 0));
+const hkMapTotalSize = computed(() => mapFiles.value.reduce((s, f) => s + (f.size || 0), 0));
+const hkLaserTotalSize = computed(() => laserFiles.value.reduce((s, f) => s + (f.size || 0), 0));
+const agvTypesTotalSize = computed(() => agvLogTypes.value.reduce((s, t) => s + (t.total_size || 0), 0));
+const totalLogSize = computed(() =>
+  (cleanUsage.value.wcslog?.total_size || 0)
+  + (cleanUsage.value.logbak?.total_size || 0)
+  + agvTypesTotalSize.value
+  + rcdTotalSize.value + hkMapTotalSize.value + hkLaserTotalSize.value
+);
+const diskUsageText = computed(() => {
+  const parts = [];
+  if (agvTypesTotalSize.value) parts.push(`AGV 日志类 ${formatSize(agvTypesTotalSize.value)}`);
+  if (cleanUsage.value.wcslog) parts.push(`WCS ${cleanUsage.value.wcslog.total_size_str}`);
+  if (cleanUsage.value.logbak) parts.push(`log_bak ${cleanUsage.value.logbak.total_size_str}`);
+  if (rcdFiles.value.length) parts.push(`RCD 查看 ${formatSize(rcdTotalSize.value)}`);
+  if (mapFiles.value.length) parts.push(`地图 ${formatSize(hkMapTotalSize.value)}`);
+  if (laserFiles.value.length) parts.push(`激光回放 ${formatSize(hkLaserTotalSize.value)}`);
+  return parts.join(' + ');
 });
 
 // ── Mount ──────────────────────────────────────────────────────────────
 loadAgvLocalFiles();
+loadAgvLogTypes();
+loadAgvLocalTypeFiles();
 loadWcsFiles();
 loadCleanUsage();
+loadRcdFiles().catch(() => {});
+loadMapFiles().catch(() => {});
+loadLaserFiles().catch(() => {});
+loadFileManager();
 </script>
 
 <template>
   <div class="log-parser-container">
     <div class="page-head">
       <h2 style="margin:0">日志分析</h2>
-      <div v-if="Object.keys(cleanUsage).length" class="disk-usage">
+      <div v-if="diskUsageText" class="disk-usage">
         <span style="color:var(--n-text-color-3);white-space:nowrap">
-          {{ Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) > 1073741824 ? '🔴' : Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) > 524288000 ? '🟡' : Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) > 209715200 ? '🔵' : '🟢' }}
-          日志文件磁盘占用 {{ ['wcslog','logbak','agvlog'].map(k => cleanUsage[k]?.total_size_str).filter(Boolean).join(' + ') }}
+          {{ totalLogSize > 1073741824 ? '🔴' : totalLogSize > 524288000 ? '🟡' : totalLogSize > 209715200 ? '🔵' : '🟢' }}
+          日志文件磁盘占用 {{ diskUsageText }}
         </span>
         <div class="progress-track" style="width:80px;height:6px;flex-shrink:0">
           <div class="progress-fill" :style="{
-            width: Math.min(100, (Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) / 1073741824) * 100) + '%',
-            background: Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) > 1073741824 ? '#d03050' : Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) > 524288000 ? '#f0a020' : Object.values(cleanUsage).reduce((s,i) => s + (i.total_size||0), 0) > 209715200 ? '#2080f0' : '#18a058'
+            width: Math.min(100, (totalLogSize / 1073741824) * 100) + '%',
+            background: totalLogSize > 1073741824 ? '#d03050' : totalLogSize > 524288000 ? '#f0a020' : totalLogSize > 209715200 ? '#2080f0' : '#18a058'
           }"></div>
         </div>
       </div>
@@ -1134,10 +1448,10 @@ loadCleanUsage();
     <n-tabs type="line" size="large" v-model:value="mainTab">
       <!-- ═══ AGV 日志 ═══ -->
       <n-tab-pane name="agv" tab="AGV 日志">
-        <n-tabs type="card" size="medium" v-model:value="agvTab">
-          <!-- 从AGV下载 -->
-          <n-tab-pane name="download" tab="下载日志">
-            <n-card size="small" title="从AGV下载日志文件">
+        <n-tabs type="card" size="medium" v-model:value="agvTab" display-directive="show">
+          <!-- 下载 + PIO 分析 -->
+          <n-tab-pane name="download" tab="下载与 PIO 分析">
+            <n-card size="small" title="从 AGV 下载日志 / PIO 信号分析">
               <n-form :model="agvForm" label-placement="left" label-width="100">
                 <n-form-item label="IP / CarID" required>
                   <n-space>
@@ -1147,10 +1461,16 @@ loadCleanUsage();
                     </n-button>
                   </n-space>
                 </n-form-item>
+                <n-form-item label="日志类型">
+                  <n-space align="center">
+                    <n-select v-model:value="agvForm.log_type" :options="agvLogTypeSelectOptions" style="width:300px" />
+                    <n-text depth="3" style="font-size:12px">{{ currentAgvType?.desc }}</n-text>
+                  </n-space>
+                </n-form-item>
                 <n-form-item v-if="agvRemoteFiles.length" label="选择文件">
                   <n-select multiple v-model:value="agvSelectedFiles"
                     :options="agvRemoteFiles.map(f => ({ label: `${f.name}  (${f.size_str}  ${f.mtime})`, value: f.name }))"
-                    placeholder="选择要下载的AGV日志文件" filterable clearable style="min-width:500px" />
+                    placeholder="选择要下载的文件（支持该目录下任意文件）" filterable clearable style="min-width:500px" />
                 </n-form-item>
                 <n-form-item v-if="agvRemoteFiles.length">
                   <n-space>
@@ -1161,9 +1481,60 @@ loadCleanUsage();
                     </n-button>
                   </n-space>
                 </n-form-item>
+
+                <n-divider style="margin:10px 0">{{ currentAgvType?.label }} 日志（服务器）</n-divider>
+                <div style="margin-bottom:8px">
+                  <n-space align="center" style="margin-bottom:8px">
+                    <n-text depth="3" style="font-size:12px">
+                      远程目录 {{ currentAgvType?.remote_dir }}，下载后保存到服务端该类型目录；可下载到本地或到「文件管理」上传/删除
+                    </n-text>
+                    <n-button size="small" secondary :loading="agvLocalTypeLoading" @click="loadAgvLocalTypeFiles()">刷新</n-button>
+                  </n-space>
+                  <n-dataTable
+                    :columns="agvTypeFileColumns" :data="agvLocalTypeFiles" :loading="agvLocalTypeLoading"
+                    size="small" :bordered="false" max-height="260" :scroll-x="560"
+                    :row-key="(r) => r.filename" />
+                  <n-text v-if="!agvLocalTypeLoading && !agvLocalTypeFiles.length" depth="3"
+                    style="font-size:12px;display:block;margin-top:4px">
+                    该类型暂无服务端文件，可从上方下载或到「文件管理」上传
+                  </n-text>
+                </div>
+
+                <n-divider style="margin:10px 0">PIO 信号分析</n-divider>
+                <n-form-item label="文件来源">
+                  <n-radio-group v-model:value="pioSource" name="pioSource">
+                    <n-radio-button value="remote">远程 AGV</n-radio-button>
+                    <n-radio-button value="local">本地文件</n-radio-button>
+                  </n-radio-group>
+                </n-form-item>
+                <n-form-item v-if="pioSource === 'remote'">
+                  <n-text depth="3" style="font-size:12px">
+                    使用上方远程列表中选中的文件进行 PIO 分析（仅支持 AGV_ 开头的 AGV 日志）
+                  </n-text>
+                </n-form-item>
+                <template v-else>
+                  <n-form-item label="本地文件">
+                    <n-space>
+                      <n-select multiple v-model:value="agvSelectedFiles"
+                        :options="agvLocalFiles.filter(f => f.filename.startsWith('AGV_')).map(f => ({ label: `${f.filename}  (${formatSize(f.size)}  ${(f.mtime||'').replace('T',' ').slice(0,19)})`, value: f.filename }))"
+                        placeholder="选择本地AGV日志文件（仅原始 AGV_ 文件）" filterable clearable style="min-width:500px" />
+                      <n-button @click="loadAgvLocalFiles" :loading="agvLocalLoading" size="small" secondary>刷新</n-button>
+                    </n-space>
+                  </n-form-item>
+                </template>
+                <n-form-item v-if="agvSelectedFiles.length">
+                  <n-space>
+                    <n-text depth="3">{{ agvSelectedFiles.length }} 个文件</n-text>
+                    <n-button type="primary" @click="runPioAnalysis" :loading="pioLoading"
+                      :disabled="!agvSelectedFiles.length">
+                      开始分析
+                    </n-button>
+                  </n-space>
+                </n-form-item>
               </n-form>
+
               <div v-if="agvDownloadLogs.length" class="progress-area">
-                <n-spin v-if="agvDownloading" size="small" />
+                <n-spin v-if="agvDownloading || pioLoading" size="small" />
                 <div class="log-lines">
                   <div v-for="(entry, i) in agvDownloadLogs" :key="i"
                     :class="['log-line', entry.type]">
@@ -1176,71 +1547,6 @@ loadCleanUsage();
               </div>
               <div v-if="agvDownloadFiles.length" class="download-result">
                 <n-tag v-for="f in agvDownloadFiles" :key="f" type="success" size="small">{{ f }}</n-tag>
-              </div>
-            </n-card>
-          </n-tab-pane>
-
-          <!-- PIO 分析 -->
-          <n-tab-pane name="pio" tab="PIO 分析">
-            <n-card size="small" title="PIO 信号分析">
-              <n-form :model="agvForm" label-placement="left" label-width="100">
-                <n-form-item label="文件来源">
-                  <n-radio-group v-model:value="pioSource" name="pioSource">
-                    <n-radio-button value="remote">远程AGV</n-radio-button>
-                    <n-radio-button value="local">本地文件</n-radio-button>
-                  </n-radio-group>
-                </n-form-item>
-
-                <!-- 远程模式 -->
-                <template v-if="pioSource === 'remote'">
-                  <n-form-item label="IP / CarID" required>
-                    <n-space>
-                      <n-input v-model:value="agvForm.ip_or_carid" placeholder="172.26.126.120 或 carid" style="width:240px" />
-                      <n-button @click="loadAgvRemoteFiles" :loading="agvRemoteLoading" size="small" secondary>
-                        获取文件列表
-                      </n-button>
-                    </n-space>
-                  </n-form-item>
-                  <n-form-item v-if="agvRemoteFiles.length" label="选择文件">
-                    <n-select multiple v-model:value="agvSelectedFiles"
-                      :options="agvRemoteFiles.map(f => ({ label: `${f.name}  (${f.size_str}  ${f.mtime})`, value: f.name }))"
-                      placeholder="选择要分析的AGV日志文件" filterable clearable style="min-width:500px" />
-                  </n-form-item>
-                </template>
-
-                <!-- 本地模式 -->
-                <template v-if="pioSource === 'local'">
-                  <n-form-item label="选择文件">
-                    <n-space>
-                      <n-select multiple v-model:value="agvSelectedFiles"
-                        :options="agvLocalFiles.filter(f => f.filename.startsWith('AGV_')).map(f => ({ label: `${f.filename}  (${formatSize(f.size)}  ${(f.mtime||'').replace('T',' ').slice(0,19)})`, value: f.filename }))"
-                        placeholder="选择本地AGV日志文件（仅原始 AGV_ 文件）" filterable clearable style="min-width:500px" />
-                      <n-button @click="loadAgvLocalFiles" :loading="agvLocalLoading" size="small" secondary>刷新</n-button>
-                    </n-space>
-                  </n-form-item>
-                </template>
-
-                <n-form-item v-if="agvSelectedFiles.length">
-                  <n-space>
-                    <n-text depth="3">{{ agvSelectedFiles.length }} 个文件</n-text>
-                    <n-button type="primary" @click="runPioAnalysis" :loading="pioLoading"
-                      :disabled="!agvSelectedFiles.length">
-                      开始分析
-                    </n-button>
-                  </n-space>
-                </n-form-item>
-              </n-form>
-              <div v-if="agvDownloadLogs.length" class="progress-area">
-                <n-spin v-if="pioLoading" size="small" />
-                <div class="log-lines">
-                  <div v-for="(entry, i) in agvDownloadLogs" :key="i"
-                    :class="['log-line', entry.type]">
-                    <n-text :depth="entry.type === 'error' ? undefined : entry.type === 'success' ? undefined : 2"
-                      :type="entry.type === 'error' ? 'error' : entry.type === 'success' ? 'success' : undefined">
-                      {{ entry.text }}
-                    </n-text>
-                  </div>
-                </div>
               </div>
 
               <!-- PIO 结果 -->
@@ -1260,28 +1566,9 @@ loadCleanUsage();
             </n-card>
           </n-tab-pane>
 
-          <!-- 本地文件 -->
-          <n-tab-pane name="local" tab="本地文件">
-            <n-card size="small" title="已下载的AGV日志">
-              <n-space style="margin-bottom:12px">
-                <n-button @click="loadAgvLocalFiles" :loading="agvLocalLoading" size="small">刷新</n-button>
-                <n-popconfirm @positive-click="deleteAllLocalFiles">
-                  <template #trigger>
-                    <n-button type="error" size="small" secondary>清空全部</n-button>
-                  </template>
-                  确定要删除所有AGV日志文件吗？
-                </n-popconfirm>
-              </n-space>
-              <n-dataTable
-                :columns="[
-                  { title: '文件名', key: 'filename', ellipsis: { tooltip: true } },
-                  { title: '大小', key: 'size', width: 100, render: (row) => formatSize(row.size) },
-                  { title: '修改时间', key: 'mtime', width: 180, render: (row) => row.mtime?.replace('T', ' ').slice(0, 19) },
-                  { title: '操作', key: 'actions', width: 80, render: (row) => h(NPopconfirm, { onPositiveClick: () => deleteLocalFile(row.filename) }, { trigger: () => h(NButton, { size: 'tiny', type: 'error', secondary: true }, { default: () => '删除' }), default: () => '确定删除?' }) },
-                ]"
-                :data="agvLocalFiles" :loading="agvLocalLoading" size="small" :bordered="false"
-                :row-key="(r) => r.filename" max-height="400" :scroll-x="520" />
-            </n-card>
+          <!-- RCD 日志 -->
+          <n-tab-pane name="rcd" tab="RCD 日志">
+            <RcdLogView />
           </n-tab-pane>
         </n-tabs>
       </n-tab-pane>
@@ -1533,59 +1820,6 @@ loadCleanUsage();
               </div>
             </n-card>
           </n-tab-pane>
-          <!-- log_bak 解压 -->
-          <n-tab-pane name="logbak" tab="logbak 解压">
-            <n-card size="small" title="解压 log_bak 压缩包 → wcslog/">
-              <n-space style="margin-bottom:12px">
-                <n-button @click="loadLocalLogbak" :loading="logbakLocalLoading" size="small">刷新</n-button>
-              </n-space>
-
-              <n-dataTable
-                :columns="[
-                  { title: '压缩包', key: 'filename', ellipsis: { tooltip: true } },
-                  { title: '大小', key: 'size_str', width: 100 },
-                  { title: '修改时间', key: 'mtime', width: 170 },
-                  { title: '操作', key: 'actions', width: 90,
-                    render: (row) => h(NButton, {
-                      size: 'tiny', type: 'warning', secondary: true,
-                      loading: extractingFile === row.filename,
-                      disabled: extractingFile !== null && extractingFile !== row.filename,
-                      onClick: () => extractLogbak(row.filename),
-                    }, { default: () => '解压' }) },
-                ]"
-                :data="logbakLocalFiles" :loading="logbakLocalLoading" size="small" :bordered="false"
-                :row-key="(r) => r.filename" max-height="400" :scroll-x="520" />
-
-              <!-- 解压进度 -->
-              <div v-if="extractingFile" class="wcs-progress-bar" style="margin-top:12px">
-                <n-text depth="3" style="font-size:12px">{{ extractingFile }}</n-text>
-                <div class="progress-track">
-                  <div class="progress-fill" :style="{ width: (extractingProgress.percentage || 0) + '%' }"></div>
-                </div>
-                <n-text depth="3" style="font-size:12px">
-                  {{ extractingProgress.total > 1000 ? (extractingProgress.current / 1048576).toFixed(1) + '/' + (extractingProgress.total / 1048576).toFixed(1) + ' MB' : extractingProgress.current + '/' + extractingProgress.total }}
-                  ({{ extractingProgress.percentage }}%)
-                </n-text>
-              </div>
-
-              <div v-if="extractingLogs.length" class="progress-area" style="margin-top:12px">
-                <n-spin v-if="extractingFile" size="small" />
-                <div class="log-lines">
-                  <div v-for="(entry, i) in extractingLogs" :key="i"
-                    :class="['log-line', entry.type]">
-                    <n-text :depth="entry.type === 'error' ? undefined : entry.type === 'success' ? undefined : 2"
-                      :type="entry.type === 'error' ? 'error' : entry.type === 'success' ? 'success' : undefined">
-                      {{ entry.text }}
-                    </n-text>
-                  </div>
-                </div>
-              </div>
-
-              <n-text v-if="!logbakLocalLoading && !logbakLocalFiles.length" depth="3" style="margin-top:12px;display:block">
-                暂无本地 log_bak 压缩包。请先在「远程下载」中下载。
-              </n-text>
-            </n-card>
-          </n-tab-pane>
         </n-tabs>
 
         <!-- WCS 详情弹窗 -->
@@ -1688,42 +1922,101 @@ loadCleanUsage();
         </n-modal>
       </n-tab-pane>
 
-      <!-- ═══ 清理 ═══ -->
-      <n-tab-pane name="clean" tab="清理日志">
-        <n-card size="small" title="清理日志文件">
-          <n-space v-if="Object.keys(cleanUsage).length" style="margin-bottom:12px">
-            <n-tag v-for="(info, key) in cleanUsage" :key="key" :type="key === cleanTarget ? 'info' : 'default'" size="small">
-              {{ cleanTargetLabel[key] || key }}: {{ info.total_size_str }} ({{ info.file_count }} 个文件)
+      <!-- ═══ HK 地图 / 激光回放 ═══ -->
+      <n-tab-pane name="hk" tab="HK 地图 / 激光">
+        <HkMapView embedded />
+      </n-tab-pane>
+
+      <!-- ═══ 统一文件管理 ═══ -->
+      <n-tab-pane name="files" tab="文件管理">
+        <n-card size="small" title="日志文件管理">
+          <n-space v-if="agvLogTypes.length || Object.keys(cleanUsage).length || rcdFiles.length || mapFiles.length || laserFiles.length"
+            style="margin-bottom:12px">
+            <n-tag v-for="t in agvLogTypes" :key="t.key" size="small"
+              :type="fileCategory === t.category ? 'info' : 'default'">
+              {{ t.label }}: {{ t.total_size_str }} ({{ t.file_count }} 个文件)
             </n-tag>
-            <n-button text size="tiny" @click="loadCleanUsage">↻</n-button>
+            <n-tag v-if="cleanUsage.wcslog" size="small" :type="fileCategory === 'wcslog' ? 'info' : 'default'">
+              WCS: {{ cleanUsage.wcslog.total_size_str }} ({{ cleanUsage.wcslog.file_count }} 个文件)
+            </n-tag>
+            <n-tag v-if="cleanUsage.logbak" size="small" :type="fileCategory === 'logbak' ? 'info' : 'default'">
+              log_bak: {{ cleanUsage.logbak.total_size_str }} ({{ cleanUsage.logbak.file_count }} 个文件)
+            </n-tag>
+            <n-tag size="small" :type="fileCategory === 'rcdlog' ? 'info' : 'default'">
+              RCD 查看: {{ formatSize(rcdTotalSize) }} ({{ rcdFiles.length }} 个文件)
+            </n-tag>
+            <n-tag size="small" :type="fileCategory === 'hkmap' ? 'info' : 'default'">
+              HK 地图: {{ formatSize(hkMapTotalSize) }} ({{ mapFiles.length }} 个文件)
+            </n-tag>
+            <n-tag size="small" :type="fileCategory === 'hklaser' ? 'info' : 'default'">
+              激光回放: {{ formatSize(hkLaserTotalSize) }} ({{ laserFiles.length }} 个文件)
+            </n-tag>
+            <n-button text size="tiny" @click="loadAgvLogTypes(); loadCleanUsage(); loadRcdFiles(); loadMapFiles(); loadLaserFiles(); loadFileManager()">↻</n-button>
           </n-space>
-          <n-space align="center" style="margin-bottom:12px">
-            <n-text>目标目录：</n-text>
-            <n-select v-model:value="cleanTarget" :options="cleanTargetOptions" style="width:180px"
-              @update:value="loadCleanFiles" />
-            <n-button @click="loadCleanFiles" :loading="cleanLoading" size="small">刷新</n-button>
+
+          <n-space align="center" style="margin-bottom:12px" justify="space-between">
+            <n-space align="center">
+              <n-text>文件类型：</n-text>
+              <n-select v-model:value="fileCategory" :options="fileCategoryOptions" size="small" style="width:230px" />
+              <n-button @click="loadFileManager" :loading="fmLoading" size="small">刷新</n-button>
+              <n-text depth="3" style="font-size:12px">支持上传与浏览器下载</n-text>
+            </n-space>
+            <n-space align="center">
+              <n-button type="primary" size="small" :loading="fmUploading" @click="pickFmUpload">
+                {{ fileCategory === 'rcdlog' ? '上传 .hiklog' : fileCategory === 'hkmap' ? '上传 .hk' : '上传文件' }}
+              </n-button>
+              <n-popconfirm @positive-click="deleteFmSelected">
+                <template #trigger>
+                  <n-button type="error" secondary size="small" :disabled="!fmSelected.length">删除选中</n-button>
+                </template>
+                确定要删除选中的 {{ fmSelected.length }} 个文件吗？
+              </n-popconfirm>
+              <n-popconfirm @positive-click="deleteFmAll">
+                <template #trigger>
+                  <n-button type="error" secondary size="small" :disabled="!fmFiles.length">清空全部</n-button>
+                </template>
+                确定要清空当前类型的全部 {{ fmFiles.length }} 个文件吗？
+              </n-popconfirm>
+            </n-space>
           </n-space>
+          <input ref="fmUploadInput" type="file" :accept="fmUploadAccept" multiple style="display:none"
+            @change="onFmUploadChange" />
 
           <n-dataTable
-            :columns="[
-              { type: 'selection' },
-              { title: '文件名', key: 'filename', ellipsis: { tooltip: true } },
-              { title: '大小', key: 'size_str', width: 100 },
-              { title: '修改时间', key: 'mtime', width: 180, render: (row) => row.mtime?.replace('T', ' ').slice(0, 19) },
-            ]"
-            :data="cleanFiles" :loading="cleanLoading" size="small" :bordered="false"
-            :row-key="(r) => r.index" max-height="400" :scroll-x="520"
-            v-model:checked-row-keys="cleanSelected" />
+            :columns="fmColumns" :data="fmFiles" :loading="fmLoading" size="small" :bordered="false"
+            :row-key="(r) => r.key" max-height="420" :scroll-x="640"
+            v-model:checked-row-keys="fmSelected" />
 
-          <n-space style="margin-top:12px">
-            <n-text>已选 {{ cleanSelected.length }} / {{ cleanFiles.length }} 个文件</n-text>
-            <n-popconfirm @positive-click="deleteCleanFiles">
-              <template #trigger>
-                <n-button type="error" :disabled="cleanSelected.length === 0">删除选中</n-button>
-              </template>
-              确定要删除选中的 {{ cleanSelected.length }} 个文件吗？
-            </n-popconfirm>
-          </n-space>
+          <!-- log_bak 解压进度 -->
+          <div v-if="extractingFile" class="wcs-progress-bar" style="margin-top:12px">
+            <n-text depth="3" style="font-size:12px">{{ extractingFile }}</n-text>
+            <div class="progress-track">
+              <div class="progress-fill" :style="{ width: (extractingProgress.percentage || 0) + '%' }"></div>
+            </div>
+            <n-text depth="3" style="font-size:12px">
+              {{ extractingProgress.total > 1000 ? (extractingProgress.current / 1048576).toFixed(1) + '/' + (extractingProgress.total / 1048576).toFixed(1) + ' MB' : extractingProgress.current + '/' + extractingProgress.total }}
+              ({{ extractingProgress.percentage }}%)
+            </n-text>
+          </div>
+
+          <div v-if="extractingLogs.length" class="progress-area" style="margin-top:12px">
+            <n-spin v-if="extractingFile" size="small" />
+            <div class="log-lines">
+              <div v-for="(entry, i) in extractingLogs" :key="i"
+                :class="['log-line', entry.type]">
+                <n-text :depth="entry.type === 'error' ? undefined : entry.type === 'success' ? undefined : 2"
+                  :type="entry.type === 'error' ? 'error' : entry.type === 'success' ? 'success' : undefined">
+                  {{ entry.text }}
+                </n-text>
+              </div>
+            </div>
+          </div>
+
+          <n-text v-if="!fmLoading && !fmFiles.length" depth="3" style="margin-top:12px;display:block">
+            {{ fileCategory === 'logbak'
+              ? '暂无本地 log_bak 压缩包，请先在 WCS 日志 → 远程下载 中下载。'
+              : '该类型暂无文件' }}
+          </n-text>
         </n-card>
       </n-tab-pane>
     </n-tabs>

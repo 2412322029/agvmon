@@ -160,6 +160,10 @@ import {
   uploadMapFile,
 } from '@/composables/hkFiles'
 
+const props = defineProps({
+  embedded: { type: Boolean, default: false },
+})
+
 const message = useMessage()
 const route = useRoute()
 const router = useRouter()
@@ -211,6 +215,7 @@ function setTab(tab) {
   if (tab === 'preview' && !currentId.value) return
   if (tab === 'playback' && (!currentId.value || !hasReplay.value)) return
   activeTab.value = tab
+  if (props.embedded) return
   const query = { ...route.query }
   if (tab === 'playback' || tab === 'laser' || tab === 'files') query.tab = tab
   else delete query.tab

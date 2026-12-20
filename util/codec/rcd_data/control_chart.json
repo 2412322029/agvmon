@@ -1,0 +1,367 @@
+{
+  "chart_info": [
+    {
+      "name": "运行轨迹（车体位置）",
+      "series": [
+        {
+          "titleX": "flc_out_gpse.x",
+          "unitX": "位置x(mm)",
+          "titleY": "flc_out_gpse.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "车体位置",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.5
+        }
+      ]
+    },
+    {
+      "name": "车体定位角度",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_gpse.theta",
+          "unitY": "角度(度)",
+          "meaningY": "车体定位角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 1.5
+        }
+      ]
+    },
+    {
+      "name": "里程计、陀螺仪、FLC融合积分角度",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_in_obv0_obvd.theta",
+          "unitY": "角度(度)",
+          "meaningY": "里程计积分角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "ipa_out_pri_ang[2]",
+          "meaningY": "陀螺仪积分角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_odm_pos.theta",
+          "meaningY": "FLC融合积分角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "底盘子状态",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "mc_out_debug_int32_int[6]",
+          "unitY": "值",
+          "meaningY": "底盘子状态",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "底盘速度控制(x轴)",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "mc_out_debug_float_float[25]",
+          "meaningY": "期望速度",
+          "unitY": "速度(mm/s)",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_vel_x",
+          "meaningY": "实际速度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "底盘速度控制(y轴)",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "mc_out_debug_float_float[26]",
+          "unitY": "速度(mm/s)",
+          "meaningY": "期望速度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_vel_y",
+          "meaningY": "实际速度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "titleX": "time_ts",
+      "name": "底盘角速度控制",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "mc_out_debug_float_float[27]",
+          "unitY": "角速度(度/s)",
+          "meaningY": "期望角速度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_rot",
+          "meaningY": "实际角速度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "底盘、里程计、陀螺仪角速度",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_rot",
+          "unitY": "角速度(度/s)",
+          "meaningY": "底盘角速度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "car_odom_omg",
+          "meaningY": "里程计角速度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "ipa_out_gyr_flt[2]",
+          "meaningY": "陀螺仪角速度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "FLC位置置信度",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_gsigm.x",
+          "unitY": "置信度(mm)",
+          "meaningY": "X置信度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "flc_out_gsigm.y",
+          "meaningY": "Y置信度",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "FLC角度置信度",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_gsigm.theta",
+          "unitY": "置信度(度)",
+          "meaningY": "角度置信度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "无全局观测距离",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_nobv_dis",
+          "unitY": "距离(mm)",
+          "meaningY": "无全局观测距离",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "无全局观测角度",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_nobv_th",
+          "unitY": "角度(度)",
+          "meaningY": "无全局观测角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "导航告警值",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_alarm1",
+          "unitY": "值",
+          "meaningY": "FLC异常状态值",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "FLC定位使能",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_in_obv_enable",
+          "unitY": "值",
+          "meaningY": "",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "FLC参与定位状态",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_obv_vld",
+          "unitY": "值",
+          "meaningY": "",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "车、货架位置",
+      "series": [
+        {
+          "titleX": "flc_out_gpse.x",
+          "unitX": "位置x(mm)",
+          "titleY": "flc_out_gpse.y",
+          "unitY": "位置y(mm)",
+          "meaningY": "车体定位",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "plc_out_pod_pos_world.x",
+          "titleY": "plc_out_pod_pos_world.y",
+          "meaningY": "货架定位",
+          "zoomY": 1,
+          "translationY": 0,
+          "type": 1,
+          "penWidth": 0.4
+        }
+      ]
+    },
+    {
+      "name": "车、货架角度",
+      "series": [
+        {
+          "titleX": "time_ts",
+          "unitX": "时间戳(ms)",
+          "titleY": "flc_out_gpse.theta",
+          "unitY": "角度(度)",
+          "meaningY": "车体角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 0,
+          "penWidth": 0.4
+        },
+        {
+          "titleX": "time_ts",
+          "titleY": "plc_out_pod_pos_world.theta",
+          "meaningY": "货架角度",
+          "zoomY": 0.001,
+          "translationY": 0,
+          "type": 1,
+          "penWidth": 2
+        }
+      ]
+    }
+  ]
+}

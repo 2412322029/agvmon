@@ -7,8 +7,7 @@ import {
   ControlFilled,
   ControlOutlined,
   ExceptionOutlined,
-  FileSearchOutlined,
-  FileTextOutlined,
+    FileTextOutlined,
   FunctionOutlined,
   HomeOutlined,
   InfoCircleOutlined,
@@ -266,19 +265,7 @@ const menuOptions = computed(() => [
         icon: renderIcon(QrcodeOutlined),
         onClick: () => router.push('/dmdtx-decode')
       },
-      {
-        label: 'HK 地图',
-        key: '/hk-map',
-        icon: renderIcon(MapMarkedAlt),
-        onClick: () => router.push('/hk-map')
-      },
-      {
-        label: 'RCD 日志',
-        key: '/rcd-log',
-        icon: renderIcon(FileSearchOutlined),
-        onClick: () => router.push('/rcd-log')
-      },
-      ...(shellStore.enabled.value ? [{
+                  ...(shellStore.enabled.value ? [{
         label: 'Web Shell',
         key: '/shell',
         icon: renderIcon(CodeOutlined),
@@ -910,5 +897,50 @@ a {
 /* Adjust submenu styling */
 :deep(.n-submenu .n-submenu-trigger) {
   border-radius: 6px;
+}
+</style>
+
+<style>
+html {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.36) transparent;
+}
+html[data-theme='dark'] {
+  scrollbar-color: rgba(203, 213, 225, 0.24) transparent;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.32) transparent;
+}
+html[data-theme='dark'] * {
+  scrollbar-color: rgba(203, 213, 225, 0.22) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.32);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+html[data-theme='dark'] *::-webkit-scrollbar-thumb {
+  background: rgba(203, 213, 225, 0.24);
+  background-clip: content-box;
+}
+html[data-theme='dark'] *::-webkit-scrollbar-thumb:hover {
+  background: rgba(203, 213, 225, 0.42);
+  background-clip: content-box;
 }
 </style>

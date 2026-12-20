@@ -76,6 +76,168 @@
         </div>
       </div>
 
+      <!-- 状态时间线 -->
+      <div v-show="tab === 'timeline'" class="panel">
+        <div class="card tl-overview-bar">
+          <div class="tl-overview-main">
+            <template v-if="timelineLoaded">
+              <span class="tl-overview-item"><b>{{ fmtDuration(timelineData.duration) }}</b><span class="muted">日志时长</span></span>
+              <span class="muted">·</span>
+              <span class="tl-overview-item">{{ timelineData.modules.length }} 个模块 · {{ timelineData.lanes_total }} 个状态字段</span>
+              <span class="muted">·</span>
+              <span v-if="!timelineSummary.groups" class="ok-text">未发现告警或错误</span>
+              <template v-else>
+                <span v-if="timelineSummary.errorGroups" class="sev-text error">错误 {{ timelineSummary.errorGroups }} 类（{{ timelineSummary.errorCount }} 次）</span>
+                <span v-if="timelineSummary.alarmGroups" class="sev-text alarm">告警 {{ timelineSummary.alarmGroups }} 类（{{ timelineSummary.alarmCount }} 次）</span>
+              </template>
+            </template>
+            <span v-else-if="!timelineError" class="muted">正在分析状态变化…</span>
+          </div>
+          <div class="panel-tools">
+            <div class="seg-pills">
+              <button
+                v-for="opt in TL_LEVEL_FILTERS"
+                :key="opt.value"
+                type="button"
+                :class="{ active: tlLevelFilter === opt.value }"
+                @click="onTimelineLevelFilter(opt.value)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+            <n-select
+              v-model:value="tlModule"
+              size="small"
+              class="tl-select tl-module"
+              clearable
+              filterable
+              placeholder="全部模块"
+              :options="timelineModuleOptions"
+              @update:value="onTimelineFilterChange"
+            />
+            <n-input
+              v-model:value="tlKeyword"
+              size="small"
+              clearable
+              placeholder="搜索字段 / 状态含义"
+              class="search-input"
+            />
+            <n-button size="small" secondary :loading="timelineLoading" @click="loadTimeline(true)">
+              刷新
+            </n-button>
+          </div>
+        </div>
+        <div v-if="timelineError" class="diag-state error">
+          <span>{{ timelineError }}</span>
+          <n-button size="tiny" secondary @click="loadTimeline(true)">重试</n-button>
+        </div>
+        <div v-else-if="timelineLoading && !timelineLoaded" class="diag-state">
+          <n-spin size="small" />
+          <span>正在分析状态变化…</span>
+        </div>
+        <template v-else>
+          <section class="card tl-alerts-card">
+            <div class="card-head-row">
+              <div class="card-title">异常与告警</div>
+              <span v-if="filteredAlertGroups.length" class="muted">
+                共 {{ filteredAlertGroups.length }} 类，点击可定位到时间线
+              </span>
+            </div>
+            <div v-if="!filteredAlertGroups.length" class="tl-all-clear">
+              <span class="ok-dot"></span>
+              {{ tlLevelFilter === 'all' && !tlModule && !tlKeyword.trim() ? '整段日志未发现告警或错误' : '当前筛选条件下没有告警或错误' }}
+            </div>
+            <div v-else class="alert-group-list">
+              <button
+                v-for="g in filteredAlertGroups"
+                :key="alertGroupKey(g)"
+                type="button"
+                class="alert-group"
+                :class="['lv-' + g.level, { active: tlFocus && tlFocus.key === alertGroupKey(g) }]"
+                @click="focusAlertGroup(g)"
+              >
+                <div class="ag-head">
+                  <span class="sev-tag" :class="g.level">{{ g.level === 'error' ? '错误' : '告警' }}</span>
+                  <span class="ag-time">{{ fmtWallOffset(g.first_t) || fmtRelTime(g.first_t) }}</span>
+                  <span class="ag-duration">
+                    {{ g.count > 1 ? '累计' : '持续' }} {{ fmtDuration(g.total_duration) }}<template v-if="g.count > 1"> · 共 {{ g.count }} 次</template>
+                  </span>
+                  <span class="ag-module">{{ g.module }}</span>
+                </div>
+                <div class="ag-title">{{ g.tip }}</div>
+                <div class="ag-desc">{{ g.text }}</div>
+                <div v-if="g.advice" class="ag-advice">排查建议：{{ g.advice }}</div>
+                <div v-if="g.count > 1" class="ag-occs">
+                  <span
+                    v-for="(o, oi) in g.occurrences.slice(0, 8)"
+                    :key="oi"
+                    class="occ-chip"
+                    @click.stop="focusAlertOccurrence(g, o)"
+                  >
+                    {{ fmtRelTime(o.t) }} · {{ fmtDuration(o.duration) }}
+                  </span>
+                  <span v-if="g.count > 8" class="muted">等 {{ g.count }} 次</span>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          <section class="card tl-lanes-card">
+            <div class="card-head-row">
+              <div class="card-title">状态时间线</div>
+              <div class="tl-legend">
+                <span><i class="lg normal"></i>正常</span>
+                <span><i class="lg alarm"></i>告警</span>
+                <span><i class="lg error"></i>错误</span>
+              </div>
+              <div class="tl-lane-controls">
+                <label class="ctl">
+                  <input v-model="tlOnlyAlertLanes" type="checkbox" />
+                  仅看含告警字段
+                </label>
+                <button
+                  v-if="visibleTimelineLanes.length > tlLaneLimit"
+                  type="button"
+                  class="link-btn"
+                  @click="tlShowAllLanes = !tlShowAllLanes"
+                >
+                  {{ tlShowAllLanes ? '收起' : '展开全部 ' + visibleTimelineLanes.length + ' 个字段' }}
+                </button>
+              </div>
+            </div>
+            <div v-if="tlSelected" class="tl-selected">
+              <span class="chip">{{ tlSelected.lane.module }}</span>
+              <b>{{ tlSelected.lane.tip }}</b>
+              <span :class="'sel-text lv-' + tlSelected.seg.level">{{ tlSelected.seg.text }}</span>
+              <span class="muted">
+                {{ fmtRelTime(tlSelected.seg.start) }} → {{ fmtRelTime(tlSelected.seg.end) }} · 持续
+                {{ fmtDuration(tlSelected.seg.end - tlSelected.seg.start) }}
+              </span>
+              <n-button
+                size="tiny"
+                secondary
+                type="primary"
+                @click="openTimelineTopic({ topic_id: tlSelected.lane.topic_id })"
+              >
+                查看原始数据
+              </n-button>
+            </div>
+            <div v-if="!displayTimelineLanes.length" class="placeholder">
+              当前筛选条件下没有可显示的状态字段
+            </div>
+            <RcdTimeline
+              v-else
+              :lanes="displayTimelineLanes"
+              :duration="timelineDuration"
+              :wall-start-ms="info?.wall_start_ms ?? null"
+              :focus="tlFocus"
+              :selected="tlSelected"
+              @select="onTimelineSelect"
+            />
+          </section>
+        </template>
+      </div>
+
       <!-- 概览 -->
       <div v-show="tab === 'overview'" class="panel">
         <div class="stat-grid">
@@ -102,39 +264,38 @@
 
         <div class="overview-grid">
           <section class="card">
-            <div class="card-title">版本信息</div>
-            <table class="mini-table">
-              <thead>
-                <tr><th>项</th><th>值</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="[k, v] in metaEntries" :key="k">
-                  <td><code>{{ k }}</code></td>
-                  <td class="wrap">{{ formatMetaValue(v) }}</td>
-                </tr>
-                <tr v-if="!metaEntries.length">
-                  <td colspan="2" class="muted">无版本元数据</td>
-                </tr>
-              </tbody>
-            </table>
-          </section>
-
-          <section class="card">
-            <div class="card-title">文件结构</div>
-            <div class="kv-grid">
-              <div><span class="k">$AGV 记录</span><span class="v">{{ info.agv_records }}</span></div>
-              <div><span class="k">数据块</span><span class="v">{{ info.data_chunks }}</span></div>
-              <div><span class="k">数据流</span><span class="v">{{ info.stream_len.toLocaleString() }} B（未用 {{ info.stream_unused }} B）</span></div>
-              <div>
-                <span class="k">尾部截断</span>
-                <span class="v">
-                  <span class="chip" :class="{ warn: info.truncated_tail }">{{ info.truncated_tail ? '是' : '否' }}</span>
-                  <span class="chip" :class="{ warn: info.tail_incomplete_record }">尾部残记录：{{ info.tail_incomplete_record ? '是' : '否' }}</span>
-                </span>
+            <div class="card-title">状态概览</div>
+            <template v-if="timelineLoaded">
+              <div v-if="!timelineSummary.groups" class="tl-all-clear">
+                <span class="ok-dot"></span>未发现告警或错误
               </div>
-              <div><span class="k">时间戳范围</span><span class="v mono">{{ info.time_start_ms ?? '—' }} → {{ info.time_end_ms ?? '—' }}</span></div>
-              <div><span class="k">墙钟起点</span><span class="v mono">{{ formatWallStart() }}</span></div>
-            </div>
+              <template v-else>
+                <div class="ov-summary-line">
+                  <span v-if="timelineSummary.errorGroups" class="sev-text error">错误 {{ timelineSummary.errorGroups }} 类（{{ timelineSummary.errorCount }} 次）</span>
+                  <span v-if="timelineSummary.alarmGroups" class="sev-text alarm">告警 {{ timelineSummary.alarmGroups }} 类（{{ timelineSummary.alarmCount }} 次）</span>
+                </div>
+                <div class="ov-alert-list">
+                  <button
+                    v-for="g in timelineData.alert_groups.slice(0, 4)"
+                    :key="alertGroupKey(g)"
+                    type="button"
+                    class="ov-alert-item"
+                    @click="jumpToAlert(g)"
+                  >
+                    <span class="sev-tag" :class="g.level">{{ g.level === 'error' ? '错误' : '告警' }}</span>
+                    <span class="ov-alert-text">{{ g.tip }}：{{ g.text }}</span>
+                    <span class="muted">{{ fmtWallOffset(g.first_t) || fmtRelTime(g.first_t) }}</span>
+                  </button>
+                  <span v-if="timelineData.alert_groups.length > 4" class="muted">
+                    还有 {{ timelineData.alert_groups.length - 4 }} 类，详见状态时间线
+                  </span>
+                </div>
+              </template>
+              <div class="ov-actions">
+                <n-button size="small" type="primary" secondary @click="setTab('timeline')">查看状态时间线</n-button>
+              </div>
+            </template>
+            <div v-else class="muted">正在分析状态变化…</div>
 
             <div class="card-title top-title">高频 Topic</div>
             <div class="top-topics">
@@ -142,7 +303,7 @@
                 v-for="t in topTopics"
                 :key="t.id"
                 class="top-topic"
-                :title="`点击查看 ${t.name} 数据`"
+                :title="'点击查看 ' + t.name + (t.topic_title ? '（' + t.topic_title + '）' : '') + ' 数据'"
                 @click="openTopic(t)"
               >
                 <span class="tt-id">{{ t.id_hex }}</span>
@@ -151,323 +312,337 @@
               </button>
             </div>
           </section>
-        </div>
-      </div>
-
-      <!-- 主题列表 -->
-      <div v-show="tab === 'topics'" class="panel">
-        <div class="panel-tools">
-          <n-input
-            v-model:value="topicQuery"
-            size="small"
-            clearable
-            placeholder="搜索 topic 名称 / ID / 布局 / 字段名"
-            class="search-input"
-          />
-          <span class="muted">共 {{ filteredTopics.length }} / {{ topics.length }} 个 topic，点击「查看数据」浏览记录</span>
-        </div>
-        <div class="table-wrap">
-          <n-data-table
-            size="small"
-            :columns="topicColumns"
-            :data="filteredTopics"
-            :pagination="topicPagination"
-            :row-key="(row) => row.id"
-            :scroll-x="980"
-            @update:page="onTopicPage"
-            @update:page-size="onTopicPageSize"
-          />
-        </div>
-      </div>
-
-      <!-- 数据浏览 -->
-      <div v-show="tab === 'data'" class="panel">
-        <div class="panel-tools">
-          <n-select
-            v-model:value="activeTopicId"
-            class="data-topic-select"
-            size="small"
-            filterable
-            :options="dataTopicOptions"
-            placeholder="选择 topic"
-            @update:value="onSelectTopic"
-          />
-          <n-button size="small" secondary :disabled="activeTopicId == null" @click="exportCsv">
-            导出 CSV
-          </n-button>
-          <label class="ctl">
-            排序
-            <select v-model="rowOrder" class="sel" @change="onOrderChange">
-              <option value="asc">正序（最早在前）</option>
-              <option value="desc">倒序（最新在前）</option>
-            </select>
-          </label>
-          <span v-if="rowTopic" class="muted">
-            共 {{ rowTotal.toLocaleString() }} 条记录 · {{ rowColumnsLabels.length }} 列
-          </span>
-        </div>
-
-        <div v-if="activeTopicId == null" class="placeholder">请选择要查看的 topic</div>
-        <template v-else>
-          <div v-if="rowTopic" class="topic-detail">
-            <div class="topic-detail-head">
-              <span class="badge">{{ rowTopic.id_hex }}</span>
-              <b>{{ rowTopic.name }}</b>
-              <span class="muted">{{ rowTopic.size }} 字节</span>
-              <code>{{ rowTopic.layout }}</code>
-            </div>
-            <div class="field-list">
-              字段：<span v-for="f in rowTopic.fields" :key="f" class="chip">{{ f }}</span>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <n-data-table
-              remote
-              size="small"
-              :columns="rowColumns"
-              :data="rowData"
-              :loading="rowsLoading"
-              :pagination="rowPagination"
-              :row-key="(row) => row.__key"
-              :scroll-x="rowScrollX"
-              :max-height="620"
-              @update:page="onRowPage"
-              @update:page-size="onRowPageSize"
-            />
-          </div>
-        </template>
-      </div>
-
-      <!-- 诊断摘要 -->
-      <div v-show="tab === 'diagnose'" class="panel">
-        <div v-if="diagnoseLoading" class="diag-state">
-          <n-spin size="small" />
-          <span>正在分析日志…</span>
-        </div>
-        <div v-else-if="diagnoseError" class="diag-state error">
-          <span>{{ diagnoseError }}</span>
-          <n-button size="tiny" secondary @click="retryDiagnose">重试</n-button>
-        </div>
-        <div v-else-if="diagnose" class="diag-stack">
-          <section class="card">
-            <div class="card-title">状态 / 告警</div>
-            <div v-if="!diagnose.status.length && !diagnose.alarms.length" class="muted">未找到相关主题</div>
-            <div v-for="st in diagnose.status" :key="'st-' + st.topic.id" class="sub-card">
-              <div class="sub-title">
-                <span class="badge">{{ st.topic.id_hex }}</span>
-                <b>{{ st.topic.name }}</b>
-                <span class="muted">共 {{ st.total }} 条</span>
-              </div>
-              <div class="table-scroll">
-                <table class="mini-table">
-                  <thead>
-                    <tr>
-                      <th>次数</th>
-                      <th>时长 (s)</th>
-                      <th>状态码 sta_cod</th>
-                      <th>状态</th>
-                      <th>原因码 rsn_cod</th>
-                      <th>原因</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="(s, i) in st.states" :key="i">
-                      <td class="num">{{ s.count }}</td>
-                      <td class="num">{{ s.duration_s.toFixed(2) }}</td>
-                      <td><code>{{ s.sta_cod.join(', ') }}</code></td>
-                      <td :class="{ warn: s.sta_str && s.sta_str.includes('等待') }">{{ s.sta_str || '—' }}</td>
-                      <td><code>{{ s.rsn_cod.join(', ') }}</code></td>
-                      <td>{{ s.rsn_str || '—' }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            <div v-for="al in diagnose.alarms" :key="'al-' + al.topic.id" class="sub-card">
-              <div class="sub-title">
-                <span class="badge">{{ al.topic.id_hex }}</span>
-                <b>{{ al.topic.name }}</b>
-                <span class="muted">告警与残差 · 共 {{ al.total }} 条</span>
-              </div>
-              <div class="alarm-cols">
-                <div>
-                  <div class="mini-label">alarm0 / alarm1 组合分布</div>
-                  <table class="mini-table">
-                    <thead>
-                      <tr><th>alarm0</th><th>alarm1</th><th>次数</th></tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="(a, i) in al.alarms" :key="i">
-                        <td>{{ a.alarm0 }}</td>
-                        <td>{{ a.alarm1 }}</td>
-                        <td class="num">{{ a.count }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-                <div>
-                  <div class="mini-label">gsigm 残差范围</div>
-                  <table class="mini-table">
-                    <thead>
-                      <tr><th>字段</th><th>最小</th><th>最大</th><th>均值</th></tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="(v, k) in al.gsigm" :key="k">
-                        <td><code>{{ k }}</code></td>
-                        <td class="num">{{ v ? v.min : '—' }}</td>
-                        <td class="num">{{ v ? v.max : '—' }}</td>
-                        <td class="num">{{ v ? v.mean : '—' }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          </section>
 
           <section class="card">
-            <div class="card-title">定位观测输入 (flc_in_obv*)</div>
-            <div v-if="!diagnose.observations.length" class="muted">未找到相关主题</div>
-            <div class="obs-grid">
-              <div v-for="ob in diagnose.observations" :key="'ob-' + ob.topic.id" class="sub-card">
-                <div class="sub-title">
-                  <span class="badge">{{ ob.topic.id_hex }}</span>
-                  <b>{{ ob.topic.name }}</b>
-                  <span class="muted">共 {{ ob.total }} 条</span>
-                </div>
-                <div class="kv-grid">
-                  <div>
-                    <span class="k">有效 / 无效</span>
-                    <span class="v"><b>{{ ob.valid }}</b> / {{ ob.invalid }}</span>
-                  </div>
-                  <div>
-                    <span class="k">来源 tag / gorl / porv</span>
-                    <span class="v">
-                      <template v-if="ob.tags.length">
-                        <span v-for="(t, i) in ob.tags" :key="i" class="chip">
-                          {{ t.tag }}/{{ t.gorl }}/{{ t.porv }} ×{{ t.count }}
-                        </span>
-                      </template>
-                      <span v-else>—</span>
-                    </span>
-                  </div>
-                  <div>
-                    <span class="k">位姿取值数</span>
-                    <span class="v">{{ ob.pose_unique }}</span>
-                  </div>
-                  <div>
-                    <span class="k">最常见位姿 (x, y, θ)</span>
-                    <span class="v">
-                      <template v-if="ob.top_poses.length">
-                        <span v-for="(p, i) in ob.top_poses" :key="i" class="chip">
-                          ({{ p.x }}, {{ p.y }}, {{ p.theta }}) ×{{ p.count }}
-                        </span>
-                      </template>
-                      <span v-else>—</span>
-                    </span>
-                  </div>
-                  <div v-if="ob.last" class="span2">
-                    <span class="k">末条</span>
-                    <span class="v">
-                      <span v-for="(v, k) in ob.last" :key="k" class="chip">
-                        {{ k }}={{ formatValue(v) }}
-                      </span>
-                    </span>
-                  </div>
-                </div>
-              </div>
+            <div class="card-title">字段说明</div>
+            <div class="muted ov-field-summary">{{ fieldMappingSummary }}</div>
+            <div class="ov-actions">
+              <n-button size="small" secondary @click="setTab('data')">浏览数据与主题</n-button>
+              <n-button size="small" secondary @click="setTab('chart')">打开图表分析</n-button>
             </div>
-          </section>
-
-          <section class="card">
-            <div class="card-title">任务 / 决策快照</div>
-            <div v-if="!diagnose.tasks.length" class="muted">未找到相关主题</div>
-            <div v-for="(tk, ti) in diagnose.tasks" :key="'tk-' + ti" class="sub-card">
-              <div class="sub-title">
-                <span class="badge">{{ tk.topic.id_hex }}</span>
-                <b>{{ tk.topic.name }}</b>
-                <span class="muted">共 {{ tk.total }} 条 · 取值 {{ tk.unique }} 种 · {{ tk.topic.size }} 字节</span>
-              </div>
-              <div v-for="(sm, si) in tk.samples" :key="si" class="sample-row">
-                <span class="sample-count">×{{ sm.count }}</span>
-                <span v-for="c in sm.columns" :key="c.name" class="kv">
-                  <span class="k">{{ c.name }}</span>
-                  <span class="v">{{ formatValue(c.value) }}</span>
-                </span>
-                <span v-if="!sm.columns.length" class="muted">（非常量字段均为 0 / 空）</span>
-              </div>
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="card-title">运动 / 执行机构</div>
-            <div v-if="!diagnose.motion.length" class="muted">未找到相关主题</div>
-            <div class="motion-grid">
-              <div v-for="(m, mi) in diagnose.motion" :key="'mo-' + mi" class="sub-card">
-                <div class="sub-title">
-                  <span class="badge">{{ m.topic.id_hex }}</span>
-                  <b>{{ m.topic.name }}</b>
-                  <span class="muted">共 {{ m.total }} 条</span>
-                </div>
-                <table v-if="m.kind === 'odom'" class="mini-table">
-                  <thead>
-                    <tr><th>字段</th><th>首条</th><th>末条</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="(v, k) in m.first" :key="k">
-                      <td><code>{{ k }}</code></td>
-                      <td class="num">{{ formatValue(v) }}</td>
-                      <td class="num">{{ formatValue(m.last[k]) }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-                <table v-else class="mini-table">
-                  <thead>
-                    <tr><th>电机</th><th>实际速度</th><th>目标速度</th><th>受控</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="(mo, i) in m.motors" :key="i">
-                      <td>motor[{{ i }}]</td>
-                      <td class="num">{{ formatValue(mo.actual_velocity) }}</td>
-                      <td class="num">{{ formatValue(mo.target_velocity) }}</td>
-                      <td class="num">{{ formatValue(mo.b_under_ctrl) }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="card-title">各模块运行态 / 错误码</div>
-            <div v-if="!diagnose.modules.length" class="muted">未找到相关主题</div>
-            <div v-else class="table-scroll">
+            <details class="tech-details">
+              <summary>技术信息（版本 / 文件结构）</summary>
+              <div class="card-title top-title">版本信息</div>
               <table class="mini-table">
                 <thead>
-                  <tr><th>Topic</th><th>记录数</th><th>运行态</th><th>错误码</th></tr>
+                  <tr><th>项</th><th>值</th></tr>
                 </thead>
                 <tbody>
-                  <tr v-for="(m, i) in diagnose.modules" :key="i">
-                    <td>
-                      <span class="badge">{{ m.topic.id_hex }}</span>
-                      {{ m.topic.name }}
-                    </td>
-                    <td class="num">{{ m.total }}</td>
-                    <td>
-                      <span v-for="(s, j) in m.states" :key="j" class="chip">
-                        {{ m.state_field }}={{ formatValue(s.value) }} ×{{ s.count }}
-                      </span>
-                    </td>
-                    <td>
-                      <span v-for="(e, j) in m.errors" :key="j" class="chip">
-                        {{ m.error_field }}={{ formatValue(e.value) }} ×{{ e.count }}
-                      </span>
-                    </td>
+                  <tr v-for="[k, v] in metaEntries" :key="k">
+                    <td><code>{{ k }}</code></td>
+                    <td class="wrap">{{ formatMetaValue(v) }}</td>
+                  </tr>
+                  <tr v-if="!metaEntries.length">
+                    <td colspan="2" class="muted">无版本元数据</td>
                   </tr>
                 </tbody>
               </table>
-            </div>
+              <div class="card-title top-title">文件结构</div>
+              <div class="kv-grid">
+                <div><span class="k">$AGV 记录</span><span class="v">{{ info.agv_records }}</span></div>
+                <div><span class="k">数据块</span><span class="v">{{ info.data_chunks }}</span></div>
+                <div><span class="k">数据流</span><span class="v">{{ info.stream_len.toLocaleString() }} B（未用 {{ info.stream_unused }} B）</span></div>
+                <div>
+                  <span class="k">尾部截断</span>
+                  <span class="v">
+                    <span class="chip" :class="{ warn: info.truncated_tail }">{{ info.truncated_tail ? '是' : '否' }}</span>
+                    <span class="chip" :class="{ warn: info.tail_incomplete_record }">尾部残记录：{{ info.tail_incomplete_record ? '是' : '否' }}</span>
+                  </span>
+                </div>
+                <div><span class="k">时间戳范围</span><span class="v mono">{{ info.time_start_ms ?? '—' }} → {{ info.time_end_ms ?? '—' }}</span></div>
+                <div><span class="k">墙钟起点</span><span class="v mono">{{ formatWallStart() }}</span></div>
+              </div>
+            </details>
           </section>
+        </div>
+      </div>
+
+      <!-- 图表分析 -->
+      <div v-show="tab === 'chart'" class="panel">
+        <div class="card analysis-bar">
+          <div class="panel-tools">
+            <n-select
+              v-model:value="chartPreset"
+              size="small"
+              clearable
+              class="chart-preset"
+              placeholder="图表预设"
+              :options="chartGroupOptions"
+              @update:value="onChartPresetChange"
+            />
+            <n-select
+              v-model:value="chartControlPreset"
+              size="small"
+              clearable
+              class="chart-control"
+              placeholder="RCU 控制图表"
+              :options="controlChartOptions"
+              @update:value="onControlChartChange"
+            />
+            <n-select
+              v-model:value="chartFieldKeys"
+              size="small"
+              multiple
+              filterable
+              virtual-scroll
+              clearable
+              max-tag-count="responsive"
+              class="chart-fields"
+              :loading="fieldsLoading"
+              :options="analysisFieldOptions"
+              placeholder="或手动选择多个字段"
+              @update:value="onChartFieldsChange"
+            />
+            <n-button
+              size="small"
+              type="primary"
+              :loading="chartLoading"
+              :disabled="chartMode === 'xy' ? !chartXyGroup : !chartFieldKeys.length"
+              @click="drawChart"
+            >
+              绘制曲线
+            </n-button>
+            <span v-if="chartMode === 'xy' ? chartXySeries.length : chartSeries.length" class="muted">
+              {{ chartSeriesSummary }}
+            </span>
+          </div>
+          <div v-if="hiddenPresetNote" class="chart-hidden-note muted">{{ hiddenPresetNote }}</div>
+        </div>
+        <div v-if="fieldsError" class="diag-state error">
+          <span>{{ fieldsError }}</span>
+          <n-button size="tiny" secondary @click="loadFieldCatalog(true)">重试</n-button>
+        </div>
+        <div v-else-if="chartError" class="diag-state error">
+          <span>{{ chartError }}</span>
+          <n-button size="tiny" secondary @click="drawChart">重试</n-button>
+        </div>
+        <div v-else-if="chartLoading && !chartSeries.length && !chartXySeries.length" class="diag-state">
+          <n-spin size="small" />
+          <span>正在读取曲线数据…</span>
+        </div>
+        <div v-else-if="chartMode === 'xy' && chartXySeries.length" class="card chart-card">
+          <div class="chart-caption">{{ chartXyGroup }} · XY 轨迹</div>
+          <RcdXyChart :series="chartXySeries" :height="430" />
+        </div>
+        <div v-else-if="chartSeries.length" class="card chart-card">
+          <RcdLineChart
+            :series="chartSeries"
+            :wall-start-ms="info?.wall_start_ms ?? null"
+            :height="430"
+          />
+        </div>
+        <div v-else class="placeholder">
+          {{
+            fieldsLoading
+              ? '正在加载字段目录…'
+              : '选择图表预设、RCU 控制图表，或手动选择字段后点击「绘制曲线」'
+          }}
+        </div>
+      </div>
+
+      <!-- 数据浏览（含主题目录） -->
+      <div v-show="tab === 'data'" class="panel">
+        <div class="panel-tools">
+          <div class="seg-pills">
+            <button type="button" :class="{ active: dataView === 'rows' }" @click="dataView = 'rows'">记录数据</button>
+            <button type="button" :class="{ active: dataView === 'topics' }" @click="dataView = 'topics'">
+              主题目录（{{ topics.length }}）
+            </button>
+          </div>
+          <template v-if="dataView === 'rows'">
+            <n-select
+              v-model:value="activeTopicId"
+              class="data-topic-select"
+              size="small"
+              filterable
+              :options="dataTopicOptions"
+              placeholder="选择 topic"
+              @update:value="onSelectTopic"
+            />
+            <n-button size="small" secondary :disabled="activeTopicId == null" @click="exportCsv">
+              导出 CSV
+            </n-button>
+            <label class="ctl">
+              排序
+              <select v-model="rowOrder" class="sel" @change="onOrderChange">
+                <option value="asc">正序（最早在前）</option>
+                <option value="desc">倒序（最新在前）</option>
+              </select>
+            </label>
+            <label class="ctl">
+              <input v-model="showMeaning" type="checkbox" @change="onMeaningChange" />
+              显示中文含义
+            </label>
+            <span v-if="rowTopic" class="muted">
+              共 {{ rowTotal.toLocaleString() }} 条记录 · {{ rowColumnsLabels.length }} 列
+            </span>
+          </template>
+          <template v-else>
+            <n-input
+              v-model:value="topicQuery"
+              size="small"
+              clearable
+              placeholder="搜索 topic 名称 / ID / 字段名 / 中文说明"
+              class="search-input"
+            />
+            <span class="muted">共 {{ filteredTopics.length }} / {{ topics.length }} 个 topic，点击主题名称查看数据</span>
+          </template>
+        </div>
+
+        <template v-if="dataView === 'topics'">
+          <div class="table-wrap">
+            <n-data-table
+              size="small"
+              :columns="topicColumns"
+              :data="filteredTopics"
+              :pagination="topicPagination"
+              :row-key="(row) => row.id"
+              :scroll-x="980"
+              @update:page="onTopicPage"
+              @update:page-size="onTopicPageSize"
+            />
+          </div>
+        </template>
+        <template v-else>
+          <div v-if="activeTopicId == null" class="placeholder">请选择要查看的 topic</div>
+          <template v-else>
+            <div v-if="rowTopic" class="topic-detail">
+              <div class="topic-detail-head">
+                <span class="badge">{{ rowTopic.id_hex }}</span>
+                <b>{{ rowTopic.name }}</b>
+                <span v-if="rowTopic.topic_title" class="muted">{{ rowTopic.topic_title }}</span>
+                <span class="muted">{{ rowTopic.size }} 字节</span>
+                <code>{{ rowTopic.layout }}</code>
+              </div>
+              <div class="field-list">
+                字段：<span v-for="f in rowTopic.fields" :key="f" class="chip">{{ f }}</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <n-data-table
+                remote
+                size="small"
+                :columns="rowColumns"
+                :data="rowData"
+                :loading="rowsLoading"
+                :pagination="rowPagination"
+                :row-key="(row) => row.__key"
+                :scroll-x="rowScrollX"
+                :max-height="620"
+                @update:page="onRowPage"
+                @update:page-size="onRowPageSize"
+              />
+            </div>
+          </template>
+        </template>
+      </div>
+
+      <!-- 高级分析 -->
+      <div v-show="tab === 'analysis'" class="panel">
+        <div class="card analysis-bar">
+          <div class="panel-tools">
+            <n-select
+              v-model:value="anPreset"
+              size="small"
+              clearable
+              class="an-preset"
+              placeholder="检测预设（可选）"
+              :options="analysisPresetOptions"
+              @update:value="onPresetChange"
+            />
+            <n-select
+              v-model:value="anFieldKey"
+              size="small"
+              filterable
+              virtual-scroll
+              class="an-field"
+              :loading="fieldsLoading"
+              :options="analysisFieldOptions"
+              placeholder="选择分析字段（支持中文说明搜索）"
+              @update:value="onFieldChange"
+            />
+          </div>
+          <div class="panel-tools">
+            <n-select
+              v-model:value="anFunc"
+              size="small"
+              class="an-func"
+              :options="AN_FUNC_OPTIONS"
+              @update:value="onFuncChange"
+            />
+            <template v-if="anFunc !== '数据统计'">
+              <span class="muted">阈值</span>
+              <n-input-number
+                v-model:value="anThreshold"
+                size="small"
+                :min="0"
+                :step="100"
+                class="an-num"
+              />
+            </template>
+            <template v-if="anFunc === '积分过流'">
+              <span class="muted">采样间隔 (s)</span>
+              <n-input-number
+                v-model:value="anInterval"
+                size="small"
+                :min="0.001"
+                :step="0.01"
+                class="an-num"
+              />
+            </template>
+            <n-button
+              size="small"
+              type="primary"
+              :loading="analysisLoading"
+              :disabled="!anFieldKey"
+              @click="runAnalysis"
+            >
+              开始分析
+            </n-button>
+            <span v-if="analysisFieldTip" class="muted">{{ analysisFieldTip }}</span>
+          </div>
+        </div>
+        <div v-if="fieldsError" class="diag-state error">
+          <span>{{ fieldsError }}</span>
+          <n-button size="tiny" secondary @click="loadFieldCatalog(true)">重试</n-button>
+        </div>
+        <div v-else-if="analysisError" class="diag-state error">
+          <span>{{ analysisError }}</span>
+        </div>
+        <div v-else-if="analysis" class="card analysis-result">
+          <div class="analysis-headline" :class="{ warn: analysisHeadline.warn }">
+            {{ analysisHeadline.title }}
+          </div>
+          <div class="analysis-detail">{{ analysisHeadline.detail }}</div>
+          <div v-if="analysisHeadline.first" class="analysis-first">首次：{{ analysisHeadline.first }}</div>
+          <div v-if="analysisHeadline.peak" class="analysis-first">峰值：{{ analysisHeadline.peak }}</div>
+          <div class="ov-actions">
+            <n-button size="small" secondary type="primary" @click="viewAnalysisFieldInChart">
+              在图表中查看该字段
+            </n-button>
+          </div>
+          <details class="tech-details">
+            <summary>详细数据</summary>
+            <div class="kv-grid">
+              <div><span class="k">字段说明</span><span class="v">{{ analysis.field.tip || analysis.field.title }}</span></div>
+              <div><span class="k">宽表列名</span><span class="v mono">{{ analysis.field.title }}</span></div>
+              <div>
+                <span class="k">Topic</span>
+                <span class="v">{{ analysis.field.topic_name }} · <span class="badge">{{ analysis.field.topic_id_hex }}</span> · {{ analysis.field.label }}</span>
+              </div>
+              <div><span class="k">采样点数</span><span class="v">{{ analysis.field.count.toLocaleString() }}</span></div>
+            </div>
+            <div class="stat-grid analysis-stats">
+              <div class="stat-card"><div class="stat-label">样本数</div><div class="stat-value">{{ analysis.stats.count.toLocaleString() }}</div></div>
+              <div class="stat-card"><div class="stat-label">总和</div><div class="stat-value mono">{{ formatValue(analysis.stats.total) }}</div></div>
+              <div class="stat-card"><div class="stat-label">最小值</div><div class="stat-value mono">{{ formatValue(analysis.stats.minimum) }}</div></div>
+              <div class="stat-card"><div class="stat-label">最大值</div><div class="stat-value mono">{{ formatValue(analysis.stats.maximum) }}</div></div>
+              <div class="stat-card"><div class="stat-label">平均值</div><div class="stat-value mono">{{ formatValue(analysis.stats.average) }}</div></div>
+            </div>
+          </details>
+        </div>
+        <div v-else class="placeholder">
+          {{ fieldsLoading ? '正在加载字段目录…' : '选择检测预设或字段后点击「开始分析」' }}
         </div>
       </div>
     </template>
@@ -480,7 +655,17 @@
 
 <script setup>
 import axios from 'axios'
-import { NButton, NDataTable, NInput, NPopconfirm, NSelect, NSpin, useMessage } from 'naive-ui'
+import {
+  NButton,
+  NDataTable,
+  NInput,
+  NInputNumber,
+  NPopconfirm,
+  NSelect,
+  NSpin,
+  NTag,
+  useMessage,
+} from 'naive-ui'
 import { computed, h, onMounted, ref, watch } from 'vue'
 import {
   deleteRcdFile,
@@ -489,13 +674,29 @@ import {
   rcdFilesLoading,
   uploadRcdFile,
 } from '@/composables/rcdFiles'
+import RcdLineChart from '@/components/RcdLineChart.vue'
+import RcdTimeline from '@/components/RcdTimeline.vue'
+import RcdXyChart from '@/components/RcdXyChart.vue'
 import { formatBytes } from '@/composables/hkMapCanvas'
 
 const TABS = [
+  { key: 'timeline', label: '状态时间线' },
   { key: 'overview', label: '概览' },
-  { key: 'topics', label: '主题列表' },
+  { key: 'chart', label: '图表分析' },
   { key: 'data', label: '数据浏览' },
-  { key: 'diagnose', label: '诊断摘要' },
+  { key: 'analysis', label: '高级分析' },
+]
+
+const TL_LEVEL_FILTERS = [
+  { label: '全部', value: 'all' },
+  { label: '仅告警/错误', value: 'alert' },
+  { label: '仅告警', value: 'alarm' },
+  { label: '仅错误', value: 'error' },
+]
+const AN_FUNC_OPTIONS = [
+  { label: '数据统计', value: '数据统计' },
+  { label: '过载检测', value: '过载检测' },
+  { label: '积分过流', value: '积分过流' },
 ]
 
 const message = useMessage()
@@ -507,7 +708,7 @@ const draggingOver = ref(false)
 const fileInput = ref(null)
 const filesLoading = rcdFilesLoading
 
-const tab = ref('overview')
+const tab = ref('timeline')
 const info = ref(null)
 const infoLoading = ref(false)
 const infoError = ref('')
@@ -515,24 +716,86 @@ const topics = ref([])
 const topicQuery = ref('')
 const topicPage = ref(1)
 const topicPageSize = ref(15)
+const dataView = ref('rows')
 
 const activeTopicId = ref(null)
 const rowOrder = ref('asc')
 const rowTopic = ref(null)
 const rowColumnsLabels = ref([])
+const rowColumnInfo = ref([])
+const showMeaning = ref(true)
 const rowData = ref([])
 const rowTotal = ref(0)
 const rowPage = ref(1)
 const rowPageSize = ref(50)
 const rowsLoading = ref(false)
 
-const diagnose = ref(null)
-const diagnoseLoading = ref(false)
-const diagnoseError = ref('')
+const emptyTimeline = () => ({
+  lanes: [],
+  alerts: [],
+  alert_groups: [],
+  modules: [],
+  alert_summary: { total: 0, error: 0, alarm: 0 },
+  duration: 0,
+  lanes_total: 0,
+  alerts_total: 0,
+  alert_groups_total: 0,
+  all_total: 0,
+  levels: [],
+})
+const tlLevelFilter = ref('all')
+const tlModule = ref(null)
+const tlKeyword = ref('')
+const timelineData = ref(emptyTimeline())
+const timelineLoading = ref(false)
+const timelineError = ref('')
+const timelineLoaded = ref(false)
+const tlOnlyAlertLanes = ref(false)
+const tlShowAllLanes = ref(false)
+const tlLaneLimit = 24
+const tlFocus = ref(null)
+const tlSelected = ref(null)
+let timelineLoadedId = null
+let timelineKeywordTimer = null
+
+const catalog = ref({
+  fields: [],
+  modules: [],
+  presets: [],
+  chart_groups: [],
+  control_charts: [],
+})
+const catalogLoadedId = ref(null)
+const fieldsLoading = ref(false)
+const fieldsError = ref('')
+const chartPreset = ref(null)
+const chartControlPreset = ref(null)
+const chartControlMeta = ref({})
+const chartFieldKeys = ref([])
+const chartAxisMap = ref({})
+const chartSeries = ref([])
+const chartMode = ref('fields')
+const chartXyGroup = ref(null)
+const chartXySeries = ref([])
+const chartLoading = ref(false)
+const chartError = ref('')
+let chartDrawTimer = null
+
+const anPreset = ref(null)
+const anFieldKey = ref(null)
+const anFunc = ref('数据统计')
+const anThreshold = ref(2000)
+const anInterval = ref(0.01)
+const analysis = ref(null)
+const analysisLoading = ref(false)
+const analysisError = ref('')
 
 let infoToken = 0
 let rowsToken = 0
-let diagnoseToken = 0
+let timelineToken = 0
+let fieldsToken = 0
+let analysisToken = 0
+let chartToken = 0
 
 const fileOptions = computed(() =>
   rcdFiles.value.map((f) => ({
@@ -550,11 +813,32 @@ const metaEntries = computed(() => {
 
 const topTopics = computed(() => topics.value.slice(0, 10))
 
+const fieldMappingSummary = computed(() => {
+  let labeled = 0
+  let mapped = 0
+  let total = 0
+  let events = 0
+  for (const t of topics.value) {
+    const fi = t.field_info || []
+    total += fi.length
+    for (const f of fi) {
+      if (f.tip) labeled++
+      if (f.mapped) mapped++
+      if (f.event) events++
+    }
+  }
+  if (!total) return '—'
+  return `${labeled} / ${total} 个字段有中文说明（RCU 映射 ${mapped} 个），${events} 个进入时间线`
+})
+
 const filteredTopics = computed(() => {
   const q = topicQuery.value.trim().toLowerCase()
   if (!q) return topics.value
   return topics.value.filter((t) => {
-    const hay = `${t.name} ${t.id_hex} ${t.layout} ${t.fields.join(',')} ${t.labels.join(',')}`.toLowerCase()
+    const fi = (t.field_info || [])
+      .map((f) => `${f.label} ${f.title || ''} ${f.tip || ''} ${f.module || ''}`)
+      .join(' ')
+    const hay = `${t.name} ${t.topic_title || ''} ${t.id_hex} ${t.layout} ${t.fields.join(',')} ${t.labels.join(',')} ${fi}`.toLowerCase()
     return hay.includes(q)
   })
 })
@@ -569,7 +853,7 @@ const topicPagination = computed(() => ({
 
 const dataTopicOptions = computed(() =>
   topics.value.map((t) => ({
-    label: `${t.id_hex}  ${t.name}  (${t.count})`,
+    label: `${t.id_hex}  ${t.name}${t.topic_title ? ` · ${t.topic_title}` : ''}  (${t.count})`,
     value: t.id,
   })),
 )
@@ -600,17 +884,20 @@ const topicColumns = computed(() => [
   {
     title: '名称',
     key: 'name',
-    width: 190,
+    width: 220,
     ellipsis: { tooltip: true },
     render: (row) =>
-      h(
-        'span',
-        {
-          class: 'topic-link',
-          onClick: () => openTopic(row),
-        },
-        row.name,
-      ),
+      h('div', { class: 'topic-name-cell' }, [
+        h(
+          'span',
+          {
+            class: 'topic-link',
+            onClick: () => openTopic(row),
+          },
+          row.name,
+        ),
+        row.topic_title ? h('div', { class: 'topic-title-sub' }, row.topic_title) : null,
+      ]),
   },
   {
     title: '记录数',
@@ -639,6 +926,26 @@ const topicColumns = computed(() => [
     render: (row) => row.fields.join(', '),
   },
   {
+    title: '字段说明',
+    key: 'labeled_count',
+    width: 104,
+    render: (row) => {
+      const total = (row.field_info || []).length
+      const n = row.labeled_count ?? row.mapped_count ?? 0
+      if (!n) return h('span', { class: 'muted' }, '—')
+      return h(
+        NTag,
+        {
+          size: 'tiny',
+          type: 'success',
+          bordered: false,
+          title: `中文说明 ${n}/${total}，其中 RCU 分析映射 ${row.mapped_count || 0} 个`,
+        },
+        { default: () => `${n}/${total}` },
+      )
+    },
+  },
+  {
     title: '',
     key: 'action',
     width: 86,
@@ -665,15 +972,274 @@ const rowColumns = computed(() => {
     cols.push({ title: '墙钟', key: '__wall', width: 108, fixed: 'left' })
   }
   rowColumnsLabels.value.forEach((label, i) => {
+    const ci = rowColumnInfo.value[i]
+    const tip = ci?.tip || ''
     cols.push({
-      title: label,
+      title: () =>
+        h('div', { class: 'col-head', title: ci?.title || label }, [
+          h('div', { class: 'col-tip' }, tip || label),
+          tip ? h('div', { class: 'col-label' }, label) : null,
+        ]),
       key: 'c' + i,
-      minWidth: Math.max(96, Math.min(240, label.length * 9)),
-      ellipsis: { tooltip: true },
+      minWidth: Math.max(104, Math.min(240, (tip || label).length * 11)),
+      render: (row) => {
+        const raw = row['c' + i]
+        const tr = row.__tr && row.__tr[i]
+        if (showMeaning.value && tr) {
+          return h('div', { class: 'cell-tr' }, [
+            h('div', { class: 'cell-tr-main' }, tr),
+            raw !== tr ? h('div', { class: 'cell-tr-raw' }, raw) : null,
+          ])
+        }
+        return raw
+      },
     })
   })
   return cols
 })
+
+const timelineModuleOptions = computed(() =>
+  (timelineData.value.modules || []).map((m) => ({
+    label: `${m.module}${m.alerts ? `（${m.alerts} 条告警）` : ''}`,
+    value: m.module,
+  })),
+)
+
+const timelineDuration = computed(() => {
+  const d = Number(timelineData.value.duration)
+  return Number.isFinite(d) && d > 0 ? d : Number(info.value?.duration) || 0
+})
+
+const timelineSummary = computed(() => {
+  const groups = timelineData.value.alert_groups || []
+  let errorGroups = 0
+  let alarmGroups = 0
+  let errorCount = 0
+  let alarmCount = 0
+  for (const g of groups) {
+    if (g.level === 'error') {
+      errorGroups++
+      errorCount += g.count || 0
+    } else if (g.level === 'alarm') {
+      alarmGroups++
+      alarmCount += g.count || 0
+    }
+  }
+  return { groups: groups.length, errorGroups, alarmGroups, errorCount, alarmCount }
+})
+
+const filteredAlertGroups = computed(() => {
+  const groups = timelineData.value.alert_groups || []
+  const f = tlLevelFilter.value
+  if (f === 'all' || f === 'alert') return groups
+  return groups.filter((g) => g.level === f)
+})
+
+const visibleTimelineLanes = computed(() => {
+  const lanes = timelineData.value.lanes || []
+  const f = tlLevelFilter.value
+  const onlyAlert = tlOnlyAlertLanes.value
+  return lanes.filter((lane) => {
+    if (onlyAlert && !lane.has_alert) return false
+    if (f === 'all') return true
+    if (f === 'alert') return lane.has_alert
+    return (lane.segments || []).some((seg) => seg.level === f)
+  })
+})
+
+const displayTimelineLanes = computed(() => {
+  const list = visibleTimelineLanes.value
+  if (tlShowAllLanes.value || list.length <= tlLaneLimit) return list
+  return list.slice(0, tlLaneLimit)
+})
+
+const analysisField = computed(() => {
+  const key = anFieldKey.value
+  if (!key) return null
+  const pos = String(key).indexOf(':')
+  if (pos < 0) return null
+  const tid = Number(key.slice(0, pos))
+  const label = key.slice(pos + 1)
+  return catalog.value.fields.find((f) => f.topic_id === tid && f.label === label) || null
+})
+
+const analysisFieldTip = computed(() => analysisField.value?.tip || '')
+
+const analysisHeadline = computed(() => {
+  const a = analysis.value
+  if (!a) return { title: '', detail: '', first: '', peak: '', warn: false }
+  const f = a.field || {}
+  const name = f.tip || f.title || '所选字段'
+  const stats = a.stats || {}
+  const func = a.func_norm
+  const fmt = (v) => (v == null ? '—' : formatValue(v))
+  if (func === 'over') {
+    const r = a.result || {}
+    if ((r.count || 0) > 0) {
+      return {
+        title: `检测到 ${r.count} 个采样超过阈值 ${fmt(r.threshold)}`,
+        detail: `${name} 共 ${Number(stats.count || 0).toLocaleString()} 个采样，最大值 ${fmt(stats.maximum)}，平均 ${fmt(stats.average)}`,
+        first: r.first
+          ? `${fmtRelTime(r.first.t)}（${fmtWallOffset(r.first.t) || '墙钟未知'}），值 ${fmt(r.first.value)}`
+          : '',
+        peak: r.max ? `${fmtRelTime(r.max.t)}，值 ${fmt(r.max.value)}` : '',
+        warn: true,
+      }
+    }
+    return {
+      title: `未检测到超过阈值 ${fmt(r.threshold)} 的采样`,
+      detail: `${name} 共 ${Number(stats.count || 0).toLocaleString()} 个采样，最大值 ${fmt(stats.maximum)}，平均 ${fmt(stats.average)}`,
+      first: '',
+      peak: '',
+      warn: false,
+    }
+  }
+  if (func === 'integral') {
+    const r = a.result || {}
+    if (r.first) {
+      return {
+        title: `累计积分 ${fmt(r.integral_total)}，首次越限阈值 ${fmt(r.threshold)}`,
+        detail: `${name} 采样间隔 ${r.sample_interval} s，共 ${Number(stats.count || 0).toLocaleString()} 个采样`,
+        first: `${fmtRelTime(r.first.t)}（${fmtWallOffset(r.first.t) || '墙钟未知'}），值 ${fmt(r.first.value)}，积分 ${fmt(r.first.integral)}`,
+        peak: '',
+        warn: true,
+      }
+    }
+    return {
+      title: `未检测到积分越限（阈值 ${fmt(r.threshold)}，累计积分 ${fmt(r.integral_total)}）`,
+      detail: `${name} 采样间隔 ${r.sample_interval} s，共 ${Number(stats.count || 0).toLocaleString()} 个采样`,
+      first: '',
+      peak: '',
+      warn: false,
+    }
+  }
+  return {
+    title: `${name}：共 ${Number(stats.count || 0).toLocaleString()} 个采样`,
+    detail: `数值范围 ${fmt(stats.minimum)} ~ ${fmt(stats.maximum)}，平均 ${fmt(stats.average)}，总和 ${fmt(stats.total)}`,
+    first: '',
+    peak: '',
+    warn: false,
+  }
+})
+
+const analysisFieldOptions = computed(() =>
+  catalog.value.fields.map((f) => ({
+    value: `${f.topic_id}:${f.label}`,
+    label: `${f.tip || f.title}  ·  ${f.title}`,
+  })),
+)
+
+const analysisPresetOptions = computed(() =>
+  catalog.value.presets
+    .filter((p) => p.available)
+    .map((p) => ({ label: p.name, value: p.name })),
+)
+
+const availableChartGroups = computed(() =>
+  (catalog.value.chart_groups || []).filter((g) => g.available),
+)
+const availableControlCharts = computed(() =>
+  (catalog.value.control_charts || []).filter((g) => g.available && !g.empty),
+)
+const chartGroupOptions = computed(() =>
+  availableChartGroups.value.map((g) => ({
+    label: g.missing && g.missing.length ? `${g.name}（部分字段缺失）` : g.name,
+    value: g.name,
+  })),
+)
+const controlChartOptions = computed(() =>
+  availableControlCharts.value.map((g) => ({
+    label: g.xy ? `${g.name} · XY 轨迹` : g.name,
+    value: g.name,
+  })),
+)
+const hiddenPresetNote = computed(() => {
+  const hiddenGroups = (catalog.value.chart_groups || []).filter((g) => !g.available).length
+  const hiddenControl = (catalog.value.control_charts || []).filter(
+    (g) => !g.available || g.empty,
+  ).length
+  const total = hiddenGroups + hiddenControl
+  return total ? `已隐藏 ${total} 个当前日志不适用的图表预设` : ''
+})
+const chartSeriesSummary = computed(() => {
+  if (chartMode.value === 'xy') {
+    const list = chartXySeries.value
+    const shown = list.reduce((n, s) => n + (s.points?.length || 0), 0)
+    return `${list.length} 条轨迹 · 共 ${shown.toLocaleString()} 点`
+  }
+  const list = chartSeries.value
+  const shown = list.reduce((n, s) => n + (s.points?.length || 0), 0)
+  const raw = list.reduce((n, s) => n + (s.total || 0), 0)
+  return `${list.length} 条曲线 · 显示 ${shown.toLocaleString()} 点${
+    raw > shown ? `（原始 ${raw.toLocaleString()} 点，已降采样）` : ''
+  }`
+})
+
+function fmtDuration(sec) {
+  const v = Number(sec) || 0
+  if (v < 1) return `${Math.round(v * 1000)} ms`
+  if (v < 60) return `${v.toFixed(v < 10 ? 2 : 1)} s`
+  const m = Math.floor(v / 60)
+  const r = v - m * 60
+  if (m < 60) return `${m} 分 ${r.toFixed(0)} 秒`
+  const h = Math.floor(m / 60)
+  return `${h} 小时 ${m % 60} 分`
+}
+
+function fmtRelTime(t) {
+  if (t == null || !Number.isFinite(Number(t))) return '—'
+  const v = Math.max(0, Number(t))
+  if (v < 60) return `+${v.toFixed(v < 10 ? 2 : 1)}s`
+  const m = Math.floor(v / 60)
+  const sec = v - m * 60
+  return `+${m}:${sec.toFixed(0).padStart(2, '0')}`
+}
+
+function alertGroupKey(g) {
+  return `${g.lane_key}|${g.level}|${g.text}`
+}
+
+function focusAlertGroup(g, occurrence) {
+  const occ =
+    occurrence ||
+    (g.occurrences && g.occurrences[0]) || { t: g.first_t, end: g.last_end || g.first_t }
+  tlLevelFilter.value = 'all'
+  tlOnlyAlertLanes.value = false
+  tlShowAllLanes.value = true
+  tlFocus.value = {
+    key: alertGroupKey(g),
+    lane_key: g.lane_key,
+    start: occ.t,
+    end: occ.end != null ? occ.end : occ.t,
+  }
+  tlSelected.value = null
+}
+
+function focusAlertOccurrence(g, o) {
+  focusAlertGroup(g, o)
+}
+
+function jumpToAlert(g) {
+  tab.value = 'timeline'
+  focusAlertGroup(g)
+}
+
+function onTimelineLevelFilter(value) {
+  tlLevelFilter.value = value
+  tlFocus.value = null
+  tlSelected.value = null
+}
+
+function onTimelineSelect({ lane, seg }) {
+  tlFocus.value = { lane_key: lane.key, start: seg.start, end: seg.end }
+  tlSelected.value = {
+    lane,
+    seg,
+    lane_key: lane.key,
+    start: seg.start,
+    end: seg.end,
+  }
+}
 
 function formatValue(v) {
   if (v === null || v === undefined) return ''
@@ -719,7 +1285,16 @@ function formatWallStart() {
 
 function setTab(key) {
   tab.value = key
-  if (key === 'diagnose') loadDiagnose()
+  if (key === 'timeline') {
+    if (timelineLoaded.value || timelineLoading.value) return
+    loadTimeline(true)
+  } else if (key === 'analysis') {
+    loadFieldCatalog()
+  } else if (key === 'chart') {
+    loadFieldCatalog().then((ok) => {
+      if (ok && tab.value === 'chart') autoSelectChartPreset()
+    })
+  }
 }
 
 function pickFile() {
@@ -798,24 +1373,75 @@ async function removeCurrent() {
 function resetDetail() {
   infoToken++
   rowsToken++
-  diagnoseToken++
+  timelineToken++
+  fieldsToken++
+  analysisToken++
+  chartToken++
+  if (timelineKeywordTimer) {
+    clearTimeout(timelineKeywordTimer)
+    timelineKeywordTimer = null
+  }
+  if (chartDrawTimer) {
+    clearTimeout(chartDrawTimer)
+    chartDrawTimer = null
+  }
   info.value = null
   infoError.value = ''
   infoLoading.value = false
   topics.value = []
   topicQuery.value = ''
   topicPage.value = 1
+  dataView.value = 'rows'
   activeTopicId.value = null
   rowOrder.value = 'asc'
   rowTopic.value = null
   rowColumnsLabels.value = []
+  rowColumnInfo.value = []
   rowData.value = []
   rowTotal.value = 0
   rowPage.value = 1
   rowsLoading.value = false
-  diagnose.value = null
-  diagnoseError.value = ''
-  diagnoseLoading.value = false
+  tlLevelFilter.value = 'all'
+  tlModule.value = null
+  tlKeyword.value = ''
+  timelineData.value = emptyTimeline()
+  timelineLoaded.value = false
+  timelineLoading.value = false
+  timelineError.value = ''
+  tlOnlyAlertLanes.value = false
+  tlShowAllLanes.value = false
+  tlFocus.value = null
+  tlSelected.value = null
+  timelineLoadedId = null
+  catalog.value = {
+    fields: [],
+    modules: [],
+    presets: [],
+    chart_groups: [],
+    control_charts: [],
+  }
+  catalogLoadedId.value = null
+  fieldsLoading.value = false
+  fieldsError.value = ''
+  chartPreset.value = null
+  chartControlPreset.value = null
+  chartControlMeta.value = {}
+  chartFieldKeys.value = []
+  chartAxisMap.value = {}
+  chartSeries.value = []
+  chartMode.value = 'fields'
+  chartXyGroup.value = null
+  chartXySeries.value = []
+  chartLoading.value = false
+  chartError.value = ''
+  anPreset.value = null
+  anFieldKey.value = null
+  anFunc.value = '数据统计'
+  anThreshold.value = 2000
+  anInterval.value = 0.01
+  analysis.value = null
+  analysisLoading.value = false
+  analysisError.value = ''
 }
 
 async function loadCurrent(id) {
@@ -836,7 +1462,15 @@ async function loadCurrent(id) {
       activeTopicId.value = topics.value[0].id
       loadRows()
     }
-    if (tab.value === 'diagnose') loadDiagnose()
+    if (tab.value === 'timeline') loadTimeline(true)
+    else if (tab.value === 'analysis') loadFieldCatalog(true)
+    else if (tab.value === 'chart') {
+      loadFieldCatalog(true).then((ok) => {
+        if (ok && tab.value === 'chart') autoSelectChartPreset()
+      })
+    } else if (tab.value === 'overview') {
+      loadTimeline(true)
+    }
   } catch (e) {
     if (token !== infoToken) return
     infoError.value = e.response?.data?.detail || `加载失败：${e.message}`
@@ -846,6 +1480,7 @@ async function loadCurrent(id) {
 
 function openTopic(topic) {
   activeTopicId.value = topic.id
+  dataView.value = 'rows'
   tab.value = 'data'
   rowPage.value = 1
   loadRows()
@@ -859,6 +1494,10 @@ function onSelectTopic() {
 function onOrderChange() {
   rowPage.value = 1
   loadRows()
+}
+
+function onMeaningChange() {
+  if (tab.value === 'data') loadRows()
 }
 
 function onRowPage(page) {
@@ -892,6 +1531,7 @@ async function loadRows() {
     rowData.value = []
     rowTotal.value = 0
     rowTopic.value = null
+    rowColumnInfo.value = []
     return
   }
   const token = ++rowsToken
@@ -904,12 +1544,14 @@ async function loadRows() {
           offset: (rowPage.value - 1) * rowPageSize.value,
           limit: rowPageSize.value,
           order: rowOrder.value,
+          translate: showMeaning.value,
         },
       },
     )
     if (token !== rowsToken) return
     rowTopic.value = data.topic
     rowColumnsLabels.value = data.columns || []
+    rowColumnInfo.value = data.column_info || data.topic?.field_info || []
     rowTotal.value = data.total || 0
     const hasWall = info.value?.wall_start_ms != null
     rowData.value = (data.rows || []).map((r, idx) => {
@@ -918,6 +1560,7 @@ async function loadRows() {
         __index: r.index,
         __t: r.t == null ? '' : r.t.toFixed(3),
         __wall: hasWall && r.t != null ? fmtWallOffset(r.t) : '',
+        __tr: r.translated || [],
       }
       ;(r.values || []).forEach((v, i) => {
         obj['c' + i] = formatValue(v)
@@ -946,28 +1589,431 @@ function exportCsv() {
   a.remove()
 }
 
-async function loadDiagnose(force = false) {
+function onTimelineFilterChange() {
+  tlFocus.value = null
+  tlSelected.value = null
+  loadTimeline(true)
+}
+
+async function loadTimeline(force = false) {
   const id = currentId.value
-  if (!id) return
-  if (!force && (diagnose.value || diagnoseLoading.value)) return
-  const token = ++diagnoseToken
-  diagnoseLoading.value = true
-  diagnoseError.value = ''
+  if (!id) {
+    timelineData.value = emptyTimeline()
+    timelineLoaded.value = false
+    return
+  }
+  if (!force && timelineLoadedId === id && timelineLoaded.value) return
+  const token = ++timelineToken
+  timelineLoading.value = true
+  timelineError.value = ''
   try {
-    const { data } = await axios.get(`/rcd/${encodeURIComponent(id)}/diagnose`, { timeout: 0 })
-    if (token !== diagnoseToken) return
-    diagnose.value = data
+    const params = {}
+    if (tlModule.value) params.module = tlModule.value
+    const kw = tlKeyword.value.trim()
+    if (kw) params.keyword = kw
+    const { data } = await axios.get(`/rcd/${encodeURIComponent(id)}/timeline`, {
+      params,
+      timeout: 0,
+    })
+    if (token !== timelineToken) return
+    timelineData.value = {
+      lanes: data.lanes || [],
+      alerts: data.alerts || [],
+      alert_groups: data.alert_groups || [],
+      modules: data.modules || [],
+      alert_summary: data.alert_summary || { total: 0, error: 0, alarm: 0 },
+      duration: data.duration || 0,
+      lanes_total: data.lanes_total || 0,
+      alerts_total: data.alerts_total || 0,
+      alert_groups_total: data.alert_groups_total || 0,
+      all_total: data.all_total || 0,
+      levels: data.levels || [],
+    }
+    timelineLoaded.value = true
+    timelineLoadedId = id
+    tlFocus.value = null
+    tlSelected.value = null
   } catch (e) {
-    if (token !== diagnoseToken) return
-    diagnoseError.value = e.response?.data?.detail || `分析失败：${e.message}`
+    if (token !== timelineToken) return
+    timelineError.value = e.response?.data?.detail || `加载时间线失败：${e.message}`
+    timelineData.value = emptyTimeline()
+    timelineLoaded.value = false
   } finally {
-    if (token === diagnoseToken) diagnoseLoading.value = false
+    if (token === timelineToken) timelineLoading.value = false
   }
 }
 
-function retryDiagnose() {
-  diagnose.value = null
-  loadDiagnose(true)
+function openTimelineTopic(row) {
+  if (row.topic_id == null) return
+  activeTopicId.value = row.topic_id
+  dataView.value = 'rows'
+  tab.value = 'data'
+  rowPage.value = 1
+  loadRows()
+}
+
+watch(tlKeyword, () => {
+  if (tab.value !== 'timeline') return
+  if (timelineKeywordTimer) clearTimeout(timelineKeywordTimer)
+  timelineKeywordTimer = setTimeout(() => {
+    timelineKeywordTimer = null
+    loadTimeline(true)
+  }, 250)
+})
+
+async function loadFieldCatalog(force = false) {
+  const id = currentId.value
+  if (!id) return false
+  if (!force && catalogLoadedId.value === id) return true
+  const token = ++fieldsToken
+  fieldsLoading.value = true
+  fieldsError.value = ''
+  try {
+    const { data } = await axios.get(`/rcd/${encodeURIComponent(id)}/fields`, {
+      params: { numeric_only: true },
+      timeout: 0,
+    })
+    if (token !== fieldsToken) return false
+    catalog.value = {
+      fields: data.fields || [],
+      modules: data.modules || [],
+      presets: data.presets || [],
+      chart_groups: data.chart_groups || [],
+      control_charts: data.control_charts || [],
+    }
+    catalogLoadedId.value = id
+    return true
+  } catch (e) {
+    if (token !== fieldsToken) return false
+    fieldsError.value = e.response?.data?.detail || `加载字段目录失败：${e.message}`
+    return false
+  } finally {
+    if (token === fieldsToken) fieldsLoading.value = false
+  }
+}
+
+function autoSelectChartPreset() {
+  if (chartFieldKeys.value.length || chartXyGroup.value || chartControlPreset.value) return
+  const groups = availableChartGroups.value
+  if (groups.length) {
+    const preferred =
+      groups.find((g) => g.name.includes('ctu伸缩状态')) ||
+      groups.find((g) => g.name.includes('ctu举升状态')) ||
+      groups.find((g) => !g.missing || !g.missing.length) ||
+      groups[0]
+    if (preferred) onChartPresetChange(preferred.name)
+    return
+  }
+  const control = availableControlCharts.value.find((g) => !g.xy)
+  if (control) onControlChartChange(control.name)
+}
+
+function onChartPresetChange(name) {
+  chartPreset.value = name || null
+  if (!name) return
+  chartControlPreset.value = null
+  chartControlMeta.value = {}
+  chartXyGroup.value = null
+  chartXySeries.value = []
+  chartMode.value = 'fields'
+  const group = (catalog.value.chart_groups || []).find((g) => g.name === name)
+  if (!group || !group.available) {
+    message.warning('该图表预设字段在当前日志中不存在')
+    return
+  }
+  const hideTitles = new Set(
+    (group.hide || []).filter((x) => x.available).map((x) => x.title),
+  )
+  const keys = []
+  const axes = {}
+  const addGroup = (items, axis) => {
+    for (const item of items || []) {
+      if (!item.available || hideTitles.has(item.title)) continue
+      const key = `${item.topic_id}:${item.label}`
+      if (axes[key]) continue
+      keys.push(key)
+      axes[key] = axis
+    }
+  }
+  addGroup(group.major, 'left')
+  addGroup(group.vice, 'right')
+  chartFieldKeys.value = keys
+  chartAxisMap.value = axes
+  chartError.value = ''
+  if (keys.length) drawChart()
+  else message.warning('该图表预设在当前日志中没有可用字段')
+}
+
+function onControlChartChange(name) {
+  chartControlPreset.value = name || null
+  if (!name) {
+    chartControlMeta.value = {}
+    return
+  }
+  const group = (catalog.value.control_charts || []).find((g) => g.name === name)
+  if (!group || !group.available) {
+    message.warning('该控制图表在当前日志中不可用')
+    return
+  }
+  chartPreset.value = null
+  chartError.value = ''
+  if (group.xy) {
+    chartMode.value = 'xy'
+    chartXyGroup.value = name
+    chartFieldKeys.value = []
+    chartAxisMap.value = {}
+    chartControlMeta.value = {}
+    chartSeries.value = []
+    chartXySeries.value = []
+    drawChart()
+    return
+  }
+  chartMode.value = 'fields'
+  chartXyGroup.value = null
+  chartXySeries.value = []
+  const keys = []
+  const axes = {}
+  const meta = {}
+  const fallbackUnit =
+    (group.series || []).map((s) => s.unitY).find((u) => !!u) || ''
+  for (const s of group.series || []) {
+    if (!s.available || s.topic_id == null || s.label == null) continue
+    const key = `${s.topic_id}:${s.label}`
+    if (meta[key]) continue
+    keys.push(key)
+    axes[key] = 'left'
+    meta[key] = {
+      scale: Number.isFinite(Number(s.zoomY)) ? Number(s.zoomY) : 1,
+      offset: Number.isFinite(Number(s.translationY)) ? Number(s.translationY) : 0,
+      name: s.meaningY || s.tip || s.title,
+      unit: s.unitY || fallbackUnit,
+      lineWidth: Math.max(1, Math.min(3, Number(s.penWidth) || 1.5)),
+    }
+  }
+  chartFieldKeys.value = keys
+  chartAxisMap.value = axes
+  chartControlMeta.value = meta
+  if (keys.length) drawChart()
+  else message.warning('该控制图表在当前日志中没有可用曲线')
+}
+
+function onChartFieldsChange(keys) {
+  chartPreset.value = null
+  chartControlPreset.value = null
+  chartControlMeta.value = {}
+  chartMode.value = 'fields'
+  chartXyGroup.value = null
+  chartXySeries.value = []
+  const axes = {}
+  for (const key of keys || []) axes[key] = 'left'
+  chartAxisMap.value = axes
+  chartError.value = ''
+  if (chartDrawTimer) clearTimeout(chartDrawTimer)
+  chartDrawTimer = setTimeout(() => {
+    chartDrawTimer = null
+    drawChart()
+  }, 250)
+}
+
+async function drawChart() {
+  const id = currentId.value
+  if (!id) return
+  if (chartMode.value === 'xy') {
+    const group = (catalog.value.control_charts || []).find(
+      (g) => g.name === chartXyGroup.value,
+    )
+    const pairs = []
+    for (const s of group?.series || []) {
+      if (
+        !s.available ||
+        s.topic_id == null ||
+        s.label == null ||
+        s.x_topic_id == null ||
+        s.x_label == null
+      ) {
+        continue
+      }
+      pairs.push({
+        x: { topic_id: s.x_topic_id, label: s.x_label },
+        y: { topic_id: s.topic_id, label: s.label },
+        name: s.meaningY || s.tip || s.title,
+        unit: s.unitY || s.unitX || '',
+        unit_x: s.unitX || '',
+        unit_y: s.unitY || '',
+      })
+    }
+    if (!pairs.length) {
+      chartError.value = '该 XY 轨迹在当前日志中没有可用字段'
+      chartXySeries.value = []
+      return
+    }
+    const token = ++chartToken
+    chartLoading.value = true
+    chartError.value = ''
+    try {
+      const { data } = await axios.post(
+        `/rcd/${encodeURIComponent(id)}/chart`,
+        { xy: pairs, max_points: 3000 },
+        { timeout: 0 },
+      )
+      if (token !== chartToken) return
+      chartXySeries.value = data.series || []
+      chartSeries.value = []
+    } catch (e) {
+      if (token !== chartToken) return
+      chartXySeries.value = []
+      chartError.value = e.response?.data?.detail || `加载轨迹数据失败：${e.message}`
+    } finally {
+      if (token === chartToken) chartLoading.value = false
+    }
+    return
+  }
+  const fields = []
+  for (const key of chartFieldKeys.value || []) {
+    const pos = String(key).indexOf(':')
+    if (pos < 0) continue
+    fields.push({
+      topic_id: Number(key.slice(0, pos)),
+      label: key.slice(pos + 1),
+    })
+  }
+  if (!fields.length) {
+    chartSeries.value = []
+    chartXySeries.value = []
+    chartError.value = ''
+    return
+  }
+  const token = ++chartToken
+  chartLoading.value = true
+  chartError.value = ''
+  try {
+    const { data } = await axios.post(
+      `/rcd/${encodeURIComponent(id)}/chart`,
+      { fields, max_points: 3000 },
+      { timeout: 0 },
+    )
+    if (token !== chartToken) return
+    chartXySeries.value = []
+    const cmeta = chartControlPreset.value ? chartControlMeta.value : {}
+    chartSeries.value = (data.series || []).map((s) => {
+      const key = `${s.topic_id}:${s.label}`
+      const axis = chartAxisMap.value[key] || s.axis || 'left'
+      const meta = cmeta[key]
+      if (!meta) return { ...s, axis }
+      const points = (s.points || []).map((pt) => [
+        pt[0],
+        Number(pt[1]) * meta.scale + meta.offset,
+      ])
+      let min = null
+      let max = null
+      for (const pt of points) {
+        const v = pt[1]
+        if (min == null || v < min) min = v
+        if (max == null || v > max) max = v
+      }
+      return {
+        ...s,
+        axis,
+        points,
+        min,
+        max,
+        tip: meta.name || s.tip,
+        unit: meta.unit || '',
+        lineWidth: meta.lineWidth,
+      }
+    })
+  } catch (e) {
+    if (token !== chartToken) return
+    chartSeries.value = []
+    chartError.value = e.response?.data?.detail || `加载曲线数据失败：${e.message}`
+  } finally {
+    if (token === chartToken) chartLoading.value = false
+  }
+}
+
+function onPresetChange(name) {
+  if (!name) return
+  const p = catalog.value.presets.find((item) => item.name === name)
+  if (!p || !p.available) {
+    message.warning('该预设字段在当前日志中不存在')
+    return
+  }
+  anFieldKey.value = `${p.topic_id}:${p.label}`
+  anFunc.value = p.default_func || '过载检测'
+  if (p.kwargs && p.kwargs.threshold != null) anThreshold.value = Number(p.kwargs.threshold)
+  if (p.kwargs && p.kwargs.sample_interval != null) {
+    anInterval.value = Number(p.kwargs.sample_interval)
+  }
+  analysisError.value = ''
+  runAnalysis()
+}
+
+function onFieldChange() {
+  anPreset.value = null
+  analysisError.value = ''
+}
+
+function onFuncChange(value) {
+  if (value === '过载检测' && anThreshold.value == null) anThreshold.value = 2000
+  if (value === '积分过流') {
+    if (anThreshold.value == null) anThreshold.value = 2000
+    if (anInterval.value == null) anInterval.value = 0.01
+  }
+  analysisError.value = ''
+}
+
+async function runAnalysis() {
+  const id = currentId.value
+  const field = analysisField.value
+  if (!id || !field) {
+    message.warning('请先选择分析字段')
+    return
+  }
+  const token = ++analysisToken
+  analysisLoading.value = true
+  analysisError.value = ''
+  try {
+    const params = {
+      func: anFunc.value,
+      topic_id: field.topic_id,
+      label: field.label,
+    }
+    if (anFunc.value !== '数据统计' && anThreshold.value != null) {
+      params.threshold = anThreshold.value
+    }
+    if (anFunc.value === '积分过流' && anInterval.value != null) {
+      params.interval = anInterval.value
+    }
+    const { data } = await axios.get(`/rcd/${encodeURIComponent(id)}/analysis`, {
+      params,
+      timeout: 0,
+    })
+    if (token !== analysisToken) return
+    analysis.value = data
+  } catch (e) {
+    if (token !== analysisToken) return
+    analysis.value = null
+    analysisError.value = e.response?.data?.detail || `分析失败：${e.message}`
+  } finally {
+    if (token === analysisToken) analysisLoading.value = false
+  }
+}
+
+function viewAnalysisFieldInChart() {
+  const f = analysis.value?.field
+  if (!f) return
+  const key = `${f.topic_id}:${f.label}`
+  chartMode.value = 'fields'
+  chartPreset.value = null
+  chartControlPreset.value = null
+  chartControlMeta.value = {}
+  chartXyGroup.value = null
+  chartXySeries.value = []
+  chartFieldKeys.value = [key]
+  chartAxisMap.value = { [key]: 'left' }
+  chartError.value = ''
+  tab.value = 'chart'
+  loadFieldCatalog().then(() => drawChart())
 }
 
 function onDragOver(e) {
@@ -1401,6 +2447,96 @@ code {
   flex: 1 1 220px;
 }
 
+.tl-select {
+  width: 136px;
+}
+
+.tl-module {
+  width: 168px;
+}
+
+.chart-preset {
+  width: 200px;
+}
+
+.chart-control {
+  width: 225px;
+}
+
+.chart-fields {
+  width: 380px;
+  max-width: 100%;
+}
+
+.chart-card {
+  padding: 10px 12px;
+}
+
+.an-preset {
+  width: 218px;
+}
+
+.an-field {
+  width: 420px;
+  max-width: 100%;
+}
+
+.an-func {
+  width: 132px;
+}
+
+.an-num {
+  width: 128px;
+}
+
+.analysis-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.result-block {
+  margin-top: 12px;
+}
+
+.result-note {
+  margin-top: 10px;
+}
+
+.col-head {
+  line-height: 1.3;
+}
+
+.col-tip {
+  font-weight: 600;
+  white-space: normal;
+  word-break: break-all;
+}
+
+.col-label {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+  color: var(--rcd-muted);
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cell-tr {
+  line-height: 1.35;
+}
+
+.cell-tr-main {
+  word-break: break-all;
+}
+
+.cell-tr-raw {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+  color: var(--rcd-muted);
+}
+
 .data-topic-select {
   width: 380px;
   max-width: 100%;
@@ -1438,6 +2574,18 @@ code {
 
 .topic-link:hover {
   text-decoration: underline;
+}
+
+.topic-name-cell {
+  line-height: 1.3;
+}
+
+.topic-title-sub {
+  font-size: 11px;
+  color: var(--rcd-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .placeholder {
@@ -1592,7 +2740,14 @@ code {
 
 @media (max-width: 720px) {
   .file-select,
-  .data-topic-select {
+  .data-topic-select,
+  .an-field,
+  .an-preset,
+  .chart-preset,
+  .chart-control,
+  .chart-fields,
+  .tl-select,
+  .tl-module {
     width: 100%;
   }
   .toolbar-hint,
@@ -1608,5 +2763,449 @@ code {
   .kv-grid .k {
     flex-basis: 96px;
   }
+}
+</style>
+
+<style scoped>
+.card-head-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.card-head-row .card-title {
+  margin-bottom: 0;
+}
+
+.tl-overview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.tl-overview-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.tl-overview-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.tl-overview-item b {
+  font-size: 14px;
+}
+
+.ok-text {
+  color: #16a34a;
+  font-weight: 600;
+}
+
+.sev-text {
+  font-weight: 600;
+}
+
+.sev-text.error {
+  color: #dc2626;
+}
+
+.sev-text.alarm {
+  color: #d97706;
+}
+
+.tl-all-clear {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(34, 197, 94, 0.08);
+  color: #15803d;
+  font-size: 13px;
+}
+
+.ok-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  display: inline-block;
+  flex: 0 0 auto;
+}
+
+.alert-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 310px;
+  overflow: auto;
+  padding-right: 6px;
+  overscroll-behavior: contain;
+}
+
+.alert-group-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.alert-group-list::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.32);
+  border-radius: 999px;
+}
+
+.alert-group {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 1px solid var(--rcd-border);
+  border-left: 3px solid #f59e0b;
+  border-radius: 8px;
+  background: var(--rcd-sub);
+  padding: 8px 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.alert-group.lv-error {
+  border-left-color: #ef4444;
+}
+
+.alert-group:hover,
+.alert-group.active {
+  border-color: rgba(37, 99, 235, 0.45);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+
+.ag-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 3px;
+}
+
+.sev-tag {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.sev-tag.error {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+}
+
+.ag-time {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ag-duration {
+  color: var(--rcd-muted);
+  font-size: 11.5px;
+}
+
+.ag-module {
+  margin-left: auto;
+  font-size: 11px;
+  line-height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.14);
+  color: var(--rcd-muted);
+}
+
+.ag-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ag-desc {
+  font-size: 12.5px;
+  margin-top: 1px;
+  word-break: break-word;
+}
+
+.ag-advice {
+  margin-top: 5px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(37, 99, 235, 0.07);
+  color: var(--rcd-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ag-occs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.occ-chip {
+  font-size: 11px;
+  line-height: 19px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.13);
+  color: var(--rcd-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.occ-chip:hover {
+  background: rgba(37, 99, 235, 0.15);
+  color: #2563eb;
+}
+
+.tl-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--rcd-muted);
+}
+
+.tl-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tl-legend .lg {
+  width: 12px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.tl-legend .lg.normal {
+  background: rgba(34, 197, 94, 0.55);
+}
+
+.tl-legend .lg.alarm {
+  background: rgba(245, 158, 11, 0.88);
+}
+
+.tl-legend .lg.error {
+  background: rgba(239, 68, 68, 0.88);
+}
+
+.tl-lane-controls {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.link-btn {
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 0;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
+.tl-selected {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 6px 9px;
+  margin-bottom: 6px;
+  border-radius: 7px;
+  background: rgba(37, 99, 235, 0.07);
+  font-size: 12.5px;
+}
+
+.sel-text.lv-alarm {
+  color: #b45309;
+  font-weight: 600;
+}
+
+.sel-text.lv-error {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.sel-text.lv-normal {
+  color: #15803d;
+  font-weight: 600;
+}
+
+.seg-pills {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--rcd-border);
+  background: var(--rcd-card);
+  gap: 2px;
+}
+
+.seg-pills button {
+  border: none;
+  background: transparent;
+  color: var(--rcd-muted);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.seg-pills button:hover {
+  color: var(--rcd-accent);
+}
+
+.seg-pills button.active {
+  background: rgba(24, 160, 88, 0.14);
+  color: var(--rcd-accent);
+  font-weight: 600;
+}
+
+.ov-summary-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.ov-alert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.ov-alert-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: var(--rcd-sub);
+  color: inherit;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ov-alert-item:hover {
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+.ov-alert-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+
+.ov-field-summary {
+  line-height: 1.6;
+  margin-bottom: 4px;
+}
+
+.tech-details {
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.tech-details > summary {
+  cursor: pointer;
+  color: var(--rcd-muted);
+  user-select: none;
+  padding: 3px 0;
+}
+
+.tech-details > summary:hover {
+  color: var(--rcd-accent);
+}
+
+.tech-details[open] > summary {
+  margin-bottom: 6px;
+}
+
+.analysis-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chart-hidden-note {
+  font-size: 11.5px;
+}
+
+.chart-caption {
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.analysis-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.analysis-headline {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.analysis-headline.warn {
+  color: #b45309;
+}
+
+.analysis-detail {
+  font-size: 13px;
+  color: var(--rcd-muted);
+}
+
+.analysis-first {
+  font-size: 12.5px;
+}
+
+.analysis-stats {
+  margin-top: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 </style>
