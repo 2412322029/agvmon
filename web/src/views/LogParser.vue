@@ -8,6 +8,7 @@ import {
 import { computed, h, ref, shallowRef, watch } from 'vue';
 import AGVProtocolParser from './AGVProtocolParser.js';
 import RcdLogView from './RcdLogView.vue';
+import WpaLogView from './WpaLogView.vue';
 import HkMapView from './HkMapView.vue';
 import {
   deleteLaserFile,
@@ -49,7 +50,7 @@ const { main: initMainRaw, sub: initSub } = parseHash();
 const legacyWcsLogbak = initMainRaw === 'wcs' && initSub === 'logbak';
 const initMain = initMainRaw === 'clean' ? 'files' : legacyWcsLogbak ? 'files' : initMainRaw;
 const mainTab = ref(['agv', 'wcs', 'hk', 'files'].includes(initMain) ? initMain : 'agv');
-const agvTab = ref(initMain === 'agv' && ['download', 'rcd'].includes(initSub) ? initSub : 'download');
+const agvTab = ref(initMain === 'agv' && ['download', 'rcd', 'wpa'].includes(initSub) ? initSub : 'download');
 const wcsTab = ref(initMain === 'wcs' && initSub === 'remote' ? 'remote' : 'local');
 const wcsRemoteSubTab = ref(initMain === 'wcs' && initSub === 'logbak' ? 'logbak' : 'default');
 const fileCategory = ref(
@@ -1569,6 +1570,11 @@ loadFileManager();
           <!-- RCD 日志 -->
           <n-tab-pane name="rcd" tab="RCD 日志">
             <RcdLogView />
+          </n-tab-pane>
+
+          <!-- WPA 无线网络日志分析 -->
+          <n-tab-pane name="wpa" tab="WPA 分析">
+            <WpaLogView />
           </n-tab-pane>
         </n-tabs>
       </n-tab-pane>

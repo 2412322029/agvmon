@@ -26,6 +26,7 @@ from backend.api.map_topology import map_topology_router
 from backend.api.other import get_ca_path, util_web_router, websocket_chat_endpoint
 from backend.api.projects import projects_router
 from backend.api.rcd_log import rcd_router
+from backend.api.wpa_log import wpa_router
 from backend.api.updater import update_router
 from backend.api.rcmsapi import rcms_router
 from backend.api.rcswebapi import rcs_web_router
@@ -204,6 +205,9 @@ app.include_router(hk_router, prefix="/api")
 
 # 包含海康 AGV RCD 日志（.hiklog）查看路由
 app.include_router(rcd_router, prefix="/api")
+
+# 包含 WPA（wifi）日志分析路由
+app.include_router(wpa_router, prefix="/api")
 
 # 包含拓扑地图（MapCfg XML）路由
 app.include_router(map_topology_router, prefix="/api")
