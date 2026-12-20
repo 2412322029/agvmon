@@ -196,6 +196,20 @@ def project_data_dir(project_id: str | None = None) -> Path:
 _STORAGE_TTL_SECONDS = 30.0
 _storage_cache: dict = {"at": 0.0, "data": None}
 
+# data/ 下按日志类型归入“日志”统计的目录（其余仍计入“数据”）
+PROJECT_LOG_DIRS: dict[str, str] = {
+    "agvlog": "AGV 日志",
+    "wcslog": "WCS 日志",
+    "rcd_log": "RCD 日志",
+    "evt": "EVT 日志",
+    "sens": "SENS 日志",
+    "lidar": "激光日志",
+    "hk_laser": "激光回放日志",
+    "slam_log": "SLAM 日志",
+    "tdcl": "TDCL 日志",
+    "wpa": "WPA 日志",
+}
+
 
 def _tree_size(path: Path) -> tuple[int, int]:
     """递归统计目录占用（字节, 文件数），跳过符号链接与读不到的项。"""
@@ -240,9 +254,9 @@ def _project_usage(root: Path) -> dict:
                     if item.is_dir(follow_symlinks=False):
                         size, files = _tree_size(Path(item.path))
                         if key == "data":
-                            # data/agvlog（AGV 日志）与 data/wcslog（WCS 日志）单列
+                            # data/ 下各日志类型目录（AGV / WCS / RCD / EVT / SENS / 激光 / WPA 等）统计到“日志”
                             log_size = log_files = 0
-                            for name in ("agvlog", "wcslog"):
+                            for name in PROJECT_LOG_DIRS:
                                 log_path = Path(item.path) / name
                                 if log_path.is_dir() and not log_path.is_symlink():
                                     size_part, files_part = _tree_size(log_path)
@@ -351,12 +365,14 @@ def project_entries(project_id: str, rel_path: str = "", limit: int = 500) -> di
                     continue
                 child_rel = f"{rel}/{item.name}" if rel else item.name
                 tag = ""
-                if child_rel == "data/agvlog":
-                    tag = "AGV 日志"
-                elif child_rel == "data/wcslog":
-                    tag = "WCS 日志"
+                if child_rel.startswith("data/"):
+                    part = child_rel.split("/", 1)[1]
+                    if part in PROJECT_LOG_DIRS and is_dir:
+                        tag = PROJECT_LOG_DIRS[part]
+                    elif part == "wcslog/logbak" and is_dir:
+                        tag = "WCS 日志"
                 elif child_rel == "data" and is_dir:
-                    if any((Path(item.path) / n).is_dir() for n in ("agvlog", "wcslog")):
+                    if any((Path(item.path) / n).is_dir() for n in PROJECT_LOG_DIRS):
                         tag = "含日志"
                 entries.append({
                     "name": item.name,
