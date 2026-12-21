@@ -132,6 +132,15 @@ const router = createRouter({
       },
       component: () => import('../views/LogParser.vue'),
     },
+    // AMR 实时激光轮廓（HKMV 抓包 / 数据流回放）
+    {
+      path: '/laser-outline',
+      name: 'laser-outline',
+      meta: {
+        disc: '激光轮廓',
+      },
+      component: () => import('../views/LaserOutlineView.vue'),
+    },
     // AGV Protocol Parser Page
     {
       path: '/agv-eq-protocol-parser',

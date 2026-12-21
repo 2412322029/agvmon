@@ -20,6 +20,7 @@ from backend.api.assistant import ai_router
 from backend.api.gossip import gossip_router, websocket_gossip_endpoint
 from backend.api.hk_map import hk_router
 from backend.api.json_topology import json_topology_router
+from backend.api.laser_outline import laser_outline_stream_endpoint
 from backend.api.store_cache import store_cache_router
 from backend.api.log_parser import log_parser_router
 from backend.api.map_topology import map_topology_router
@@ -287,6 +288,12 @@ async def websocket_agv_control(websocket: WebSocket, session_id: str):
 async def websocket_tcp_client(websocket: WebSocket, session_id: str):
     """TCP 客户端实时通道 — 指定会话（收发记录与状态推送）"""
     await websocket_tcp_client_endpoint(websocket, session_id)
+
+
+@app.websocket("/ws/laser-outline")
+async def websocket_laser_outline(websocket: WebSocket):
+    """AMR 实时激光轮廓（HKMV）数据流"""
+    await laser_outline_stream_endpoint(websocket)
 
 
 # uvicorn Server 实例（run_api_server 启动时保存），供网页重启触发优雅停机。

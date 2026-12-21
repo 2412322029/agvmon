@@ -13,6 +13,7 @@ import {
 } from 'naive-ui'
 import { UAParser } from 'ua-parser-js'
 import { computed, h, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { robotCargoInfo, robotCargoText } from '@/composables/cargo'
 import { isLmrRobot, robotCategoryLabel } from '@/composables/robotType'
 import { homeRobotRegistry, openAgvControlModal } from '@/composables/agvControlModal'
@@ -57,6 +58,7 @@ const canvasWidth = ref((drawerWidth.value === '500px') ? 450 : 350)
 const loadingBar = useLoadingBar()
 const message = useMessage()
 const dialog = useDialog()
+const router = useRouter()
 const { timeOffsetSeconds } = useTimeOffset()
 const isConnected = ref(false)
 const ws = ref(null)
@@ -250,6 +252,21 @@ const openAgvControlForRobot = (robot) => {
     name,
     title: name ? `AGV 控制 · ${name}` : 'AGV 控制',
     autoConnect: Boolean(host),
+  })
+}
+
+// 打开激光轮廓实时页面：带入小车 IP 并自动连接
+const openLaserOutlineForRobot = (robot) => {
+  if (!robot) return
+  const host = String(robot.ip || '').trim()
+  const name = String(robot.RobotId ?? robot.id ?? robot.agv_id ?? '').trim()
+  if (showDetailDrawer.value) closeDetailModal()
+  if (!host) {
+    message.info(`小车 ${name || ''} 当前无 IP 信息，已打开激光轮廓页面，请手动填写 IP`)
+  }
+  router.push({
+    path: '/laser-outline',
+    query: { host, name, auto: host ? '1' : '0' },
   })
 }
 
@@ -1269,6 +1286,9 @@ const confirmFreeagv = () => {
                     <span>{{ selectedRobot.amr_name || selectedRobot.RobotId || '未知' }}</span>
                     <NButton type="primary" secondary size="tiny" @click="openAgvControlForRobot(selectedRobot)">
                       AGV 控制
+                    </NButton>
+                    <NButton type="success" secondary size="tiny" @click="openLaserOutlineForRobot(selectedRobot)">
+                      激光轮廓
                     </NButton>
                   </span>
                 </div>

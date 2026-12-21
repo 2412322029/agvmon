@@ -236,6 +236,12 @@ const menuOptions = computed(() => [
         onClick: () => router.push('/log-parser')
       },
       {
+        label: '激光轮廓',
+        key: '/laser-outline',
+        icon: renderIcon(RadarChartOutlined),
+        onClick: () => router.push('/laser-outline')
+      },
+      {
         label: 'AGV-EQ协议解析',
         key: '/agv-eq-protocol-parser',
         icon: renderIcon(SwitcherOutlined),
@@ -508,7 +514,7 @@ onUnmounted(() => {
           <footer
             v-show="!isServerPage"
             class="app-footer"
-            :class="{ 'footer-hidden-chat': route.path === '/chat' || route.path === '/assistant' || route.path === '/topology-3d' }"
+            :class="{ 'footer-hidden-chat': route.path === '/chat' || route.path === '/assistant' || route.path === '/topology-3d' || route.path === '/laser-outline' }"
             :style="{ '--accent': accentColor || '#18a058' }"
           >
             <div class="footer-inner">
