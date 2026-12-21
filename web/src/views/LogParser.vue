@@ -11,6 +11,8 @@ import RcdLogView from './RcdLogView.vue';
 import EvtSensLogView from './EvtSensLogView.vue';
 import WpaLogView from './WpaLogView.vue';
 import HkMapView from './HkMapView.vue';
+import LogDiagPanel from '@/components/LogDiagPanel.vue';
+import CtuStorageFlow from '@/components/CtuStorageFlow.vue';
 import {
   deleteLaserFile,
   deleteMapFile,
@@ -183,7 +185,7 @@ const agvTypeFileColumns = computed(() => [
 const agvParseResult = shallowRef(null);
 const agvParseLoading = ref(false);
 const agvParseTab = ref('timeline');
-const agvCtuTab = ref('task');
+const agvCtuTab = ref('diag');
 const timelineSelectedCategories = ref([]);
 const timelineKeyword = ref('');
 const timelineOnlyIssues = ref(false);
@@ -233,6 +235,48 @@ function levelTagType(level) {
 }
 function levelLabel(level) {
   return { error: '错误', warning: '警告', success: '成功' }[level] || '信息';
+}
+const agvCtuDiag = computed(() => agvParseResult.value?.ctu?.diagnosis || null);
+const agvCtuMaterials = computed(() => agvParseResult.value?.ctu?.materials || {});
+const ctuCheckFailCount = computed(
+  () => (agvCtuMaterials.value.storage_checks || []).filter((c) => c.ret === 2).length,
+);
+function ctuStateText(v) {
+  if (v === 0) return '无料箱';
+  if (v === 1) return '有料箱';
+  return '-';
+}
+function ctuCheckRetTagType(ret) {
+  if (ret === 1) return 'success';
+  if (ret === 2) return 'error';
+  return 'warning';
+}
+function ctuFloorSeqText(events) {
+  if (!events || !events.length) return '-';
+  const seq = [events[0].old_status, ...events.map((e) => e.new_status)];
+  return seq.map((v) => (v === 1 ? '有' : '无')).join(' → ');
+}
+function ctuGridLayers(grid) {
+  return (grid?.material_info || []).filter((it) => it && it.value);
+}
+const agvDiag = computed(() => agvParseResult.value?.diagnosis || null);
+const agvOverviewDiag = computed(() => agvDiag.value?.overview || []);
+const agvTaskDiag = computed(() => agvDiag.value?.sections?.tasks || null);
+const agvAlarmDiag = computed(() => agvDiag.value?.sections?.alarms || null);
+const agvStatusDiag = computed(() => agvDiag.value?.sections?.status || null);
+const agvSchemeDiag = computed(() => agvDiag.value?.sections?.schemes || null);
+const agvPioDiag = computed(() => agvDiag.value?.sections?.pio || null);
+function diagIssueCount(section) {
+  return agvDiag.value?.sections?.[section]?.issues?.length || 0;
+}
+function diagTabLabel(label, section) {
+  const n = diagIssueCount(section);
+  return n ? `${label}（异常 ${n}）` : label;
+}
+function diagPioLabel() {
+  const total = agvParseResult.value?.pio?.groups?.length || 0;
+  const n = diagIssueCount('pio');
+  return n ? `PIO 信号（${total}）（异常 ${n}）` : `PIO 信号（${total}）`;
 }
 const pioDetailModal = ref(false);
 const pioCurrentGroup = ref(null);
@@ -312,13 +356,37 @@ const COL_LABELS = {
   check_mask: '校验掩码', detail: '详情', storage_grid_exist: '储位存在',
   act_exist: '执行机构料箱', act_material_id: '执行机构料箱ID',
   material_exist_mask: '料箱存在掩码', material_info: '各层储位料箱',
+  material_info_text: '各层储位料箱', floor: '储位层', target_state_text: '期望状态',
+  cur_state_text: '当前状态', ret_text: '校验结果', expand_stat: '扩展状态',
+  old_status: '变化前', new_status: '变化后', lift: '举升', sway: '摆动', rot: '旋转',
+  act_weight: '执行机构重量',
+  active_count: '活动次数', unmatched_count: '未匹配开始',
+  total_duration: '累计时长(s)', max_duration: '最长时长(s)', status_type: '状态类型',
+  occurrences: '重复次数', transition_text: '状态转移',
 };
+
+const DENOISE_LABELS = { ...COL_LABELS, time: '首次时间' };
+function dcols(rows, order = null) {
+  return cols(rows, order, DENOISE_LABELS);
+}
 
 function fmtCell(v) {
   if (v === null || v === undefined || v === '') return '-';
   if (typeof v === 'boolean') return v ? '是' : '否';
-  if (Array.isArray(v)) return v.length ? v.join(' / ') : '-';
-  if (typeof v === 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) {
+    if (!v.length) return '-';
+    const parts = v.map((it) => {
+      if (it && typeof it === 'object' && 'index' in it && 'value' in it) {
+        return it.value ? `层${it.index} ${it.value}` : '';
+      }
+      return fmtCell(it);
+    }).filter((x) => x && x !== '-');
+    return parts.length ? parts.join(' / ') : '-';
+  }
+  if (typeof v === 'object') {
+    if ('index' in v && 'value' in v) return v.value || '-';
+    return JSON.stringify(v);
+  }
   return String(v);
 }
 
@@ -559,7 +627,7 @@ async function downloadAgvLogs() {
 function applyAgvParseResult(data) {
   agvParseResult.value = data;
   agvParseTab.value = 'timeline';
-  agvCtuTab.value = 'task';
+  agvCtuTab.value = 'diag';
   timelineSelectedCategories.value = (data?.summary?.timeline_categories || []).map((c) => c.key);
   timelineKeyword.value = '';
   timelineOnlyIssues.value = false;
@@ -1709,7 +1777,7 @@ loadFileManager();
                 <n-divider style="margin:12px 0 8px">AGV 日志解析结果</n-divider>
                 <n-tabs v-model:value="agvParseTab" type="line" size="small">
                   <!-- 时间线（虚拟列表） -->
-                  <n-tab-pane name="timeline" :tab="`时间线（${agvParseTimeline.length}）`">
+                  <n-tab-pane name="timeline" :tab="`时间线（去噪 ${agvParseTimeline.length}）`">
                     <div class="tl-toolbar">
                       <div class="tl-chips">
                         <button type="button" class="tl-filter-chip"
@@ -1731,7 +1799,7 @@ loadFileManager();
                           placeholder="搜索时间、标题、内容或字段..." style="width:240px" />
                         <n-button size="small" secondary @click="resetTimelineFilter">重置</n-button>
                         <n-text depth="3" style="font-size:12px">
-                          显示 {{ filteredTimeline.length }} / {{ agvParseTimeline.length }} 条 · 点击事件查看详情
+                          显示 {{ filteredTimeline.length }} / {{ agvParseTimeline.length }} 条（重复日志已合并，保留状态变化与转移）· 点击事件查看详情
                         </n-text>
                       </div>
                     </div>
@@ -1769,6 +1837,9 @@ loadFileManager();
 
                   <!-- 概览 -->
                   <n-tab-pane name="overview" tab="概览">
+                    <n-divider orientation="left" style="margin-top:0">异常诊断总览</n-divider>
+                    <LogDiagPanel :issues="agvOverviewDiag" empty-text="未发现异常" show-section />
+                    <n-divider orientation="left" style="margin:12px 0 8px">基础信息</n-divider>
                     <div class="parse-summary">
                       <div class="parse-stat"><span>车型</span><strong>{{ agvParseResult.summary.robot_model }}</strong></div>
                       <div class="parse-stat"><span>CarID / RobotID</span><strong>{{ agvParseResult.summary.carid || '-' }} / {{ (agvParseResult.summary.robot_ids || []).join(', ') || '-' }}</strong></div>
@@ -1805,201 +1876,351 @@ loadFileManager();
                   </n-tab-pane>
 
                   <!-- 任务 -->
-                  <n-tab-pane name="tasks" tab="任务">
-                    <n-divider orientation="left" style="margin-top:0">
-                      任务下发（{{ agvParseResult.summary.counts.dispatch_lines }} 行 → {{ agvParseResult.tasks.dispatches.length }} 组）
-                    </n-divider>
-                    <n-data-table v-if="agvParseResult.tasks.dispatches.length" size="small" :bordered="false" :scroll-x="900"
-                      :pagination="pageOpts(agvParseResult.tasks.dispatches)"
-                      :columns="cols(agvParseResult.tasks.dispatches, ['time','end_time','duration','count','task_id','sub_task_id','task_type','task_type_label','move_type','move_type_label','t_x','t_y','t_dir','max_vel'])"
-                      :data="agvParseResult.tasks.dispatches" />
-                    <n-text v-else depth="3">无任务下发记录（send task to sched）</n-text>
+                  <n-tab-pane name="tasks" :tab="diagTabLabel('任务', 'tasks')">
+                    <LogDiagPanel v-if="agvTaskDiag" :issues="agvTaskDiag.issues" empty-text="未发现任务异常" />
+                    <n-collapse style="margin-top:10px">
+                      <n-collapse-item :title="`全部任务明细（下发 ${agvParseResult.tasks.dispatches.length} 组 / 执行 ${agvParseResult.tasks.executions.length} 条）`" name="detail">
+                        <n-divider orientation="left" style="margin-top:0">
+                          任务下发（{{ agvParseResult.summary.counts.dispatch_lines }} 行 → {{ agvParseResult.tasks.dispatches.length }} 组）
+                        </n-divider>
+                        <n-data-table v-if="agvParseResult.tasks.dispatches.length" size="small" :bordered="false" :scroll-x="900"
+                          :pagination="pageOpts(agvParseResult.tasks.dispatches)"
+                          :columns="cols(agvParseResult.tasks.dispatches, ['time','end_time','duration','count','task_id','sub_task_id','task_type','task_type_label','move_type','move_type_label','t_x','t_y','t_dir','max_vel'])"
+                          :data="agvParseResult.tasks.dispatches" />
+                        <n-text v-else depth="3">无任务下发记录（send task to sched）</n-text>
 
-                    <n-divider orientation="left">任务执行（{{ agvParseResult.tasks.executions.length }}）</n-divider>
-                    <n-data-table v-if="agvParseResult.tasks.executions.length" size="small" :bordered="false" :scroll-x="1100"
-                      :pagination="pageOpts(agvParseResult.tasks.executions)"
-                      :columns="cols(agvParseResult.tasks.executions, ['time','tid','stid','task_type','task_type_label','move_type','move_type_label','cur_text','target_text','final_target_text','max_vel','mission_type','mission_type_label','task_src','task_src_label','rack_text'])"
-                      :data="agvParseResult.tasks.executions" />
-                    <n-text v-else depth="3">无任务执行记录（new_task）</n-text>
+                        <n-divider orientation="left">任务执行（{{ agvParseResult.tasks.executions.length }}）</n-divider>
+                        <n-data-table v-if="agvParseResult.tasks.executions.length" size="small" :bordered="false" :scroll-x="1100"
+                          :pagination="pageOpts(agvParseResult.tasks.executions)"
+                          :columns="cols(agvParseResult.tasks.executions, ['time','tid','stid','task_type','task_type_label','move_type','move_type_label','cur_text','target_text','final_target_text','max_vel','mission_type','mission_type_label','task_src','task_src_label','rack_text'])"
+                          :data="agvParseResult.tasks.executions" />
+                        <n-text v-else depth="3">无任务执行记录（new_task）</n-text>
+                      </n-collapse-item>
+                    </n-collapse>
                   </n-tab-pane>
 
                   <!-- 告警 -->
-                  <n-tab-pane name="alarms" tab="告警">
-                    <n-divider orientation="left" style="margin-top:0">ALARM_PROC 告警（{{ agvParseResult.alarms.length }}）</n-divider>
-                    <n-data-table v-if="agvParseResult.alarms.length" size="small" :bordered="false" :scroll-x="900"
-                      :pagination="pageOpts(agvParseResult.alarms)"
-                      :columns="cols(agvParseResult.alarms, ['start_time','end_time','duration','m_type','main_type_name','s_type','sub_type_name','alarm_category_label','grade','catalog_grade','status_text','str','catalog_solution'])"
-                      :data="agvParseResult.alarms" />
-                    <n-text v-else depth="3">无告警记录</n-text>
-                    <template v-if="agvParseResult.trig_events.length">
-                      <n-divider orientation="left">trig_event（{{ agvParseResult.trig_events.length }}）</n-divider>
-                      <n-data-table size="small" :bordered="false" :scroll-x="600"
-                        :pagination="pageOpts(agvParseResult.trig_events)"
-                        :columns="cols(agvParseResult.trig_events, ['time','m_type','main_type_name','s_type','sub_type_name','code','trig'])"
-                        :data="agvParseResult.trig_events" />
+                  <n-tab-pane name="alarms" :tab="diagTabLabel('告警', 'alarms')">
+                    <LogDiagPanel v-if="agvAlarmDiag" :issues="agvAlarmDiag.issues" empty-text="未发现异常告警" />
+                    <template v-if="agvAlarmDiag && agvAlarmDiag.groups.length">
+                      <n-divider orientation="left" style="margin:12px 0 8px">告警聚合（按类型，{{ agvAlarmDiag.groups.length }} 组）</n-divider>
+                      <n-data-table size="small" :bordered="false" :scroll-x="1100"
+                        :pagination="pageOpts(agvAlarmDiag.groups)"
+                        :columns="cols(agvAlarmDiag.groups, ['main_type_name','sub_type_name','alarm_category_label','grade','count','active_count','unmatched_count','total_duration','max_duration','first_time','last_time'])"
+                        :data="agvAlarmDiag.groups" />
                     </template>
+                    <n-collapse style="margin-top:10px">
+                      <n-collapse-item :title="`全部告警与触发记录（告警 ${agvParseResult.alarms.length} 条 / trig_event 去噪后 ${agvParseResult.trig_events.length} 组，原始 ${agvParseResult.summary.counts.trig_events} 条）`" name="detail">
+                        <n-divider orientation="left" style="margin-top:0">ALARM_PROC 告警（{{ agvParseResult.alarms.length }}）</n-divider>
+                        <n-data-table v-if="agvParseResult.alarms.length" size="small" :bordered="false" :scroll-x="900"
+                          :pagination="pageOpts(agvParseResult.alarms)"
+                          :columns="cols(agvParseResult.alarms, ['start_time','end_time','duration','m_type','main_type_name','s_type','sub_type_name','alarm_category_label','grade','catalog_grade','status_text','str','catalog_solution'])"
+                          :data="agvParseResult.alarms" />
+                        <n-text v-else depth="3">无告警记录</n-text>
+                        <template v-if="agvParseResult.trig_events.length">
+                          <n-divider orientation="left">trig_event（去噪后 {{ agvParseResult.trig_events.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="760"
+                            :pagination="pageOpts(agvParseResult.trig_events)"
+                            :columns="dcols(agvParseResult.trig_events, ['time','occurrences','last_time','m_type','main_type_name','s_type','sub_type_name','code','trig'])"
+                            :data="agvParseResult.trig_events" />
+                        </template>
+                      </n-collapse-item>
+                    </n-collapse>
                   </n-tab-pane>
 
                   <!-- 状态 -->
-                  <n-tab-pane name="status" tab="状态">
-                    <n-divider orientation="left" style="margin-top:0">状态分布</n-divider>
-                    <n-data-table size="small" :bordered="false" :scroll-x="500"
-                      :columns="cols(agvParseResult.status.distribution, ['status_text','status','label','count'])"
-                      :data="agvParseResult.status.distribution" />
-                    <n-divider orientation="left">状态分段（{{ agvParseResult.status.segments.length }}）</n-divider>
-                    <n-data-table v-if="agvParseResult.status.segments.length" size="small" :bordered="false" :scroll-x="1300"
-                      :pagination="pageOpts(agvParseResult.status.segments)"
-                      :columns="cols(agvParseResult.status.segments, ['start_time','end_time','duration','status_text','status_label','tid','s_tid','code','lifter_status','start_x','start_y','start_theta','end_x','end_y','end_theta','soc_start','soc_end','max_abs_vel','count'])"
-                      :data="agvParseResult.status.segments" />
-                    <n-text v-else depth="3">无状态上报记录（Send up）</n-text>
+                  <n-tab-pane name="status" :tab="diagTabLabel('状态', 'status')">
+                    <LogDiagPanel v-if="agvStatusDiag" :issues="agvStatusDiag.issues" empty-text="未发现异常状态" />
+                    <template v-if="agvStatusDiag && agvStatusDiag.abnormal_segments.length">
+                      <n-divider orientation="left" style="margin:12px 0 8px">
+                        异常状态分段（{{ agvStatusDiag.abnormal_segments.length }}）
+                      </n-divider>
+                      <n-data-table size="small" :bordered="false" :scroll-x="1100"
+                        :pagination="pageOpts(agvStatusDiag.abnormal_segments)"
+                        :columns="cols(agvStatusDiag.abnormal_segments, ['start_time','end_time','duration','status_text','status_label','status_type','tid','code'])"
+                        :data="agvStatusDiag.abnormal_segments" />
+                    </template>
+                    <n-collapse style="margin-top:10px">
+                      <n-collapse-item :title="`全部状态明细（分段 ${agvParseResult.status.segments.length} 条）`" name="detail">
+                        <n-divider orientation="left" style="margin-top:0">状态分布</n-divider>
+                        <n-data-table size="small" :bordered="false" :scroll-x="500"
+                          :columns="cols(agvParseResult.status.distribution, ['status_text','status','label','count'])"
+                          :data="agvParseResult.status.distribution" />
+                        <n-divider orientation="left">状态分段（{{ agvParseResult.status.segments.length }}）</n-divider>
+                        <n-data-table v-if="agvParseResult.status.segments.length" size="small" :bordered="false" :scroll-x="1300"
+                          :pagination="pageOpts(agvParseResult.status.segments)"
+                          :columns="cols(agvParseResult.status.segments, ['start_time','end_time','duration','status_text','status_label','tid','s_tid','code','lifter_status','start_x','start_y','start_theta','end_x','end_y','end_theta','soc_start','soc_end','max_abs_vel','count'])"
+                          :data="agvParseResult.status.segments" />
+                        <n-text v-else depth="3">无状态上报记录（Send up）</n-text>
+                      </n-collapse-item>
+                    </n-collapse>
                   </n-tab-pane>
 
                   <!-- 方案参数 -->
-                  <n-tab-pane name="schemes" tab="方案参数">
-                    <n-divider orientation="left" style="margin-top:0">精度方案（precs params）</n-divider>
-                    <n-data-table v-if="agvParseResult.schemes.precs_params.length" size="small" :bordered="false" :scroll-x="1100"
-                      :columns="cols(agvParseResult.schemes.precs_params, ['time','inway','outway','dir','rack_inway','rack_outway','rack_dir','put_inway','put_outway','lift_inway','lift_outway'])"
-                      :data="agvParseResult.schemes.precs_params" />
-                    <n-text v-else depth="3">无精度方案记录</n-text>
+                  <n-tab-pane name="schemes" :tab="diagTabLabel('方案参数', 'schemes')">
+                    <LogDiagPanel v-if="agvSchemeDiag" :issues="agvSchemeDiag.issues" empty-text="未发现方案参数异常" />
+                    <template v-if="agvSchemeDiag">
+                      <n-divider orientation="left" style="margin:12px 0 8px">方案参数概览</n-divider>
+                      <div class="parse-summary">
+                        <div class="parse-stat"><span>精度方案</span><strong>原始 {{ agvSchemeDiag.precs_params }} 条 → 去噪 {{ agvParseResult.schemes.precs_params.length }} 组</strong></div>
+                        <div class="parse-stat"><span>平台激光方案</span><strong>原始 {{ agvSchemeDiag.laser_plans }} 条 → 去噪 {{ agvParseResult.schemes.laser_plans.length }} 组</strong></div>
+                        <div class="parse-stat"><span>机器人激光方案输出</span><strong>原始 {{ agvSchemeDiag.obs_outputs }} 条 → 去噪 {{ agvParseResult.schemes.obs_outputs.length }} 组</strong></div>
+                      </div>
+                    </template>
+                    <n-collapse style="margin-top:10px">
+                      <n-collapse-item title="全部方案参数明细" name="detail">
+                        <n-divider orientation="left" style="margin-top:0">精度方案（precs params，去噪后 {{ agvParseResult.schemes.precs_params.length }} 条）</n-divider>
+                        <n-data-table v-if="agvParseResult.schemes.precs_params.length" size="small" :bordered="false" :scroll-x="1200"
+                          :columns="dcols(agvParseResult.schemes.precs_params, ['time','occurrences','last_time','inway','outway','dir','rack_inway','rack_outway','rack_dir','put_inway','put_outway','lift_inway','lift_outway'])"
+                          :data="agvParseResult.schemes.precs_params" />
+                        <n-text v-else depth="3">无精度方案记录</n-text>
 
-                    <n-divider orientation="left">平台激光方案（set obs threshold / safe dist）</n-divider>
-                    <n-data-table v-if="agvParseResult.schemes.laser_plans.length" size="small" :bordered="false" :scroll-x="700"
-                      :columns="cols(agvParseResult.schemes.laser_plans, ['time','threshold','safe_dist','side_dec_dist'])"
-                      :data="agvParseResult.schemes.laser_plans" />
-                    <n-text v-else depth="3">无平台激光方案记录</n-text>
+                        <n-divider orientation="left">平台激光方案（set obs threshold / safe dist，去噪后 {{ agvParseResult.schemes.laser_plans.length }} 组）</n-divider>
+                        <n-data-table v-if="agvParseResult.schemes.laser_plans.length" size="small" :bordered="false" :scroll-x="800"
+                          :columns="dcols(agvParseResult.schemes.laser_plans, ['time','occurrences','last_time','threshold','safe_dist','side_dec_dist'])"
+                          :data="agvParseResult.schemes.laser_plans" />
+                        <n-text v-else depth="3">无平台激光方案记录</n-text>
 
-                    <n-divider orientation="left">机器人激光方案输出（agv_obs_outp_log）</n-divider>
-                    <n-data-table v-if="agvParseResult.schemes.obs_outputs.length" size="small" :bordered="false" :scroll-x="1000"
-                      :pagination="pageOpts(agvParseResult.schemes.obs_outputs)"
-                      :columns="cols(agvParseResult.schemes.obs_outputs, ['time','agv_obs_outp_log','work_mode','b_mirco','b_main_disable','speed_limit','laser_sche','safe_dist','b_rot_sw','b_filter_pod_leg','recover_obs_dly'])"
-                      :data="agvParseResult.schemes.obs_outputs" />
-                    <n-text v-else depth="3">无激光方案输出记录</n-text>
+                        <n-divider orientation="left">机器人激光方案输出（agv_obs_outp_log，去噪后 {{ agvParseResult.schemes.obs_outputs.length }} 组）</n-divider>
+                        <n-data-table v-if="agvParseResult.schemes.obs_outputs.length" size="small" :bordered="false" :scroll-x="1100"
+                          :pagination="pageOpts(agvParseResult.schemes.obs_outputs)"
+                          :columns="dcols(agvParseResult.schemes.obs_outputs, ['time','occurrences','last_time','agv_obs_outp_log','work_mode','b_mirco','b_main_disable','speed_limit','laser_sche','safe_dist','b_rot_sw','b_filter_pod_leg','recover_obs_dly'])"
+                          :data="agvParseResult.schemes.obs_outputs" />
+                        <n-text v-else depth="3">无激光方案输出记录</n-text>
+                      </n-collapse-item>
+                    </n-collapse>
                   </n-tab-pane>
 
                   <!-- PIO 信号（合并到统一解析结果中） -->
-                  <n-tab-pane name="pio" :tab="`PIO 信号（${agvParseResult.pio.groups.length}）`">
-                    <n-divider orientation="left" style="margin-top:0">PIO 位对比分析（agv_check_pio_input）</n-divider>
-                    <n-data-table v-if="agvParseResult.pio.groups.length"
-                      :columns="[
-                        { title: '#', key: 'index', width: 50, render: (_, i) => i + 1 },
-                        { title: '时间段', key: 'time', render: (r) => `${r.start_time} ~ ${r.end_time}` },
-                        { title: 'PIO Result', key: 'pio_result', width: 100, render: (r) => '0x' + r.pio_result.toString(16).toUpperCase() },
-                        { title: 'PIO Value', key: 'pio_value', width: 100, render: (r) => '0x' + r.pio_value.toString(16).toUpperCase() },
-                        { title: '合并行数', key: 'count', width: 80 },
-                        { title: '操作', key: 'actions', width: 80, render: (r) => h(NButton, { size: 'tiny', onClick: () => showPioDetail(r) }, { default: () => '详情' }) },
-                      ]"
-                      :data="agvParseResult.pio.groups" size="small" :bordered="false"
-                      :pagination="pageOpts(agvParseResult.pio.groups)" :scroll-x="620" />
+                  <n-tab-pane name="pio" :tab="diagPioLabel()">
+                    <template v-if="agvParseResult.pio.groups.length">
+                      <LogDiagPanel v-if="agvPioDiag" :issues="agvPioDiag.issues" empty-text="未发现 PIO 信号异常" />
+                      <n-collapse style="margin-top:10px">
+                        <n-collapse-item :title="`PIO 分组明细（${agvParseResult.pio.groups.length} 组）`" name="detail">
+                          <n-divider orientation="left" style="margin-top:0">PIO 位对比分析（agv_check_pio_input）</n-divider>
+                          <n-data-table v-if="agvParseResult.pio.groups.length"
+                            :columns="[
+                              { title: '#', key: 'index', width: 50, render: (_, i) => i + 1 },
+                              { title: '时间段', key: 'time', render: (r) => `${r.start_time} ~ ${r.end_time}` },
+                              { title: 'PIO Result', key: 'pio_result', width: 100, render: (r) => '0x' + r.pio_result.toString(16).toUpperCase() },
+                              { title: 'PIO Value', key: 'pio_value', width: 100, render: (r) => '0x' + r.pio_value.toString(16).toUpperCase() },
+                              { title: '合并行数', key: 'count', width: 80 },
+                              { title: '操作', key: 'actions', width: 80, render: (r) => h(NButton, { size: 'tiny', onClick: () => showPioDetail(r) }, { default: () => '详情' }) },
+                            ]"
+                            :data="agvParseResult.pio.groups" size="small" :bordered="false"
+                            :pagination="pageOpts(agvParseResult.pio.groups)" :scroll-x="620" />
+                        </n-collapse-item>
+                      </n-collapse>
+                    </template>
                     <n-text v-else depth="3">日志中未找到 PIO 信号记录</n-text>
                   </n-tab-pane>
 
                   <!-- 料箱机器人 CTU -->
-                  <n-tab-pane v-if="agvParseResult.ctu.has_data" name="ctu" tab="料箱 CTU">
+                  <n-tab-pane v-if="agvParseResult.ctu.has_data" name="ctu" :tab="diagTabLabel('料箱 CTU', 'ctu')">
+                    <n-text depth="3" style="font-size:12px;display:block;margin-bottom:8px">
+                      列表已去噪：重复/周期行合并为一条（显示首次时间、重复次数与末次时间），重点保留状态变化与状态转移
+                    </n-text>
                     <n-tabs v-model:value="agvCtuTab" type="segment" size="small">
-                      <n-tab-pane name="task" tab="任务 / 流水">
+                      <n-tab-pane name="diag" tab="异常诊断">
+                        <template v-if="agvCtuDiag">
+                          <div class="parse-summary" style="margin-top:0">
+                            <div class="parse-stat">
+                              <span>任务退出</span>
+                              <strong>{{ agvCtuDiag.exit_ok + agvCtuDiag.exit_fail }} 次<template v-if="agvCtuDiag.exit_fail">，异常 {{ agvCtuDiag.exit_fail }} 次</template></strong>
+                            </div>
+                            <div v-for="c in agvCtuDiag.exit_codes" :key="c.code" class="parse-stat">
+                              <span>退出码 {{ c.code }}（{{ c.ok ? '正常' : '异常' }}）</span>
+                              <strong :class="{ 'ctu-err-text': !c.ok }">{{ c.label || '未知' }} × {{ c.count }}</strong>
+                            </div>
+                            <div class="parse-stat">
+                              <span>储位层状态校验</span>
+                              <strong>{{ (agvCtuMaterials.storage_checks || []).length }} 组<template v-if="ctuCheckFailCount">，失败 {{ ctuCheckFailCount }} 组</template></strong>
+                            </div>
+                            <div class="parse-stat">
+                              <span>储位存在传感器变化</span>
+                              <strong>{{ (agvCtuMaterials.storage_floor_events || []).length }} 次</strong>
+                            </div>
+                            <div class="parse-stat">
+                              <span>各层储位变化</span>
+                              <strong>{{ (agvCtuMaterials.storage_grid_events || []).length }} 次（原始快照 {{ agvCtuMaterials.storage_grid_total ?? 0 }} 行）</strong>
+                            </div>
+                          </div>
+
+                          <n-divider orientation="left" style="margin:12px 0 8px">
+                            异常退出诊断（{{ agvCtuDiag.failures.length }} 条）
+                          </n-divider>
+                          <n-text v-if="!agvCtuDiag.failures.length" type="success">未发现 CTU 异常退出</n-text>
+                          <div v-for="(f, idx) in agvCtuDiag.failures" :key="idx" class="ctu-fail-card">
+                            <div class="ctu-fail-head">
+                              <n-tag size="small" type="error" :bordered="false">退出码 {{ f.code }}</n-tag>
+                              <strong>{{ f.label || '未知退出码' }}</strong>
+                              <span class="ctu-fail-muted">{{ f.time }}</span>
+                            </div>
+                            <div class="ctu-fail-detail">{{ f.detail || '日志中未找到进一步上下文' }}</div>
+                            <div class="ctu-fail-rows">
+                              <div v-if="f.storage_check" class="ctu-fail-row">
+                                <span class="ctu-fail-key">储位状态校验</span>
+                                <n-space size="small" align="center">
+                                  <n-tag size="small">层 {{ f.storage_check.floor }}</n-tag>
+                                  <n-tag size="small">期望 {{ f.storage_check.target_state_text || ctuStateText(f.storage_check.target_state) }}</n-tag>
+                                  <n-tag size="small" :type="f.storage_check.target_state === f.storage_check.cur_state ? 'success' : 'warning'">实际 {{ f.storage_check.cur_state_text || ctuStateText(f.storage_check.cur_state) }}</n-tag>
+                                  <n-tag size="small" :type="ctuCheckRetTagType(f.storage_check.ret)">ret {{ f.storage_check.ret }} {{ f.storage_check.ret_text || '' }}</n-tag>
+                                  <n-tag size="small">wait_cnt {{ f.storage_check.wait_cnt ?? '-' }}</n-tag>
+                                  <n-tag v-if="f.storage_check.expand_stat !== undefined && f.storage_check.expand_stat !== null" size="small">expand_stat {{ f.storage_check.expand_stat }}</n-tag>
+                                </n-space>
+                              </div>
+                              <div v-if="f.floor_events && f.floor_events.length" class="ctu-fail-row">
+                                <span class="ctu-fail-key">储位存在传感器</span>
+                                <n-space size="small" align="center">
+                                  <n-tag size="small">层 {{ f.floor_events[0].floor }}</n-tag>
+                                  <n-tag size="small" :type="f.floor_events.length > 1 ? 'error' : 'warning'">
+                                    {{ f.floor_events.length > 1 ? `跳变 ${f.floor_events.length} 次` : '状态变化' }}：{{ ctuFloorSeqText(f.floor_events) }}
+                                  </n-tag>
+                                </n-space>
+                              </div>
+                              <div v-if="f.grid" class="ctu-fail-row">
+                                <span class="ctu-fail-key">储位料箱快照</span>
+                                <n-space size="small" align="center">
+                                  <n-tag v-for="l in ctuGridLayers(f.grid)" :key="l.index" size="small">层{{ l.index }} {{ l.value }}</n-tag>
+                                  <n-tag v-if="!ctuGridLayers(f.grid).length" size="small" type="success">各层空</n-tag>
+                                  <n-tag size="small" :type="f.grid.act_exist ? 'warning' : 'default'">执行机构 {{ f.grid.act_material_id || (f.grid.act_exist ? '有料箱' : '空') }}</n-tag>
+                                  <n-tag size="small">mask 0x{{ (f.grid.material_exist_mask ?? 0).toString(16) }}</n-tag>
+                                  <span class="ctu-fail-muted">快照于 {{ f.grid.time }}</span>
+                                </n-space>
+                              </div>
+                              <div v-if="f.state || f.move_req" class="ctu-fail-row">
+                                <span class="ctu-fail-key">当时上下文</span>
+                                <n-space size="small" align="center">
+                                  <n-tag v-if="f.state" size="small">状态机 {{ f.state.state }} {{ f.state.state_label || '' }}</n-tag>
+                                  <n-tag v-if="f.move_req && f.move_req.tid !== undefined" size="small">任务 tid {{ f.move_req.tid }} / stid {{ f.move_req.stid }}</n-tag>
+                                  <n-tag v-if="f.move_req && f.move_req.action_type_label" size="small">{{ f.move_req.action_type_label }}</n-tag>
+                                  <n-tag v-if="f.move_req && f.move_req.final_mission !== undefined && f.move_req.final_mission !== null" size="small">final_mission {{ f.move_req.final_mission }}</n-tag>
+                                </n-space>
+                              </div>
+                            </div>
+                          </div>
+
+                          </template>
+                        <n-text v-else depth="3">无诊断信息</n-text>
+                        <div v-if="(agvCtuMaterials.storage_grid_events || []).length" style="margin-top:10px">
+                          <n-button size="tiny" secondary @click="agvCtuTab = 'storage'">▶ 查看各层储位状态转移</n-button>
+                        </div>
+                      </n-tab-pane>
+
+                      <n-tab-pane name="storage" tab="储位状态转移">
+                        <template v-if="(agvCtuMaterials.storage_grid_events || []).length">
+                          <n-text depth="3" style="font-size:12px;display:block;margin-bottom:8px">
+                            按时间顺序回放各层储位与执行机构的料箱变化（已忽略举升/旋转等位姿变化）· 绿色新增 / 红色移出 / 橙色料箱变化
+                          </n-text>
+                          <CtuStorageFlow :events="agvCtuMaterials.storage_grid_events" />
+                        </template>
+                        <n-text v-else depth="3">无储位变化记录</n-text>
+                      </n-tab-pane>
+
+                      <n-tab-pane name="task" tab="状态 / 流水">
+                        <template v-if="agvParseResult.ctu.sm_states.length">
+                          <n-divider orientation="left" style="margin-top:0">状态机转移（去噪后 {{ agvParseResult.ctu.sm_states.length }} 组 / 原始 {{ agvParseResult.ctu.sm_state_total ?? agvParseResult.ctu.sm_states.length }} 次）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1050"
+                            :columns="dcols(agvParseResult.ctu.sm_states, ['time','occurrences','last_time','transition_text','state','state_label','convert_state','convert_state_label','goto','in_loop'])"
+                            :data="agvParseResult.ctu.sm_states" :pagination="pageOpts(agvParseResult.ctu.sm_states)" />
+                        </template>
                         <template v-if="agvParseResult.ctu.move_reqs.length">
-                          <n-divider orientation="left" style="margin-top:0">平台移动请求（plat_move_req_v2）</n-divider>
+                          <n-divider orientation="left">平台移动请求（plat_move_req_v2，去噪后 {{ agvParseResult.ctu.move_reqs.length }} 条 / 原始 {{ agvParseResult.ctu.move_req_total ?? agvParseResult.ctu.move_reqs.length }} 次）</n-divider>
                           <n-data-table size="small" :bordered="false" :scroll-x="1200"
-                            :columns="cols(agvParseResult.ctu.move_reqs, ['time','action_type','action_type_label','act','act_label','lift_height','shelf_height','shelf_depth','bin_type','ctnr_type','storage_floor','storage_dir','path_dir','pod_detect_type'])"
-                            :data="agvParseResult.ctu.move_reqs" />
+                            :columns="dcols(agvParseResult.ctu.move_reqs, ['time','occurrences','last_time','action_type_label','tid','stid','move_type','max_vel','barrier_level','obs_sens_disable','final_mission','pause_task','add_action_time'])"
+                            :data="agvParseResult.ctu.move_reqs" :pagination="pageOpts(agvParseResult.ctu.move_reqs)" />
                         </template>
                         <template v-if="agvParseResult.ctu.act_sends.length">
-                          <n-divider orientation="left">任务分解动作下发（ctu_act_send）</n-divider>
+                          <n-divider orientation="left">任务分解动作下发（ctu_act_send，去噪后 {{ agvParseResult.ctu.act_sends.length }} 条 / 原始 {{ agvParseResult.ctu.act_send_total ?? agvParseResult.ctu.act_sends.length }} 条）</n-divider>
                           <n-data-table size="small" :bordered="false" :scroll-x="1300"
-                            :columns="cols(agvParseResult.ctu.act_sends, ['time','act','act_label','seq','bin_height','bin_theta','bin_offset_low','bin_offset_h','ctnr_id','ctnr_length','width','height','sto_col','sto_row','align_type','b_cache_dock','res_scene','mode','ret','run','advance_tsk'])"
-                            :data="agvParseResult.ctu.act_sends" />
+                            :columns="dcols(agvParseResult.ctu.act_sends, ['time','occurrences','last_time','act','act_label','ret','mode','run','advance_tsk','bin_height','bin_theta','ctnr_length','width','height','align_type','b_cache_dock','res_scene'])"
+                            :data="agvParseResult.ctu.act_sends" :pagination="pageOpts(agvParseResult.ctu.act_sends)" />
                         </template>
                         <template v-if="agvParseResult.ctu.sm_posts.length">
-                          <n-divider orientation="left">动作发送确认（ctu_sm_post）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="600"
-                            :columns="cols(agvParseResult.ctu.sm_posts, ['time','task_seq','tid','sid','act','act_label'])"
+                          <n-divider orientation="left">动作发送确认（ctu_sm_post，去噪后 {{ agvParseResult.ctu.sm_posts.length }} 组 / 原始 {{ agvParseResult.ctu.sm_post_total ?? agvParseResult.ctu.sm_posts.length }} 条）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="760"
+                            :columns="dcols(agvParseResult.ctu.sm_posts, ['time','occurrences','last_time','tid','sid','act','act_label','ret'])"
                             :data="agvParseResult.ctu.sm_posts" :pagination="pageOpts(agvParseResult.ctu.sm_posts)" />
                         </template>
                         <template v-if="agvParseResult.ctu.decomps.length">
-                          <n-divider orientation="left">动作队列分解（CTU_SM act_queue，共 {{ agvParseResult.ctu.decomp_total }} 条）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="800"
-                            :columns="cols(agvParseResult.ctu.decomps, ['time','act','act_label','i','cmd','cmd_label','param','merge','work_type'])"
+                          <n-divider orientation="left">动作队列分解（CTU_SM act_queue，去噪后 {{ agvParseResult.ctu.decomps.length }} 组 / 原始 {{ agvParseResult.ctu.decomp_total }} 条）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1000"
+                            :columns="dcols(agvParseResult.ctu.decomps, ['time','occurrences','last_time','act','act_label','i','cmd','cmd_label','param','merge','work_type'])"
                             :data="agvParseResult.ctu.decomps" :pagination="pageOpts(agvParseResult.ctu.decomps)" />
                         </template>
-                        <template v-if="agvParseResult.ctu.sm_states.length">
-                          <n-divider orientation="left">状态机跳转（ctu sm machine）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="800"
-                            :columns="cols(agvParseResult.ctu.sm_states, ['time','state','state_label','convert_state','convert_state_label','goto','in_loop'])"
-                            :data="agvParseResult.ctu.sm_states" :pagination="pageOpts(agvParseResult.ctu.sm_states)" />
-                        </template>
-                        <n-text v-if="!agvParseResult.ctu.move_reqs.length && !agvParseResult.ctu.act_sends.length && !agvParseResult.ctu.decomps.length && !agvParseResult.ctu.sm_states.length" depth="3">无 CTU 任务流水记录</n-text>
+                        <n-text v-if="!agvParseResult.ctu.move_reqs.length && !agvParseResult.ctu.act_sends.length && !agvParseResult.ctu.decomps.length && !agvParseResult.ctu.sm_states.length && !agvParseResult.ctu.sm_posts.length" depth="3">无 CTU 任务流水记录</n-text>
                       </n-tab-pane>
 
                       <n-tab-pane name="actions" tab="动作 / 校验">
                         <template v-if="agvParseResult.ctu.exits.length">
-                          <n-divider orientation="left" style="margin-top:0">任务退出（ctu_run_exit）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="700"
-                            :columns="cols(agvParseResult.ctu.exits, ['time','code','label','ok'])"
+                          <n-divider orientation="left" style="margin-top:0">任务退出（ctu_run_exit，去噪后 {{ agvParseResult.ctu.exits.length }} 组 / 原始 {{ agvParseResult.ctu.exit_total ?? agvParseResult.ctu.exits.length }} 次）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="760"
+                            :columns="dcols(agvParseResult.ctu.exits, ['time','occurrences','last_time','code','label','ok'])"
                             :data="agvParseResult.ctu.exits" :pagination="pageOpts(agvParseResult.ctu.exits)" />
                         </template>
                         <template v-if="agvParseResult.ctu.actions.length">
-                          <n-divider orientation="left">动作执行（enter_ctu_run，共 {{ agvParseResult.ctu.action_total }} 条）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="700"
-                            :columns="cols(agvParseResult.ctu.actions, ['time','queue_idx','queue_num','cmd','cmd_label','param'])"
+                          <n-divider orientation="left">动作执行（enter_ctu_run，去噪后 {{ agvParseResult.ctu.actions.length }} 组 / 原始 {{ agvParseResult.ctu.action_total }} 条）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="820"
+                            :columns="dcols(agvParseResult.ctu.actions, ['time','occurrences','last_time','queue_idx','queue_num','cmd','cmd_label','param'])"
                             :data="agvParseResult.ctu.actions" :pagination="pageOpts(agvParseResult.ctu.actions)" />
                         </template>
                         <template v-if="agvParseResult.ctu.checks.length">
                           <n-divider orientation="left">执行机构校验（ctu_sm_check_*）</n-divider>
                           <n-data-table size="small" :bordered="false" :scroll-x="1100"
                             :columns="cols(agvParseResult.ctu.checks, ['label','name','act_cmd','count','first_time','last_time','ret','ret_counts','latest'])"
-                            :data="agvParseResult.ctu.checks" />
+                            :data="agvParseResult.ctu.checks" :pagination="pageOpts(agvParseResult.ctu.checks)" />
                         </template>
                         <template v-if="agvParseResult.ctu.actuator_cmds.length">
                           <n-divider orientation="left">控制命令下发（ctu ctrl tsk post，共 {{ agvParseResult.ctu.actuator_cmd_total }} 条）</n-divider>
                           <n-data-table size="small" :bordered="false" :scroll-x="700"
                             :columns="cols(agvParseResult.ctu.actuator_cmds, ['name','index','count','first_time','last_time'])"
-                            :data="agvParseResult.ctu.actuator_cmds" />
+                            :data="agvParseResult.ctu.actuator_cmds" :pagination="pageOpts(agvParseResult.ctu.actuator_cmds)" />
                         </template>
                         <n-text v-if="!agvParseResult.ctu.exits.length && !agvParseResult.ctu.actions.length && !agvParseResult.ctu.checks.length && !agvParseResult.ctu.actuator_cmds.length" depth="3">无动作/校验记录</n-text>
                       </n-tab-pane>
 
                       <n-tab-pane name="reco" tab="识别 / 举升">
                         <template v-if="agvParseResult.ctu.params.reco_dock.length">
-                          <n-divider orientation="left" style="margin-top:0">识别对接参数（ctu_get_reco_dock_param）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="1200"
-                            :columns="cols(agvParseResult.ctu.params.reco_dock)"
-                            :data="agvParseResult.ctu.params.reco_dock" />
+                          <n-divider orientation="left" style="margin-top:0">识别对接参数（ctu_get_reco_dock_param，去噪后 {{ agvParseResult.ctu.params.reco_dock.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1300"
+                            :columns="dcols(agvParseResult.ctu.params.reco_dock)"
+                            :data="agvParseResult.ctu.params.reco_dock" :pagination="pageOpts(agvParseResult.ctu.params.reco_dock)" />
                         </template>
                         <template v-if="agvParseResult.ctu.params.reco_dock_code.length">
-                          <n-divider orientation="left">识别码/相机参数（code_info / cam_info）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="1100"
-                            :columns="cols(agvParseResult.ctu.params.reco_dock_code, ['time','kind','index','code_main_type','code_main_type_label','code_sub_type','code_sub_type_label','code_size','edge_size','cam_main_type','cam_idx','wait_camera_update_time','data_update_cnt','data_update_interval'])"
-                            :data="agvParseResult.ctu.params.reco_dock_code" />
+                          <n-divider orientation="left">识别码/相机参数（code_info / cam_info，去噪后 {{ agvParseResult.ctu.params.reco_dock_code.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1200"
+                            :columns="dcols(agvParseResult.ctu.params.reco_dock_code, ['time','occurrences','last_time','kind','index','code_main_type','code_main_type_label','code_sub_type','code_sub_type_label','code_size','edge_size','cam_main_type','cam_idx','wait_camera_update_time','data_update_cnt','data_update_interval'])"
+                            :data="agvParseResult.ctu.params.reco_dock_code" :pagination="pageOpts(agvParseResult.ctu.params.reco_dock_code)" />
                         </template>
                         <template v-if="agvParseResult.ctu.params.plate_calc.length">
-                          <n-divider orientation="left">伸缩参数计算（ctu_calc_plate_*）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="1200"
-                            :columns="cols(agvParseResult.ctu.params.plate_calc)"
-                            :data="agvParseResult.ctu.params.plate_calc" />
+                          <n-divider orientation="left">伸缩参数计算（ctu_calc_plate_*，去噪后 {{ agvParseResult.ctu.params.plate_calc.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1300"
+                            :columns="dcols(agvParseResult.ctu.params.plate_calc)"
+                            :data="agvParseResult.ctu.params.plate_calc" :pagination="pageOpts(agvParseResult.ctu.params.plate_calc)" />
                         </template>
                         <template v-if="agvParseResult.ctu.params.lift_calc.length">
-                          <n-divider orientation="left">举升高度计算（ctu_calc_lift_updown_*）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="1100"
-                            :columns="cols(agvParseResult.ctu.params.lift_calc)"
-                            :data="agvParseResult.ctu.params.lift_calc" />
+                          <n-divider orientation="left">举升高度计算（ctu_calc_lift_updown_*，去噪后 {{ agvParseResult.ctu.params.lift_calc.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1200"
+                            :columns="dcols(agvParseResult.ctu.params.lift_calc)"
+                            :data="agvParseResult.ctu.params.lift_calc" :pagination="pageOpts(agvParseResult.ctu.params.lift_calc)" />
                         </template>
                         <template v-if="agvParseResult.ctu.params.lift_zero.length">
-                          <n-divider orientation="left">举升零位（target_height / lifter_zero_height）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="800"
-                            :columns="cols(agvParseResult.ctu.params.lift_zero)"
-                            :data="agvParseResult.ctu.params.lift_zero" />
+                          <n-divider orientation="left">举升零位（target_height / lifter_zero_height，去噪后 {{ agvParseResult.ctu.params.lift_zero.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="900"
+                            :columns="dcols(agvParseResult.ctu.params.lift_zero)"
+                            :data="agvParseResult.ctu.params.lift_zero" :pagination="pageOpts(agvParseResult.ctu.params.lift_zero)" />
                         </template>
                         <template v-if="agvParseResult.ctu.reco_outputs.length">
-                          <n-divider orientation="left">相机识别结果（共 {{ agvParseResult.ctu.reco_output_total }} 条）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="1200"
+                          <n-divider orientation="left">相机识别结果（去噪后 {{ agvParseResult.ctu.reco_outputs.length }} 组 / 原始 {{ agvParseResult.ctu.reco_output_total }} 条）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1300"
                             :pagination="pageOpts(agvParseResult.ctu.reco_outputs)"
-                            :columns="cols(agvParseResult.ctu.reco_outputs)"
+                            :columns="dcols(agvParseResult.ctu.reco_outputs)"
                             :data="agvParseResult.ctu.reco_outputs" />
                         </template>
                         <template v-if="agvParseResult.ctu.params.misc.length">
-                          <n-divider orientation="left">其他中间参数（MID_PARAM）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="900"
-                            :columns="cols(agvParseResult.ctu.params.misc, ['time','tag','raw'])"
+                          <n-divider orientation="left">其他中间参数（MID_PARAM，去噪后 {{ agvParseResult.ctu.params.misc.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1000"
+                            :columns="dcols(agvParseResult.ctu.params.misc, ['time','occurrences','last_time','tag','raw'])"
                             :data="agvParseResult.ctu.params.misc" :pagination="pageOpts(agvParseResult.ctu.params.misc)" />
                         </template>
                         <n-text v-if="!agvParseResult.ctu.params.reco_dock.length && !agvParseResult.ctu.params.plate_calc.length && !agvParseResult.ctu.params.lift_calc.length && !agvParseResult.ctu.params.lift_zero.length && !agvParseResult.ctu.reco_outputs.length" depth="3">无识别/举升记录</n-text>
@@ -2007,37 +2228,61 @@ loadFileManager();
 
                       <n-tab-pane name="config" tab="仓位 / 容器">
                         <template v-if="agvParseResult.ctu.configs.bins.length">
-                          <n-divider orientation="left" style="margin-top:0">仓位配置（bin_load_cfg_xml_data）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="1300"
-                            :columns="cols(agvParseResult.ctu.configs.bins, ['time','bin_type_code','name','bin_business_type','bin_loc_type','off','bin_l','bin_w','bin_h','code_type','code_type_label','sub_type','code_z_type','code_z_type_label','pos_x','pos_y','pos_z','size','low_offset','high_offset','bin_sway_key','grid'])"
-                            :data="agvParseResult.ctu.configs.bins" />
+                          <n-divider orientation="left" style="margin-top:0">仓位配置（bin_load_cfg_xml_data，去噪后 {{ agvParseResult.ctu.configs.bins.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1500"
+                            :columns="dcols(agvParseResult.ctu.configs.bins, ['time','occurrences','last_time','bin_type_code','name','bin_business_type','bin_loc_type','off','bin_l','bin_w','bin_h','code_type','code_type_label','sub_type','code_z_type','code_z_type_label','pos_x','pos_y','pos_z','size','low_offset','high_offset','bin_sway_key','grid'])"
+                            :data="agvParseResult.ctu.configs.bins" :pagination="pageOpts(agvParseResult.ctu.configs.bins)" />
                         </template>
                         <template v-if="agvParseResult.ctu.configs.ctnrs.length">
-                          <n-divider orientation="left">容器配置（ctnr_load_cfg_xml_data）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="1300"
-                            :columns="cols(agvParseResult.ctu.configs.ctnrs, ['time','ctnr_type_code','name','ctnr_business_type','size_l','size_w','size_h','bot_size_l','bot_size_w','code_type','code_type_label','sub_type','loc','code_pos_x','code_pos_y','code_pos_z','size','ctnr_code_grid_size'])"
-                            :data="agvParseResult.ctu.configs.ctnrs" />
+                          <n-divider orientation="left">容器配置（ctnr_load_cfg_xml_data，去噪后 {{ agvParseResult.ctu.configs.ctnrs.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1500"
+                            :columns="dcols(agvParseResult.ctu.configs.ctnrs, ['time','occurrences','last_time','ctnr_type_code','name','ctnr_business_type','size_l','size_w','size_h','bot_size_l','bot_size_w','code_type','code_type_label','sub_type','loc','code_pos_x','code_pos_y','code_pos_z','size','ctnr_code_grid_size'])"
+                            :data="agvParseResult.ctu.configs.ctnrs" :pagination="pageOpts(agvParseResult.ctu.configs.ctnrs)" />
                         </template>
                         <template v-if="agvParseResult.ctu.configs.bin_matches.length">
-                          <n-divider orientation="left">仓位类型匹配（search_bin_type_code）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="600"
-                            :columns="cols(agvParseResult.ctu.configs.bin_matches, ['time','found','type_code','match_idx','raw'])"
+                          <n-divider orientation="left">仓位类型匹配（search_bin_type_code，去噪后 {{ agvParseResult.ctu.configs.bin_matches.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="800"
+                            :columns="dcols(agvParseResult.ctu.configs.bin_matches, ['time','occurrences','last_time','found','type_code','match_idx','raw'])"
                             :data="agvParseResult.ctu.configs.bin_matches" :pagination="pageOpts(agvParseResult.ctu.configs.bin_matches)" />
                         </template>
                         <template v-if="agvParseResult.ctu.configs.ctnr_matches.length">
-                          <n-divider orientation="left">容器类型匹配（search_ctnr_type_code）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="600"
-                            :columns="cols(agvParseResult.ctu.configs.ctnr_matches, ['time','found','type_code','match_idx','raw'])"
+                          <n-divider orientation="left">容器类型匹配（search_ctnr_type_code，去噪后 {{ agvParseResult.ctu.configs.ctnr_matches.length }} 组）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="900"
+                            :columns="dcols(agvParseResult.ctu.configs.ctnr_matches, ['time','occurrences','last_time','found','type_code','match_idx','raw'])"
                             :data="agvParseResult.ctu.configs.ctnr_matches" :pagination="pageOpts(agvParseResult.ctu.configs.ctnr_matches)" />
                         </template>
                         <n-text v-if="!agvParseResult.ctu.configs.bins.length && !agvParseResult.ctu.configs.ctnrs.length && !agvParseResult.ctu.configs.bin_matches.length && !agvParseResult.ctu.configs.ctnr_matches.length" depth="3">无仓位/容器配置记录</n-text>
                       </n-tab-pane>
 
                       <n-tab-pane name="materials" tab="物料状态">
+                        <template v-if="agvParseResult.ctu.materials.storage_checks.length">
+                          <n-divider orientation="left" style="margin-top:0">
+                            储位层状态校验（ctu_check_storage_material_state，去噪后 {{ agvParseResult.ctu.materials.storage_checks.length }} 组 / 已忽略等待轮询 wait_cnt）
+                          </n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1100"
+                            :columns="dcols(agvParseResult.ctu.materials.storage_checks, ['time','occurrences','last_time','floor','target_state_text','cur_state_text','ret','ret_text','wait_cnt','expand_stat','param'])"
+                            :data="agvParseResult.ctu.materials.storage_checks" :pagination="pageOpts(agvParseResult.ctu.materials.storage_checks)" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.materials.storage_floor_events.length">
+                          <n-divider orientation="left">
+                            储位存在传感器状态变化（check_storage_whether_exist_material，共 {{ agvParseResult.ctu.materials.storage_floor_event_total ?? agvParseResult.ctu.materials.storage_floor_events.length }} 次）
+                          </n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="600"
+                            :columns="cols(agvParseResult.ctu.materials.storage_floor_events, ['time','floor','old_status','new_status'])"
+                            :data="agvParseResult.ctu.materials.storage_floor_events" :pagination="pageOpts(agvParseResult.ctu.materials.storage_floor_events)" />
+                        </template>
+                        <template v-if="agvParseResult.ctu.materials.storage_grid_events.length">
+                          <n-divider orientation="left">
+                            各层储位变化（去噪，共 {{ agvParseResult.ctu.materials.storage_grid_events.length }} 次）
+                          </n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="900"
+                            :columns="cols(agvParseResult.ctu.materials.storage_grid_events, ['time','storage_grid_exist','act_exist','act_material_id','material_exist_mask','material_info_text'])"
+                            :data="agvParseResult.ctu.materials.storage_grid_events" :pagination="pageOpts(agvParseResult.ctu.materials.storage_grid_events)" />
+                        </template>
                         <template v-if="agvParseResult.ctu.materials.clamp_states.length">
-                          <n-divider orientation="left" style="margin-top:0">执行机构料箱状态（ctu_check_clamp_material_state）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="800"
-                            :columns="cols(agvParseResult.ctu.materials.clamp_states, ['time','target_state','cur_state','check_method','check_mask','ret','wait_cnt'])"
+                          <n-divider orientation="left">执行机构料箱状态（ctu_check_clamp_material_state，去噪后 {{ agvParseResult.ctu.materials.clamp_states.length }} 组 / 已忽略等待轮询）</n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="950"
+                            :columns="dcols(agvParseResult.ctu.materials.clamp_states, ['time','occurrences','last_time','target_state','cur_state','check_method','check_mask','ret','wait_cnt','expand_stat','param','method','mask'])"
                             :data="agvParseResult.ctu.materials.clamp_states" :pagination="pageOpts(agvParseResult.ctu.materials.clamp_states)" />
                         </template>
                         <template v-if="agvParseResult.ctu.materials.protrude_checks.length">
@@ -2047,12 +2292,14 @@ loadFileManager();
                             :data="agvParseResult.ctu.materials.protrude_checks" :pagination="pageOpts(agvParseResult.ctu.materials.protrude_checks)" />
                         </template>
                         <template v-if="agvParseResult.ctu.materials.storage_grids.length">
-                          <n-divider orientation="left">储格/料箱信息更新（storage_grid_exist）</n-divider>
-                          <n-data-table size="small" :bordered="false" :scroll-x="900"
-                            :columns="cols(agvParseResult.ctu.materials.storage_grids, ['time','storage_grid_exist','act_exist','act_material_id','material_exist_mask','material_info'])"
+                          <n-divider orientation="left">
+                            储格快照（storage_grid_exist，去噪后 {{ agvParseResult.ctu.materials.storage_grids.length }} 组 / 原始 {{ agvParseResult.ctu.materials.storage_grid_total ?? agvParseResult.ctu.materials.storage_grids.length }} 行，已忽略举升/摆动/旋转等位姿变化）
+                          </n-divider>
+                          <n-data-table size="small" :bordered="false" :scroll-x="1100"
+                            :columns="dcols(agvParseResult.ctu.materials.storage_grids, ['time','occurrences','last_time','storage_grid_exist','act_exist','act_material_id','material_exist_mask','material_info_text'])"
                             :data="agvParseResult.ctu.materials.storage_grids" :pagination="pageOpts(agvParseResult.ctu.materials.storage_grids)" />
                         </template>
-                        <n-text v-if="!agvParseResult.ctu.materials.clamp_states.length && !agvParseResult.ctu.materials.protrude_checks.length && !agvParseResult.ctu.materials.storage_grids.length" depth="3">无物料状态记录</n-text>
+                        <n-text v-if="!agvParseResult.ctu.materials.storage_checks.length && !agvParseResult.ctu.materials.storage_floor_events.length && !agvParseResult.ctu.materials.storage_grid_events.length && !agvParseResult.ctu.materials.clamp_states.length && !agvParseResult.ctu.materials.protrude_checks.length && !agvParseResult.ctu.materials.storage_grids.length" depth="3">无物料状态记录</n-text>
                       </n-tab-pane>
                     </n-tabs>
                   </n-tab-pane>
@@ -2666,6 +2913,69 @@ loadFileManager();
 }
 .parse-latest {
   margin-top: 4px;
+}
+.ctu-err-text {
+  color: #d03050;
+}
+.ctu-fail-card {
+  border: 1px solid var(--n-border-color, #e0e0e0);
+  border-left: 3px solid #d03050;
+  border-radius: 6px;
+  background: var(--n-color-embedded);
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.ctu-fail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ctu-fail-head strong {
+  font-size: 14px;
+}
+.ctu-fail-muted {
+  font-size: 12px;
+  color: var(--n-text-color-3);
+}
+.ctu-fail-detail {
+  margin: 6px 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+.ctu-fail-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ctu-fail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ctu-fail-key {
+  font-size: 12px;
+  color: var(--n-text-color-3);
+  min-width: 96px;
+  flex-shrink: 0;
+}
+.ctu-grid-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.ctu-grid-event {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--n-color-embedded);
 }
 .hover-bar {
   height: 28px;

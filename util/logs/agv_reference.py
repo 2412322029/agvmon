@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from functools import lru_cache
 
 from util.core.paths import DATA_DIR
@@ -37,6 +38,8 @@ def _load() -> dict:
         "main": {},
         "status_v1": {},
         "status_v2": {},
+        "status_v2_meta": {},
+        "status_v2_by_name": {},
         "meta": {},
     }
     if not os.path.exists(REFERENCE_PATH):
@@ -98,17 +101,32 @@ def _load() -> dict:
             status_v1[item["status"]] = name
 
     status_v2 = {}
+    status_v2_meta = {}
+    status_v2_by_name = {}
     for item in data.get("robot_status_v2") or []:
         name = item.get("name")
         code = item.get("v2_status")
         if name and code is not None:
             status_v2[code] = name
+        if code is not None:
+            status_v2_meta[code] = {
+                "name": name,
+                "status_type": item.get("status_type"),
+                "abnormal": bool(item.get("abnormal")),
+            }
+        if name:
+            status_v2_by_name[name] = {
+                "status_type": item.get("status_type"),
+                "abnormal": bool(item.get("abnormal")),
+            }
 
     return {
         "alarms": alarms,
         "main": main_names,
         "status_v1": status_v1,
         "status_v2": status_v2,
+        "status_v2_meta": status_v2_meta,
+        "status_v2_by_name": status_v2_by_name,
         "meta": data.get("meta") or {},
     }
 
@@ -144,3 +162,30 @@ def status_name(status, raw: str | None = None) -> str | None:
     if isinstance(raw, str) and raw.lower().startswith("0x"):
         return cat["status_v2"].get(status) or cat["status_v1"].get(status)
     return cat["status_v1"].get(status) or cat["status_v2"].get(status)
+
+
+_ABNORMAL_STATUS_RE = re.compile(r"异常|遇障|故障|错误|失败|超时|失联|堵转|报警|警告|超限|偏离")
+_NON_FAULT_STATUS_TYPES = {"特殊状态", "任务执行", "动态任务", "CTU任务状态", "洗轮机业务"}
+
+
+def status_meta(status, raw: str | None = None) -> dict:
+    """机器人状态分类：名称、类型与是否属于异常状态。"""
+    name = status_name(status, raw)
+    cat = _load()
+    meta = None
+    if isinstance(raw, str) and raw.lower().startswith("0x"):
+        meta = cat["status_v2_meta"].get(status)
+    elif name:
+        meta = cat["status_v2_by_name"].get(name)
+    abnormal = None
+    status_type = None
+    if meta:
+        status_type = meta.get("status_type")
+        abnormal = bool(meta.get("abnormal"))
+        if status_type in _NON_FAULT_STATUS_TYPES:
+            abnormal = False
+    if abnormal is None:
+        abnormal = bool(name and _ABNORMAL_STATUS_RE.search(name))
+    if abnormal and not status_type:
+        status_type = "异常"
+    return {"name": name, "status_type": status_type, "abnormal": bool(abnormal)}

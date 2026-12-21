@@ -9,12 +9,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections import Counter
 from datetime import datetime
 
-from util.logs.agv_reference import alarm_info, status_name
+from util.logs.agv_reference import alarm_info, status_meta, status_name
 from util.logs.agvlog import merge_pio_records, parse_agv_logs
 
 MOVE_TYPE = {
@@ -284,7 +285,7 @@ _LINE_RE = re.compile(
     r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\[([^\]]+)\]\[([^\]]+)\]\[([^\]]+)\](.*)$"
 )
 _KV_RE = re.compile(
-    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*(?:[:=]\s*|\s+)(-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?))"
+    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*(?:[:=]\s*|\s+)(-?(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?))"
 )
 
 _SPACED_KEYS = [
@@ -341,6 +342,7 @@ _FAST_KEYWORDS = (
     "bin_load_cfg_xml_data",
     "ctnr_load_cfg_xml_data",
     "storage_grid_exist",
+    "check_storage_whether_exist_material",
     "get_shelf_code_calib",
     "target_height",
     "lifter_zero_height",
@@ -353,6 +355,7 @@ _STATUS_KEYS = {
 
 MAX_RECO_RECORDS = 2000
 MAX_CTU_ACTIONS = 5000
+MAX_CTU_EVENTS = 5000
 MAX_ACTUATOR_RECENT = 500
 
 
@@ -468,15 +471,20 @@ class _AgvLogParser:
         self._last_obs_sig = None
 
         self.ctu_move_reqs = []
+        self.ctu_move_req_total = 0
         self.ctu_act_sends = []
+        self.ctu_act_send_total = 0
         self.ctu_sm_posts = []
+        self.ctu_sm_post_total = 0
         self.ctu_decomps = []
         self.ctu_decomp_total = 0
         self.ctu_actions = []
         self.ctu_action_total = 0
         self.ctu_sm_states = []
+        self.ctu_sm_state_total = 0
         self._last_sm_sig = None
         self.ctu_exits = []
+        self.ctu_exit_total = 0
         self.actuator_cmds = {}
         self.actuator_cmd_total = 0
         self.actuator_recent = []
@@ -502,7 +510,15 @@ class _AgvLogParser:
         self.protrude_checks = []
         self._last_protrude_sig = None
         self.storage_grids = []
+        self.storage_grid_total = 0
         self._last_grid_sig = None
+        self.storage_grid_events = []
+        self._last_grid_occ_sig = None
+        self.storage_checks = []
+        self.storage_check_total = 0
+        self._last_storage_chk_sig = None
+        self.storage_floor_events = []
+        self.storage_floor_event_total = 0
 
     def _touch_time(self, ts):
         if not ts:
@@ -553,8 +569,10 @@ class _AgvLogParser:
         if "ctu_act_send" in body:
             self._handle_ctu_act_send(ts, body)
         if "ctu_sm_post" in body:
-            f = _parse_kv(body)
-            self.ctu_sm_posts.append({"time": ts, **f})
+            self.ctu_sm_post_total += 1
+            if len(self.ctu_sm_posts) < MAX_CTU_EVENTS:
+                f = _parse_kv(body)
+                self.ctu_sm_posts.append({"time": ts, **f})
         if "ctu sm machine" in body:
             self._handle_sm_state(ts, body)
         if "ctu act_queue" in body:
@@ -607,6 +625,10 @@ class _AgvLogParser:
             self._handle_protrude(ts, body)
         if "storage_grid_exist" in body:
             self._handle_storage_grid(ts, body)
+        if "ctu_check_storage_material_state" in body:
+            self._handle_storage_check(ts, body)
+        if "check_storage_whether_exist_material" in body:
+            self._handle_storage_floor_event(ts, body)
 
     # ── PIO ──
     def _handle_pio(self, ts, seq, body):
@@ -963,8 +985,10 @@ class _AgvLogParser:
         m = re.search(r"plat_move_req_v2\s+recie?ved,?\s*(.*)$", body)
         if not m:
             return
-        f = _parse_kv(m.group(1))
-        self.ctu_move_reqs.append({"time": ts, **f})
+        self.ctu_move_req_total += 1
+        if len(self.ctu_move_reqs) < MAX_CTU_EVENTS:
+            f = _parse_kv(m.group(1))
+            self.ctu_move_reqs.append({"time": ts, **f})
 
     def _handle_ctu_act_send(self, ts, body):
         self.features["ctu"] += 1
@@ -990,7 +1014,9 @@ class _AgvLogParser:
                 fields["seq"] = int(m.group(1))
         if not fields:
             fields = _parse_kv(body)
-        self.ctu_act_sends.append({"time": ts, **fields})
+        self.ctu_act_send_total += 1
+        if len(self.ctu_act_sends) < MAX_CTU_EVENTS:
+            self.ctu_act_sends.append({"time": ts, **fields})
 
     def _handle_sm_state(self, ts, body):
         self.features["ctu"] += 1
@@ -999,7 +1025,9 @@ class _AgvLogParser:
         if sig == self._last_sm_sig:
             return
         self._last_sm_sig = sig
-        self.ctu_sm_states.append({"time": ts, **f})
+        self.ctu_sm_state_total += 1
+        if len(self.ctu_sm_states) < MAX_CTU_EVENTS:
+            self.ctu_sm_states.append({"time": ts, **f})
 
     def _handle_ctu_decomp(self, ts, body):
         self.features["ctu"] += 1
@@ -1021,12 +1049,14 @@ class _AgvLogParser:
         if not m:
             return
         code = int(m.group(1))
-        self.ctu_exits.append({
-            "time": ts,
-            "code": code,
-            "label": CTU_RUN_EXIT.get(code),
-            "ok": code == 0,
-        })
+        self.ctu_exit_total += 1
+        if len(self.ctu_exits) < MAX_CTU_EVENTS:
+            self.ctu_exits.append({
+                "time": ts,
+                "code": code,
+                "label": CTU_RUN_EXIT.get(code),
+                "ok": code == 0,
+            })
 
     def _handle_ctu_check(self, ts, body):
         self.features["ctu"] += 1
@@ -1259,19 +1289,95 @@ class _AgvLogParser:
 
     def _handle_storage_grid(self, ts, body):
         self.features["ctu"] += 1
+        self.storage_grid_total += 1
         f = _parse_kv(body)
+        m = re.search(r"act material_id\s+([^,\s]+)", body)
+        if m:
+            f["act_material_id"] = m.group(1)
         materials = []
-        for m in re.finditer(
-            r"material_info\[(\d+)\]\s*([^,\[]*?)(?=\s*material_info\[|,|$)", body
+        for mm in re.finditer(
+            r"material_info\[(\d+)\]\s*([^,\[]*?)(?=\s*(?:material_info\[|detect_material)|,|$)",
+            body,
         ):
-            materials.append({"index": int(m.group(1)), "value": m.group(2).strip()})
+            materials.append({"index": int(mm.group(1)), "value": mm.group(2).strip()})
         if materials:
             f["material_info"] = materials
+            layers = [f"层{it['index']} {it['value']}" for it in materials if it["value"]]
+            f["material_info_text"] = " / ".join(layers) if layers else "无料箱"
+        occ = {
+            "storage_grid_exist": f.get("storage_grid_exist"),
+            "act_exist": f.get("act_exist"),
+            "act_material_id": f.get("act_material_id"),
+            "material_exist_mask": f.get("material_exist_mask"),
+            "material_info": materials,
+            "material_info_text": f.get("material_info_text", "无料箱"),
+            "material_detect_enable": f.get("material_detect_enable"),
+            "cache_dock_enable": f.get("cache_dock_enable"),
+        }
+        occ_sig = _signature({
+            k: occ[k]
+            for k in (
+                "storage_grid_exist",
+                "act_exist",
+                "act_material_id",
+                "material_exist_mask",
+                "material_info",
+            )
+        })
+        if occ_sig != self._last_grid_occ_sig:
+            self._last_grid_occ_sig = occ_sig
+            if len(self.storage_grid_events) < MAX_CTU_EVENTS:
+                self.storage_grid_events.append({"time": ts, **occ})
         sig = _signature(f)
         if sig == self._last_grid_sig:
             return
         self._last_grid_sig = sig
-        self.storage_grids.append({"time": ts, **f})
+        if len(self.storage_grids) < MAX_CTU_EVENTS:
+            self.storage_grids.append({"time": ts, **f})
+
+    def _handle_storage_check(self, ts, body):
+        self.features["ctu"] += 1
+        if "storage_material_floor" not in body:
+            f = _parse_kv(body)
+            if self.storage_checks:
+                last = self.storage_checks[-1]
+                if last.get("floor") == f.get("floor") and last.get("ret") == f.get("ret"):
+                    last["expand_stat"] = f.get("expand_stat")
+                    last["param"] = f.get("param")
+            return
+        self.storage_check_total += 1
+        f = _parse_kv(body)
+        floor = f.get("storage_material_floor")
+        rec = {
+            "time": ts,
+            "floor": floor,
+            "target_state": f.get("target_state"),
+            "cur_state": f.get("cur_state"),
+            "ret": f.get("ret"),
+            "wait_cnt": f.get("wait_cnt"),
+        }
+        sig = (floor, rec["target_state"], rec["cur_state"], rec["ret"])
+        if sig == self._last_storage_chk_sig:
+            return
+        self._last_storage_chk_sig = sig
+        if len(self.storage_checks) < MAX_CTU_EVENTS:
+            self.storage_checks.append(rec)
+
+    def _handle_storage_floor_event(self, ts, body):
+        self.features["ctu"] += 1
+        m = re.search(
+            r"storage_floor\s+(\d+)\s+status\s+(-?\d+),\s*old_status\s+(-?\d+)", body
+        )
+        if not m:
+            return
+        self.storage_floor_event_total += 1
+        if len(self.storage_floor_events) < MAX_CTU_EVENTS:
+            self.storage_floor_events.append({
+                "time": ts,
+                "floor": int(m.group(1)),
+                "new_status": int(m.group(2)),
+                "old_status": int(m.group(3)),
+            })
 
     # ── 结果整理 ──
     def build_result(self, files: list[str]) -> dict:
@@ -1391,7 +1497,28 @@ class _AgvLogParser:
             item = dict(s)
             item["state_label"] = _label(CTU_SM_STATE, s.get("state"))
             item["convert_state_label"] = _label(CTU_SM_STATE, s.get("convert_state"))
+            item["transition_text"] = (
+                f"{item['state_label'] or s.get('state')}({s.get('state')}) → "
+                f"{item['convert_state_label'] or s.get('convert_state')}({s.get('convert_state')})"
+            )
             sm_states.append(item)
+
+        storage_checks = []
+        for c in self.storage_checks:
+            item = dict(c)
+            item["target_state_text"] = STORAGE_STATE_TEXT.get(c.get("target_state"))
+            item["cur_state_text"] = STORAGE_STATE_TEXT.get(c.get("cur_state"))
+            item["ret_text"] = STORAGE_CHECK_RET_TEXT.get(c.get("ret"))
+            storage_checks.append(item)
+
+        ctu_diagnosis = _build_ctu_diagnosis(
+            self.ctu_exits,
+            storage_checks,
+            self.storage_floor_events,
+            self.storage_grid_events,
+            sm_states,
+            move_reqs,
+        )
 
         checks = sorted(
             self.checks.values(),
@@ -1464,8 +1591,22 @@ class _AgvLogParser:
                 self.clamp_states,
                 self.protrude_checks,
                 self.storage_grids,
+                self.storage_grid_events,
+                self.storage_checks,
+                self.storage_floor_events,
             ]
         )
+
+        raw_schemes = {
+            "precs_params": self.precs_params,
+            "laser_plans": self.laser_plans,
+            "obs_outputs": self.obs_outputs,
+        }
+        schemes_denoised = {
+            "precs_params": _denoise_rows(self.precs_params, mode="group"),
+            "laser_plans": _denoise_rows(self.laser_plans, mode="group"),
+            "obs_outputs": _denoise_rows(self.obs_outputs, mode="group"),
+        }
 
         active_alarms = sum(1 for a in alarms if a.get("active"))
         result = {
@@ -1483,10 +1624,10 @@ class _AgvLogParser:
                     "dispatch_lines": self.dispatch_total,
                     "dispatch_groups": len(dispatches),
                     "executions": len(executions),
-                    "ctu_move_reqs": len(move_reqs),
-                    "ctu_act_sends": len(act_sends),
+                    "ctu_move_reqs": self.ctu_move_req_total,
+                    "ctu_act_sends": self.ctu_act_send_total,
                     "ctu_actions": self.ctu_action_total,
-                    "ctu_exits": len(self.ctu_exits),
+                    "ctu_exits": self.ctu_exit_total,
                     "ctu_exit_errors": sum(1 for x in self.ctu_exits if not x.get("ok")),
                     "alarm_events": self.alarm_events,
                     "alarms": len(alarms),
@@ -1513,55 +1654,82 @@ class _AgvLogParser:
                 ],
             },
             "alarms": alarms,
-            "trig_events": trig_events,
+            "trig_events": _denoise_rows(trig_events, mode="group"),
             "status": {
                 "latest": latest,
                 "segments": status_segments,
                 "distribution": status_distribution,
             },
-            "schemes": {
-                "precs_params": self.precs_params,
-                "laser_plans": self.laser_plans,
-                "obs_outputs": self.obs_outputs,
-            },
+            "schemes": schemes_denoised,
             "pio": {
                 "groups": pio_groups,
                 "info_map": PIO_INFO_MAP,
             },
             "ctu": {
                 "has_data": ctu_has_data,
-                "move_reqs": move_reqs,
-                "act_sends": act_sends,
-                "sm_posts": sm_posts,
-                "decomps": decomps,
+                "move_reqs": _denoise_rows(move_reqs, mode="consecutive"),
+                "move_req_total": self.ctu_move_req_total,
+                "act_sends": _denoise_rows(act_sends, mode="group", ignore=("seq",)),
+                "act_send_total": self.ctu_act_send_total,
+                "sm_posts": _denoise_rows(sm_posts, mode="group", ignore=("task_seq",)),
+                "sm_post_total": self.ctu_sm_post_total,
+                "decomps": _denoise_rows(decomps, mode="group"),
                 "decomp_total": self.ctu_decomp_total,
-                "actions": actions,
+                "actions": _denoise_rows(actions, mode="group"),
                 "action_total": self.ctu_action_total,
-                "sm_states": sm_states,
-                "exits": self.ctu_exits,
+                "sm_states": _denoise_rows(sm_states, mode="group"),
+                "sm_state_total": self.ctu_sm_state_total,
+                "exits": _denoise_rows(self.ctu_exits, mode="consecutive"),
+                "exit_total": self.ctu_exit_total,
                 "actuator_cmds": actuator_cmds,
                 "actuator_cmd_total": self.actuator_cmd_total,
-                "actuator_recent": self.actuator_recent,
+                "actuator_recent": _denoise_rows(self.actuator_recent, mode="group"),
                 "checks": checks,
-                "params": boot_log,
-                "reco_outputs": reco_outputs,
+                "params": {
+                    "reco_dock": _denoise_rows(boot_log["reco_dock"], mode="group"),
+                    "reco_dock_code": _denoise_rows(boot_log["reco_dock_code"], mode="group"),
+                    "plate_calc": _denoise_rows(boot_log["plate_calc"], mode="group"),
+                    "lift_calc": _denoise_rows(boot_log["lift_calc"], mode="group"),
+                    "lift_zero": _denoise_rows(boot_log["lift_zero"], mode="group"),
+                    "misc": _denoise_rows(boot_log["misc"], mode="group"),
+                },
+                "reco_outputs": _denoise_rows(reco_outputs, mode="group"),
                 "reco_output_total": self.reco_output_total,
                 "configs": {
-                    "bins": self.bins,
-                    "ctnrs": self.ctnrs,
-                    "bin_matches": self.bin_matches,
-                    "ctnr_matches": self.ctnr_matches,
+                    "bins": _denoise_rows(self.bins, mode="group"),
+                    "ctnrs": _denoise_rows(self.ctnrs, mode="group"),
+                    "bin_matches": _denoise_rows(self.bin_matches, mode="group"),
+                    "ctnr_matches": _denoise_rows(self.ctnr_matches, mode="group"),
                 },
                 "materials": {
-                    "clamp_states": self.clamp_states,
+                    "clamp_states": _denoise_rows(self.clamp_states, mode="group", ignore=("wait_cnt",)),
                     "protrude_checks": self.protrude_checks,
-                    "storage_grids": self.storage_grids,
+                    "storage_grids": _denoise_rows(
+                        self.storage_grids, mode="group",
+                        ignore=("lift", "sway", "rot", "act_weight"),
+                    ),
+                    "storage_grid_total": self.storage_grid_total,
+                    "storage_grid_events": self.storage_grid_events,
+                    "storage_checks": _denoise_rows(storage_checks, mode="group", ignore=("wait_cnt",)),
+                    "storage_check_total": self.storage_check_total,
+                    "storage_floor_events": self.storage_floor_events,
+                    "storage_floor_event_total": self.storage_floor_event_total,
                 },
+                "diagnosis": ctu_diagnosis,
             },
         }
         timeline = _build_timeline(result)
         result["timeline"] = timeline
         result["summary"]["counts"]["timeline_events"] = len(timeline)
+        result["diagnosis"] = _build_diagnosis(
+            alarms,
+            status_segments,
+            result["tasks"],
+            raw_schemes,
+            pio_groups,
+            ctu_diagnosis,
+        )
+        result["summary"]["counts"]["diagnosis_issues"] = result["diagnosis"]["counts"]["total"]
         category_counts = Counter(e["category"] for e in timeline)
         result["summary"]["timeline_categories"] = [
             {
@@ -1574,6 +1742,578 @@ class _AgvLogParser:
         return result
 
 
+STORAGE_STATE_TEXT = {0: "无料箱", 1: "有料箱"}
+STORAGE_CHECK_RET_TEXT = {0: "等待中", 1: "通过", 2: "超时失败"}
+
+
+def _parse_ts(text):
+    try:
+        return datetime.strptime(text, _TIME_FMT)
+    except (TypeError, ValueError):
+        return None
+
+
+def _last_before(items, ts):
+    target = _parse_ts(ts)
+    if target is None:
+        return None
+    found = None
+    found_dt = None
+    for item in items:
+        dt = _parse_ts(item.get("time"))
+        if dt is None or dt > target:
+            continue
+        if found_dt is None or dt >= found_dt:
+            found_dt = dt
+            found = item
+    return found
+
+
+def _events_within(items, ts, seconds, floor=None):
+    target = _parse_ts(ts)
+    if target is None:
+        return []
+    out = []
+    for item in items:
+        dt = _parse_ts(item.get("time"))
+        if dt is None:
+            continue
+        delta = (target - dt).total_seconds()
+        if 0 <= delta <= seconds and (floor is None or item.get("floor") == floor):
+            out.append(item)
+    return out
+
+
+def _ctu_failure_detail(check, floor_events):
+    parts = []
+    if check:
+        floor = check.get("floor")
+        target = check.get("target_state_text")
+        cur = check.get("cur_state_text")
+        if check.get("ret") == 2:
+            parts.append(
+                f"储位层 {floor} 状态校验超时：期望{target}，实际{cur}"
+                f"（等待 {check.get('wait_cnt')} 次后判定失败）"
+            )
+        else:
+            parts.append(
+                f"储位层 {floor} 状态校验：期望{target}，实际{cur}"
+                f"（{check.get('ret_text') or check.get('ret')}）"
+            )
+    if floor_events:
+        seq = [floor_events[0].get("old_status")] + [e.get("new_status") for e in floor_events]
+        chain = "→".join(
+            ("有" if v == 1 else "无") if v in (0, 1) else str(v) for v in seq
+        )
+        if len(floor_events) > 1:
+            parts.append(f"储位存在状态跳变 {len(floor_events)} 次：{chain}")
+        else:
+            parts.append(
+                f"储位存在状态变化（层 {floor_events[0].get('floor')}）：{chain}"
+            )
+    return "；".join(parts)
+
+
+def _build_ctu_diagnosis(
+    exits, storage_checks, storage_floor_events, storage_grid_events, sm_states, move_reqs
+):
+    exit_counter = Counter()
+    exit_labels = {}
+    for x in exits:
+        code = x.get("code")
+        exit_counter[code] += 1
+        exit_labels.setdefault(code, x.get("label"))
+    exit_codes = [
+        {"code": code, "label": exit_labels.get(code), "count": count, "ok": code == 0}
+        for code, count in exit_counter.items()
+    ]
+    exit_codes.sort(key=lambda c: (c["ok"], -c["count"]))
+    ok_count = exit_counter.get(0, 0)
+    fail_count = sum(count for code, count in exit_counter.items() if code != 0)
+
+    failures = []
+    for x in exits:
+        if x.get("ok"):
+            continue
+        t = x.get("time")
+        chk = _last_before(storage_checks, t)
+        floor = chk.get("floor") if chk else None
+        floors = _events_within(storage_floor_events, t, 5, floor=floor)
+        grid = _last_before(storage_grid_events, t)
+        state = _last_before(sm_states, t)
+        req = _last_before(move_reqs, t)
+        failures.append({
+            "time": t,
+            "code": x.get("code"),
+            "label": x.get("label"),
+            "detail": _ctu_failure_detail(chk, floors),
+            "storage_check": chk,
+            "floor_events": floors,
+            "grid": grid,
+            "state": (
+                {
+                    "time": state.get("time"),
+                    "state": state.get("state"),
+                    "state_label": state.get("state_label"),
+                }
+                if state
+                else None
+            ),
+            "move_req": (
+                {
+                    "time": req.get("time"),
+                    "tid": req.get("tid"),
+                    "stid": req.get("stid"),
+                    "action_type": req.get("action_type"),
+                    "action_type_label": req.get("action_type_label"),
+                    "final_mission": req.get("final_mission"),
+                }
+                if req
+                else None
+            ),
+        })
+    return {
+        "exit_ok": ok_count,
+        "exit_fail": fail_count,
+        "exit_codes": exit_codes,
+        "failures": failures,
+    }
+
+
+def _fmt_duration(seconds):
+    if seconds is None:
+        return "-"
+    try:
+        sec = float(seconds)
+    except (TypeError, ValueError):
+        return "-"
+    if sec < 60:
+        return f"{sec:.0f}s"
+    if sec < 3600:
+        return f"{int(sec // 60)}m{int(sec % 60)}s"
+    return f"{int(sec // 3600)}h{int((sec % 3600) // 60)}m"
+
+
+_SERIOUS_STATUS_RE = re.compile(r"遇障|故障|错误|失败|失联|堵转")
+
+
+def _build_alarm_diagnosis(alarms):
+    groups_map = {}
+    for a in alarms:
+        key = (a.get("m_type"), a.get("s_type"))
+        g = groups_map.get(key)
+        if g is None:
+            g = {
+                "m_type": a.get("m_type"),
+                "s_type": a.get("s_type"),
+                "main_type_name": a.get("main_type_name"),
+                "sub_type_name": a.get("sub_type_name"),
+                "alarm_category_label": a.get("alarm_category_label"),
+                "grade": a.get("grade") if a.get("grade") is not None else a.get("catalog_grade"),
+                "description": a.get("catalog_description"),
+                "solution": a.get("catalog_solution"),
+                "hardware_fault": bool(a.get("hardware_fault")),
+                "count": 0,
+                "active_count": 0,
+                "unmatched_count": 0,
+                "total_duration": 0.0,
+                "max_duration": 0.0,
+                "first_time": None,
+                "last_time": None,
+                "active_since": None,
+                "unmatched_last": None,
+            }
+            groups_map[key] = g
+        g["count"] += 1
+        if a.get("active"):
+            g["active_count"] += 1
+            start = a.get("start_time") or a.get("time")
+            if start and (g["active_since"] is None or start < g["active_since"]):
+                g["active_since"] = start
+        if a.get("unmatched_end"):
+            g["unmatched_count"] += 1
+        dur = a.get("duration")
+        if isinstance(dur, (int, float)):
+            g["total_duration"] += dur
+            g["max_duration"] = max(g["max_duration"], dur)
+        t = a.get("time")
+        if t:
+            if not g["first_time"] or t < g["first_time"]:
+                g["first_time"] = t
+            if not g["last_time"] or t > g["last_time"]:
+                g["last_time"] = t
+            if a.get("unmatched_end") and (
+                not g["unmatched_last"] or t > g["unmatched_last"]
+            ):
+                g["unmatched_last"] = t
+    groups = sorted(
+        groups_map.values(),
+        key=lambda g: (-g["active_count"], -g["count"], g["first_time"] or ""),
+    )
+    issues = []
+    for g in groups:
+        name = g["sub_type_name"] or f'{g["main_type_name"] or "告警"}({g["m_type"]}/{g["s_type"]})'
+        desc = g.get("description") or ""
+        sol = g.get("solution") or ""
+        cat = g.get("alarm_category_label")
+        if g["active_count"]:
+            detail = f'{g.get("active_since") or g["last_time"]} 开始，日志结束时仍未恢复'
+            if desc:
+                detail += f"；{desc}"
+            issues.append({
+                "key": "alarm_active",
+                "level": "error",
+                "title": f"活动告警（未恢复）：{name}",
+                "detail": detail,
+                "solution": sol,
+                "time": g.get("active_since") or g["last_time"],
+                "count": g["active_count"],
+            })
+        if g["unmatched_count"]:
+            unmatched_last = g.get("unmatched_last") or g["last_time"]
+            issues.append({
+                "key": "alarm_unmatched_start",
+                "level": "warning",
+                "title": f"仅见结束、未见开始的告警：{name}",
+                "detail": f"告警开始记录在日志窗口之外（结束于 {unmatched_last}）",
+                "solution": sol,
+                "time": unmatched_last,
+                "count": g["unmatched_count"],
+            })
+        if g["active_count"]:
+            continue
+        if cat == "故障" or g["hardware_fault"]:
+            detail = f'共 {g["count"]} 次，首次 {g["first_time"]}，末次 {g["last_time"]}'
+            if desc:
+                detail += f"；{desc}"
+            issues.append({
+                "key": "alarm_fault",
+                "level": "error",
+                "title": f'故障类告警：{name} × {g["count"]}',
+                "detail": detail,
+                "solution": sol,
+                "time": g["last_time"],
+                "count": g["count"],
+            })
+        elif cat != "日志" and g["count"] >= 3:
+            detail = (
+                f'共 {g["count"]} 次，累计持续 {_fmt_duration(g["total_duration"])}，'
+                f'首次 {g["first_time"]}，末次 {g["last_time"]}'
+            )
+            if desc:
+                detail += f"；{desc}"
+            issues.append({
+                "key": "alarm_frequent",
+                "level": "warning",
+                "title": f'高频告警：{name} × {g["count"]}',
+                "detail": detail,
+                "solution": sol,
+                "time": g["last_time"],
+                "count": g["count"],
+            })
+    return {"issues": issues, "groups": groups}
+
+
+def _build_status_diagnosis(segments):
+    abnormal_segments = []
+    groups_map = {}
+    for s in segments or []:
+        meta = status_meta(s.get("status"), s.get("status_text"))
+        if not meta.get("abnormal"):
+            continue
+        rec = dict(s)
+        rec["status_type"] = meta.get("status_type")
+        rec["abnormal"] = True
+        abnormal_segments.append(rec)
+        key = s.get("status_label") or s.get("status_text")
+        g = groups_map.get(key)
+        if g is None:
+            g = {
+                "status_text": s.get("status_text"),
+                "label": key,
+                "status_type": meta.get("status_type"),
+                "count": 0,
+                "total_duration": 0.0,
+                "max_duration": 0.0,
+                "first_time": None,
+                "last_time": None,
+                "tids": [],
+            }
+            groups_map[key] = g
+        g["count"] += 1
+        dur = s.get("duration")
+        if isinstance(dur, (int, float)):
+            g["total_duration"] += dur
+            g["max_duration"] = max(g["max_duration"], dur)
+        st = s.get("start_time")
+        if st and (not g["first_time"] or st < g["first_time"]):
+            g["first_time"] = st
+        et = s.get("end_time") or st
+        if et and (not g["last_time"] or et > g["last_time"]):
+            g["last_time"] = et
+        tid = s.get("tid")
+        if tid and tid not in g["tids"]:
+            g["tids"].append(tid)
+    groups = sorted(
+        groups_map.values(),
+        key=lambda g: (-g["count"], g["first_time"] or ""),
+    )
+    issues = []
+    for g in groups:
+        label = g["label"] or g["status_text"]
+        serious = bool(_SERIOUS_STATUS_RE.search(str(label)))
+        detail = (
+            f'{g["count"]} 段，累计 {_fmt_duration(g["total_duration"])}，'
+            f'最长 {_fmt_duration(g["max_duration"])}，首次 {g["first_time"]}，末次 {g["last_time"]}'
+        )
+        if g["tids"]:
+            detail += "；涉及任务 tid " + ", ".join(str(t) for t in g["tids"][:5])
+        issues.append({
+            "key": "status_abnormal",
+            "level": "error" if serious else "warning",
+            "title": f'异常状态：{label} × {g["count"]} 段',
+            "detail": detail,
+            "time": g["last_time"],
+            "count": g["count"],
+        })
+    return {"issues": issues, "groups": groups, "abnormal_segments": abnormal_segments}
+
+
+def _build_task_diagnosis(tasks, ctu_failures=None):
+    executions = tasks.get("executions") or []
+    issues = []
+    stop_execs = [
+        e for e in executions
+        if "告警" in (e.get("task_src_label") or "") or e.get("task_src") == 2
+    ]
+    if stop_execs:
+        first, last = stop_execs[0].get("time"), stop_execs[-1].get("time")
+        issues.append({
+            "key": "task_alarm_stop",
+            "level": "warning",
+            "title": f"告警触发的停车任务 × {len(stop_execs)}",
+            "detail": f"{first} ~ {last} 期间执行 {len(stop_execs)} 次停车任务（任务来源：告警模块）",
+            "time": first,
+            "time_end": last,
+            "count": len(stop_execs),
+        })
+    by_tid = {}
+    for e in executions:
+        tid = e.get("tid")
+        if not tid:
+            continue
+        by_tid.setdefault(tid, []).append(e)
+    for tid, rows in by_tid.items():
+        span = _duration(rows[0].get("time"), rows[-1].get("time")) or 0.0
+        if span < 300:
+            continue
+        types = sorted({r.get("task_type_label") or str(r.get("task_type")) for r in rows})
+        issues.append({
+            "key": "task_long_running",
+            "level": "warning",
+            "title": f"任务长耗时：tid {tid}（{_fmt_duration(span)}）",
+            "detail": (
+                f'{rows[0].get("time")} ~ {rows[-1].get("time")}，'
+                f'期间上报执行状态 {len(rows)} 次，类型：{" / ".join(types)}'
+            ),
+            "time": rows[0].get("time"),
+            "time_end": rows[-1].get("time"),
+            "count": len(rows),
+        })
+    for f in ctu_failures or []:
+        mr = f.get("move_req") or {}
+        label = f.get("label") or f'退出码 {f.get("code")}'
+        detail = f.get("detail") or ""
+        if mr.get("tid") is not None:
+            t = f'tid {mr.get("tid")}'
+            if mr.get("action_type_label"):
+                t += f'（{mr.get("action_type_label")}）'
+            detail = f"{t} · {detail}" if detail else t
+        issues.append({
+            "key": "task_ctu_failure",
+            "level": "error",
+            "title": f"CTU 任务异常退出：{label}",
+            "detail": detail,
+            "time": f.get("time"),
+            "count": 1,
+        })
+    return {
+        "issues": issues,
+        "executions": len(executions),
+        "dispatches": len(tasks.get("dispatches") or []),
+    }
+
+
+def _build_scheme_diagnosis(schemes):
+    obs = schemes.get("obs_outputs") or []
+    laser = schemes.get("laser_plans") or []
+    precs = schemes.get("precs_params") or []
+    issues = []
+
+    def _range(items):
+        times = [x.get("time") for x in items if x.get("time")]
+        if not times:
+            return None, None
+        return min(times), max(times)
+
+    disabled = [o for o in obs if o.get("b_main_disable") in (1, True)]
+    if disabled:
+        first, last = _range(disabled)
+        issues.append({
+            "key": "scheme_main_disable",
+            "level": "warning",
+            "title": f"主避障被禁用 × {len(disabled)}",
+            "detail": f"{first} ~ {last} 期间避障输出下发 b_main_disable=1",
+            "time": first,
+            "time_end": last,
+            "count": len(disabled),
+        })
+    limited = [
+        o for o in obs
+        if isinstance(o.get("speed_limit"), (int, float)) and o.get("speed_limit") > 0
+    ]
+    if limited:
+        first, last = _range(limited)
+        vals = sorted({o.get("speed_limit") for o in limited})
+        issues.append({
+            "key": "scheme_speed_limit",
+            "level": "warning",
+            "title": f"避障限速生效 × {len(limited)}",
+            "detail": (
+                f"{first} ~ {last} 期间 speed_limit 非 0"
+                f'（值：{", ".join(str(v) for v in vals[:6])}）'
+            ),
+            "time": first,
+            "time_end": last,
+            "count": len(limited),
+        })
+    neg = []
+    for o in obs:
+        sd = o.get("safe_dist") or []
+        if any(isinstance(v, (int, float)) and v < 0 for v in sd):
+            neg.append((o.get("time"), sd))
+    if not obs:
+        for lp in laser:
+            sd = lp.get("safe_dist") or []
+            if any(isinstance(v, (int, float)) and v < 0 for v in sd):
+                neg.append((lp.get("time"), sd))
+    if neg:
+        first, last = _range([{"time": t} for t, _ in neg])
+        sample = neg[0][1]
+        issues.append({
+            "key": "scheme_negative_safe_dist",
+            "level": "warning",
+            "title": f"避障安全距离含负值 × {len(neg)}",
+            "detail": (
+                f"{first} ~ {last} 期间 safe_dist 出现负值"
+                f'（示例：{", ".join(str(v) for v in sample)}）'
+            ),
+            "time": first,
+            "time_end": last,
+            "count": len(neg),
+        })
+    return {
+        "issues": issues,
+        "precs_params": len(precs),
+        "laser_plans": len(laser),
+        "obs_outputs": len(obs),
+    }
+
+
+def _build_pio_diagnosis(pio_groups):
+    issues = []
+    mismatches = 0
+    for g in pio_groups or []:
+        r = g.get("pio_result")
+        v = g.get("pio_value")
+        if r is None or v is None or r == v:
+            continue
+        mismatches += 1
+        if len(issues) >= 50:
+            continue
+        diff = int(r) ^ int(v)
+        bits = []
+        for i in range(8):
+            if diff & (1 << i):
+                name = PIO_INFO_MAP[i] if i < len(PIO_INFO_MAP) else f"bit{i}"
+                bits.append(f"bit{i} {name}")
+        issues.append({
+            "key": "pio_mismatch",
+            "level": "warning",
+            "title": f"PIO 信号不一致：0x{int(r):02X} ≠ 0x{int(v):02X}",
+            "detail": (
+                f'{g.get("start_time")} ~ {g.get("end_time")}，合并 {g.get("count")} 行；'
+                f'不一致位：{"、".join(bits)}'
+            ),
+            "time": g.get("start_time"),
+            "time_end": g.get("end_time"),
+            "count": g.get("count"),
+        })
+    return {"issues": issues, "mismatches": mismatches, "groups": len(pio_groups or [])}
+
+
+DIAG_SECTION_LABELS = {
+    "tasks": "任务",
+    "alarms": "告警",
+    "status": "状态",
+    "schemes": "方案参数",
+    "pio": "PIO",
+    "ctu": "料箱 CTU",
+}
+DIAG_LEVEL_ORDER = {"error": 0, "warning": 1, "info": 2}
+
+
+def _build_diagnosis(alarms, status_segments, tasks, schemes, pio_groups, ctu_diagnosis):
+    ctu_failures = (ctu_diagnosis or {}).get("failures") or []
+    sections = {
+        "tasks": _build_task_diagnosis(tasks, ctu_failures),
+        "alarms": _build_alarm_diagnosis(alarms),
+        "status": _build_status_diagnosis(status_segments),
+        "schemes": _build_scheme_diagnosis(schemes),
+        "pio": _build_pio_diagnosis(pio_groups),
+        "ctu": {
+            "issues": [
+                {
+                    "key": "ctu_exit_failure",
+                    "level": "error",
+                    "title": f'CTU 异常退出：{f.get("label") or f.get("code")}（退出码 {f.get("code")}）',
+                    "detail": f.get("detail") or "",
+                    "time": f.get("time"),
+                    "count": 1,
+                }
+                for f in ctu_failures
+            ],
+            "exit_ok": (ctu_diagnosis or {}).get("exit_ok", 0),
+            "exit_fail": (ctu_diagnosis or {}).get("exit_fail", 0),
+        },
+    }
+    overview = []
+    for key in ("tasks", "alarms", "status", "schemes", "pio"):
+        for issue in sections[key]["issues"]:
+            overview.append({
+                **issue,
+                "section": key,
+                "section_label": DIAG_SECTION_LABELS.get(key, key),
+            })
+    overview.sort(
+        key=lambda it: (
+            DIAG_LEVEL_ORDER.get(it.get("level"), 9),
+            it.get("time") or "",
+        )
+    )
+    level_counts = Counter(it.get("level") or "info" for it in overview)
+    return {
+        "overview": overview,
+        "sections": sections,
+        "counts": {
+            "total": len(overview),
+            "error": level_counts.get("error", 0),
+            "warning": level_counts.get("warning", 0),
+            "info": level_counts.get("info", 0),
+        },
+    }
+
+
 TIMELINE_CATEGORY_LABELS = {
     "task": "任务",
     "alarm": "告警",
@@ -1584,6 +2324,81 @@ TIMELINE_CATEGORY_LABELS = {
     "reco": "识别",
     "material": "物料",
 }
+
+
+_DENOISE_TIME_KEYS = ("time", "first_time", "last_time", "end_time", "start_time")
+
+
+def _denoise_rows(rows, mode="consecutive", ignore=()):
+    """Collapse repeated log rows into state-change rows with occurrences and time range.
+
+    mode="consecutive": merge only adjacent identical rows (keeps transition order).
+    mode="group": merge identical rows across the whole list (removes repeated cycles).
+    """
+    if not rows:
+        return []
+    skip = set(_DENOISE_TIME_KEYS) | set(ignore or ())
+
+    def signature(row):
+        payload = {k: v for k, v in row.items() if k not in skip}
+        return json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+
+    def merge(target, row):
+        target["occurrences"] = target.get("occurrences", 1) + 1
+        t = row.get("time")
+        if t:
+            target["last_time"] = t
+
+    out = []
+    if mode == "group":
+        grouped = {}
+        for row in rows:
+            if not isinstance(row, dict) or "occurrences" in row:
+                out.append(row)
+                continue
+            sig = signature(row)
+            if sig in grouped:
+                merge(grouped[sig], row)
+                continue
+            item = dict(row)
+            item["occurrences"] = 1
+            item["last_time"] = row.get("time")
+            grouped[sig] = item
+            out.append(item)
+        out.sort(key=lambda r: str(r.get("time") or "") if isinstance(r, dict) else "")
+        return out
+
+    last_sig = None
+    for row in rows:
+        if not isinstance(row, dict) or "occurrences" in row:
+            out.append(row)
+            last_sig = None
+            continue
+        sig = signature(row)
+        if out and sig == last_sig:
+            merge(out[-1], row)
+            continue
+        item = dict(row)
+        item["occurrences"] = 1
+        item["last_time"] = row.get("time")
+        out.append(item)
+        last_sig = sig
+    return out
+
+
+def _tl_repeat_suffix(row):
+    occ = row.get("occurrences")
+    return f" · 重复 {occ} 次" if isinstance(occ, int) and occ > 1 else ""
+
+
+def _tl_repeat_fields(row):
+    occ = row.get("occurrences")
+    if not isinstance(occ, int) or occ <= 1:
+        return []
+    fields = [("重复次数", occ)]
+    if row.get("last_time"):
+        fields.append(("末次时间", row.get("last_time")))
+    return fields
 
 
 def _tl_value(value):
@@ -1784,12 +2599,13 @@ def _build_timeline(report: dict) -> list[dict]:
             "告警触发事件",
             f"主类型 {m_type}（{t.get('main_type_name') or '-'}） "
             f"子类型 {s_type}（{t.get('sub_type_name') or '-'}） · "
-            f"code {t.get('code')} · trig {t.get('trig')}",
+            f"code {t.get('code')} · trig {t.get('trig')}" + _tl_repeat_suffix(t),
             _tl_fields(
                 ("主类型", f"{m_type} {t.get('main_type_name') or ''}".strip()),
                 ("子类型", f"{s_type} {t.get('sub_type_name') or ''}".strip()),
                 ("code", t.get("code")),
                 ("trig", t.get("trig")),
+                *_tl_repeat_fields(t),
             ),
             level="warning" if t.get("trig") else "info",
         )
@@ -1873,8 +2689,11 @@ def _build_timeline(report: dict) -> list[dict]:
             p.get("time"),
             "scheme",
             "精度方案",
-            " · ".join(parts) if parts else "精度参数更新",
-            _tl_fields(*[(k, v) for k, v in p.items() if k != "time"]),
+            (" · ".join(parts) if parts else "精度参数更新") + _tl_repeat_suffix(p),
+            _tl_fields(
+                *[(k, v) for k, v in p.items() if k not in ("time", "occurrences", "last_time")],
+                *_tl_repeat_fields(p),
+            ),
         )
 
     for p in schemes.get("laser_plans", []):
@@ -1883,11 +2702,13 @@ def _build_timeline(report: dict) -> list[dict]:
             "scheme",
             "平台激光方案",
             f"threshold {p.get('threshold')} · safe_dist {_tl_value(p.get('safe_dist')) or '-'}"
-            + (f" · side_dec_dist {p.get('side_dec_dist')}" if p.get("side_dec_dist") is not None else ""),
+            + (f" · side_dec_dist {p.get('side_dec_dist')}" if p.get("side_dec_dist") is not None else "")
+            + _tl_repeat_suffix(p),
             _tl_fields(
                 ("threshold", p.get("threshold")),
                 ("safe_dist 前/后/左/右", p.get("safe_dist")),
                 ("side_dec_dist", p.get("side_dec_dist")),
+                *_tl_repeat_fields(p),
             ),
         )
 
@@ -1897,7 +2718,8 @@ def _build_timeline(report: dict) -> list[dict]:
             "scheme",
             "机器人激光方案",
             f"work_mode {p.get('work_mode')} · speed_limit {p.get('speed_limit')} · "
-            f"laser_sche {p.get('laser_sche')} · safe_dist {_tl_value(p.get('safe_dist')) or '-'}",
+            f"laser_sche {p.get('laser_sche')} · safe_dist {_tl_value(p.get('safe_dist')) or '-'}"
+            + _tl_repeat_suffix(p),
             _tl_fields(
                 ("work_mode", p.get("work_mode")),
                 ("speed_limit", p.get("speed_limit")),
@@ -1907,6 +2729,7 @@ def _build_timeline(report: dict) -> list[dict]:
                 ("b_rot_sw", p.get("b_rot_sw")),
                 ("b_filter_pod_leg", p.get("b_filter_pod_leg")),
                 ("recover_obs_dly", p.get("recover_obs_dly")),
+                *_tl_repeat_fields(p),
             ),
         )
 
@@ -1918,34 +2741,65 @@ def _build_timeline(report: dict) -> list[dict]:
                 "ctu",
                 "CTU 移动请求",
                 f"action_type {m.get('action_type')}（{m.get('action_type_label') or '-'}） · "
-                f"act {m.get('act')}（{m.get('act_label') or '-'}） · "
-                f"仓位高度 {m.get('shelf_height')} · 举升高度 {m.get('lift_height')}",
-                _tl_fields(*[(k, v) for k, v in m.items() if k != "time"]),
+                f"tid {m.get('tid')}/{m.get('stid')} · move_type {m.get('move_type')} · "
+                f"最大速度 {m.get('max_vel')} · 避障级别 {m.get('barrier_level')} · "
+                f"禁用避障 {m.get('obs_sens_disable')}" + _tl_repeat_suffix(m),
+                _tl_fields(
+                    *[
+                        (k, v) for k, v in m.items()
+                        if k not in ("time", "occurrences", "last_time", "fields")
+                    ],
+                    *_tl_repeat_fields(m),
+                ),
             )
 
         for a in ctu.get("act_sends", []):
+            parts = [f"act {a.get('act')}（{a.get('act_label') or '-'}）"]
+            if a.get("bin_height") is not None:
+                parts.append(f"仓位高度 {a.get('bin_height')} · 仓位角度 {a.get('bin_theta')}")
+            if a.get("ctnr_length") is not None:
+                parts.append(
+                    f"料箱 {a.get('ctnr_length')}×{a.get('width')}×{a.get('height')}"
+                )
             add(
                 a.get("time"),
                 "ctu",
                 "CTU 动作下发",
-                f"act {a.get('act')}（{a.get('act_label') or '-'}） · "
-                f"仓位高度 {a.get('bin_height')} · 仓位角度 {a.get('bin_theta')} · "
-                f"料箱 {a.get('ctnr_length')}×{a.get('width')}×{a.get('height')}",
-                _tl_fields(*[(k, v) for k, v in a.items() if k != "time"]),
+                " · ".join(parts)
+                + (f" · ret {a.get('ret')} · mode {a.get('mode')}" if a.get("ret") is not None else "")
+                + _tl_repeat_suffix(a),
+                _tl_fields(
+                    *[
+                        (k, v) for k, v in a.items()
+                        if k not in ("time", "occurrences", "last_time", "fields")
+                    ],
+                    *_tl_repeat_fields(a),
+                ),
             )
 
+        diag_fail = {
+            (f.get("time"), f.get("code")): f
+            for f in ctu.get("diagnosis", {}).get("failures", [])
+        }
         for x in ctu.get("exits", []):
             ok = bool(x.get("ok"))
+            fail = diag_fail.get((x.get("time"), x.get("code")))
+            fields = [
+                ("code", x.get("code")),
+                ("含义", x.get("label")),
+                ("结果", "正常" if ok else "异常"),
+            ]
+            if fail and fail.get("detail"):
+                fields.append(("诊断", fail.get("detail")))
+            fields.extend(_tl_repeat_fields(x))
             add(
                 x.get("time"),
                 "ctu",
                 "CTU 任务退出",
-                f"code {x.get('code')} · {x.get('label') or '未知'}",
-                _tl_fields(
-                    ("code", x.get("code")),
-                    ("含义", x.get("label")),
-                    ("结果", "正常" if ok else "异常"),
-                ),
+                f"code {x.get('code')} · {x.get('label') or '未知'}"
+                + (f" · {fail.get('detail')}" if fail and fail.get("detail") else "")
+                + _tl_repeat_suffix(x),
+                _tl_fields(*fields),
                 level="success" if ok else "error",
             )
 
@@ -1963,8 +2817,15 @@ def _build_timeline(report: dict) -> list[dict]:
                 "reco",
                 "CTU 识别异常",
                 f"{kind} · ret {r.get('ret')} · axis_x {r.get('axis_x')} · "
-                f"axis_y {r.get('axis_y', r.get('depth_y'))} · depth {r.get('depth', r.get('axis_z'))}",
-                _tl_fields(*[(k, v) for k, v in r.items() if k != "time"]),
+                f"axis_y {r.get('axis_y', r.get('depth_y'))} · depth {r.get('depth', r.get('axis_z'))}"
+                + _tl_repeat_suffix(r),
+                _tl_fields(
+                    *[
+                        (k, v) for k, v in r.items()
+                        if k not in ("time", "occurrences", "last_time", "fields")
+                    ],
+                    *_tl_repeat_fields(r),
+                ),
                 level="warning",
             )
 
