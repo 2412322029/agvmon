@@ -576,9 +576,9 @@ class SSHManager:
 
 
 async def main():
-    host = "192.168.5.112"
+    host = "192.168.5.110"
     username = "root"
-    password = "Hik@1234"
+    password = "Hik@456++"
 
     ssh_manager = SSHManager(host, username, password)
 

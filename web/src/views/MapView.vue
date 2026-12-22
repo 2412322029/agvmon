@@ -122,6 +122,21 @@ const mapArguments = ref({ nodeTree: [], attributes: [] })
 const measureMode = ref(false)
 const measureAnchor = ref(null)
 const measurements = ref([])
+const MEASURE_KIND_KEY = 'map_topology_measure_kind_v1'
+const measureKindOptions = [
+  { label: '直线距离', value: 'distance' },
+  { label: 'X/Y 测量', value: 'xy' },
+]
+function readMeasureKind() {
+  try {
+    const saved = localStorage.getItem(MEASURE_KIND_KEY)
+    if (saved === 'xy' || saved === 'distance') return saved
+  } catch {
+    /* 本地存储不可用时使用默认模式 */
+  }
+  return 'distance'
+}
+const measureKind = ref(readMeasureKind())
 // 当前点击位置命中的重叠线数量 / 当前选中的是第几条
 const overlapCount = ref(0)
 const overlapIndex = ref(0)
@@ -142,6 +157,14 @@ let pinchState = null
 const MEASURE_STORAGE_PREFIX = 'map_topology_measure_v1'
 // 只允许当前页面存活期间回调
 let pageAlive = true
+
+const mobileQuery = typeof window !== 'undefined' ? window.matchMedia('(max-width: 900px)') : null
+const isMobileLayout = ref(mobileQuery?.matches ?? false)
+const panelOpen = ref(false)
+function syncMobileLayout(event) {
+  isMobileLayout.value = event ? event.matches : mobileQuery?.matches ?? false
+  if (!isMobileLayout.value) panelOpen.value = false
+}
 
 // 配色与地图监控页保持一致，随全局暗色模式切换
 const palette = computed(() =>
@@ -679,11 +702,15 @@ function loadMeasurements() {
     const ex = Number(e.xmm)
     const ey = Number(e.ymm)
     if (![sx, sy, ex, ey].every(Number.isFinite)) continue
+    const dx = ex - sx
+    const dy = ey - sy
     list.push({
       id: rawValue(item.id) || `m-${index}`,
       start: { xmm: sx, ymm: sy, code: rawValue(s.code), uuid: rawValue(s.uuid) },
       end: { xmm: ex, ymm: ey, code: rawValue(e.code), uuid: rawValue(e.uuid) },
-      distanceMm: Math.round(Math.hypot(ex - sx, ey - sy)),
+      dxMm: Math.round(dx),
+      dyMm: Math.round(dy),
+      distanceMm: Math.round(Math.hypot(dx, dy)),
     })
   }
   measurements.value = list
@@ -706,6 +733,11 @@ function toggleMeasureMode() {
   scheduleDraw()
 }
 
+function signedMm(value) {
+  const n = Math.round(value)
+  return `${n > 0 ? '+' : ''}${n}`
+}
+
 function addMeasurementPoint(point) {
   const anchor = measureAnchor.value
   if (!anchor) {
@@ -719,13 +751,17 @@ function addMeasurementPoint(point) {
   }
   const start = { xmm: anchor.xmm, ymm: anchor.ymm, code: anchor.code, uuid: anchor.uuid }
   const end = { xmm: point.xmm, ymm: point.ymm, code: point.code, uuid: point.uuid }
-  const distanceMm = Math.round(Math.hypot(end.xmm - start.xmm, end.ymm - start.ymm))
+  const dxMm = Math.round(end.xmm - start.xmm)
+  const dyMm = Math.round(end.ymm - start.ymm)
+  const distanceMm = Math.round(Math.hypot(dxMm, dyMm))
   measurements.value = [
     ...measurements.value,
     {
       id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
       start,
       end,
+      dxMm,
+      dyMm,
       distanceMm,
     },
   ]
@@ -805,7 +841,7 @@ function pickSelectionAt(sx, sy) {
   const t = parsed.value
   if (!t) return { selection: null, edgeIndex: 0, edgeTotal: 0 }
   let bestPoint = null
-  let bestDistance = 12
+  let bestDistance = isMobileLayout.value ? 22 : 12
   for (const point of t.points) {
     const p = toScreen(point.x, point.y)
     const distance = Math.hypot(p.x - sx, p.y - sy)
@@ -818,7 +854,7 @@ function pickSelectionAt(sx, sy) {
     return { selection: { kind: 'point', item: bestPoint }, edgeIndex: 0, edgeTotal: 0 }
   }
 
-  const candidates = edgeCandidatesAt(sx, sy, 8)
+  const candidates = edgeCandidatesAt(sx, sy, isMobileLayout.value ? 14 : 8)
   if (!candidates.length) return { selection: null, edgeIndex: 0, edgeTotal: 0 }
   // 正反向重叠线距离相同，再次点击同一位置时依次切换
   let index = 0
@@ -839,7 +875,7 @@ function queueHover(sx, sy) {
     hoverRaf = 0
     if (!pageAlive || !hoverPos) return
     if (measureMode.value) {
-      const point = hitPointAt(hoverPos.sx, hoverPos.sy, 16)
+      const point = hitPointAt(hoverPos.sx, hoverPos.sy, isMobileLayout.value ? 24 : 16)
       hover.value = point ? { kind: 'point', item: point } : null
     } else {
       hover.value = hitTest(hoverPos.sx, hoverPos.sy)
@@ -1191,10 +1227,11 @@ const prettyRaw = computed(() => {
 const hoverText = computed(() => {
   if (measureMode.value) {
     const anchor = measureAnchor.value
+    const prefix = measureKind.value === 'xy' ? 'X/Y 测量（显示 ΔX/ΔY）' : '距离测量'
     if (anchor) {
-      return `距离测量：起点 ${pointCaption(anchor)}，点击终点点位（仅支持点位，不支持线段）`
+      return `${prefix}：起点 ${pointCaption(anchor)}，点击终点点位（仅支持点位，不支持线段）`
     }
-    return '距离测量：点击起点点位（点到点，仅支持点位，不支持线段）'
+    return `${prefix}：点击起点点位（点到点，仅支持点位，不支持线段）`
   }
   const h = hover.value
   if (!h) {
@@ -1441,33 +1478,97 @@ function drawEdgeDirections(ctx) {
 
 function drawMeasurements(ctx) {
   const color = palette.value.measure
+  const xyMode = measureKind.value === 'xy'
   for (const item of measurements.value) {
     const a = toScreen(item.start.xmm / MM_PER_M, item.start.ymm / MM_PER_M)
     const b = toScreen(item.end.xmm / MM_PER_M, item.end.ymm / MM_PER_M)
+    const dx = item.end.xmm - item.start.xmm
+    const dy = item.end.ymm - item.start.ymm
+    const distanceMm = Math.round(Math.hypot(dx, dy))
     ctx.save()
-    ctx.setLineDash([7, 5])
-    ctx.strokeStyle = color
-    ctx.lineWidth = 2
-    ctx.beginPath()
-    ctx.moveTo(a.x, a.y)
-    ctx.lineTo(b.x, b.y)
-    ctx.stroke()
-    ctx.setLineDash([])
-    for (const p of [a, b]) {
-      ctx.beginPath()
-      ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2)
-      ctx.fillStyle = palette.value.bg
-      ctx.fill()
+    if (xyMode) {
+      // X/Y 模式：以直角折线分别展示 X、Y 分量，斜线保留总距离
+      const corner = { x: b.x, y: a.y }
       ctx.strokeStyle = color
       ctx.lineWidth = 2
+      ctx.setLineDash([7, 5])
+      ctx.beginPath()
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(corner.x, corner.y)
+      ctx.lineTo(b.x, b.y)
       ctx.stroke()
+      ctx.setLineDash([3, 4])
+      ctx.globalAlpha = 0.45
+      ctx.beginPath()
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(b.x, b.y)
+      ctx.stroke()
+      ctx.globalAlpha = 1
+      ctx.setLineDash([])
+      // 直角标记
+      const sx = Math.sign(b.x - a.x) || 1
+      const sy = Math.sign(b.y - a.y) || 1
+      const leg = Math.min(10, Math.abs(b.x - a.x), Math.abs(b.y - a.y))
+      if (leg > 2) {
+        ctx.beginPath()
+        ctx.moveTo(corner.x - sx * leg, corner.y)
+        ctx.lineTo(corner.x - sx * leg, corner.y + sy * leg)
+        ctx.lineTo(corner.x, corner.y + sy * leg)
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1
+        ctx.stroke()
+      }
+      for (const p of [a, b]) {
+        ctx.beginPath()
+        ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2)
+        ctx.fillStyle = palette.value.bg
+        ctx.fill()
+        ctx.strokeStyle = color
+        ctx.lineWidth = 2
+        ctx.stroke()
+      }
+      const hMid = { x: (a.x + corner.x) / 2, y: (a.y + corner.y) / 2 }
+      drawLabel(ctx, `ΔX ${signedMm(dx)} mm`, hMid.x + 8, hMid.y - 24, {
+        bg: palette.value.measureBg,
+        fg: color,
+        border: color,
+      })
+      const vMid = { x: (corner.x + b.x) / 2, y: (corner.y + b.y) / 2 }
+      drawLabel(ctx, `ΔY ${signedMm(dy)} mm`, vMid.x + 8, vMid.y - 10, {
+        bg: palette.value.measureBg,
+        fg: color,
+        border: color,
+      })
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      drawLabel(ctx, `${distanceMm} mm`, mid.x + 8, mid.y + 6, {
+        bg: palette.value.measureBg,
+        fg: color,
+      })
+    } else {
+      ctx.setLineDash([7, 5])
+      ctx.strokeStyle = color
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(b.x, b.y)
+      ctx.stroke()
+      ctx.setLineDash([])
+      for (const p of [a, b]) {
+        ctx.beginPath()
+        ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2)
+        ctx.fillStyle = palette.value.bg
+        ctx.fill()
+        ctx.strokeStyle = color
+        ctx.lineWidth = 2
+        ctx.stroke()
+      }
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      drawLabel(ctx, `${distanceMm} mm`, mid.x + 8, mid.y - 24, {
+        bg: palette.value.measureBg,
+        fg: color,
+        border: color,
+      })
     }
-    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
-    drawLabel(ctx, `${item.distanceMm} mm`, mid.x + 8, mid.y - 24, {
-      bg: palette.value.measureBg,
-      fg: color,
-      border: color,
-    })
     ctx.restore()
   }
   if (measureMode.value && measureAnchor.value) {
@@ -1645,7 +1746,7 @@ function updatePinch() {
 
 function handleTapAt(p) {
   if (measureMode.value) {
-    const point = hitPointAt(p.x, p.y, 16)
+    const point = hitPointAt(p.x, p.y, isMobileLayout.value ? 24 : 16)
     if (point) addMeasurementPoint(point)
     return
   }
@@ -1653,6 +1754,7 @@ function handleTapAt(p) {
   selected.value = result.selection
   overlapCount.value = result.edgeTotal
   overlapIndex.value = result.edgeIndex
+  if (isMobileLayout.value && result.selection) panelOpen.value = true
   scheduleDraw()
 }
 
@@ -1797,6 +1899,10 @@ function onWheel(event) {
 
 function onKeyDown(event) {
   if (event.key === 'Escape') {
+    if (panelOpen.value && isMobileLayout.value) {
+      panelOpen.value = false
+      return
+    }
     if (measureAnchor.value) {
       measureAnchor.value = null
       scheduleDraw()
@@ -1838,11 +1944,22 @@ function syncSize() {
 }
 
 watch(darkMode, () => scheduleDraw())
+watch(measureKind, (value) => {
+  try {
+    localStorage.setItem(MEASURE_KIND_KEY, value)
+  } catch {
+    /* 本地存储不可用时仅当前页面生效 */
+  }
+  scheduleDraw()
+})
 
 onMounted(async () => {
   observer = new ResizeObserver(() => syncSize())
   if (wrapRef.value) observer.observe(wrapRef.value)
   window.addEventListener('keydown', onKeyDown)
+  syncMobileLayout()
+  if (mobileQuery?.addEventListener) mobileQuery.addEventListener('change', syncMobileLayout)
+  else if (mobileQuery?.addListener) mobileQuery.addListener(syncMobileLayout)
   await nextTick()
   syncSize()
   preloadElementIcons()
@@ -1857,11 +1974,13 @@ onBeforeUnmount(() => {
   if (hoverRaf) cancelAnimationFrame(hoverRaf)
   observer?.disconnect()
   window.removeEventListener('keydown', onKeyDown)
+  if (mobileQuery?.removeEventListener) mobileQuery.removeEventListener('change', syncMobileLayout)
+  else if (mobileQuery?.removeListener) mobileQuery.removeListener(syncMobileLayout)
 })
 </script>
 
 <template>
-  <div class="map-page" :class="{ 'is-dark': darkMode }">
+  <div class="map-page" :class="{ 'is-dark': darkMode }" data-no-pull-refresh>
     <NCard :bordered="false" size="small">
       <template #header>
         <div class="header-row">
@@ -1898,16 +2017,23 @@ onBeforeUnmount(() => {
           <NButton size="small" :loading="loading" @click="loadMapList">刷新</NButton>
         </div>
         <div class="toolbar-group">
-          <NButton size="small" @click="fitView">适应视图</NButton>
+          <NButton size="small" @click="fitView">{{ isMobileLayout ? '适应' : '适应视图' }}</NButton>
+          <span class="tool-label">测量模式</span>
+          <NSelect
+            v-model:value="measureKind"
+            class="measure-mode-select"
+            size="small"
+            :options="measureKindOptions"
+          />
           <NButton
             size="small"
             :type="measureMode ? 'primary' : 'default'"
             @click="toggleMeasureMode"
           >
-            {{ measureMode ? '结束测量' : '距离测量' }}
+            {{ measureMode ? '结束测量' : measureKind === 'xy' ? 'X/Y 测量' : '距离测量' }}
           </NButton>
           <NButton v-if="measurements.length" size="small" @click="clearMeasurements">
-            清除测量 ({{ measurements.length }})
+            {{ isMobileLayout ? '清除' : '清除测量' }} ({{ measurements.length }})
           </NButton>
         </div>
         <div class="toolbar-group toolbar-ground">
@@ -1953,11 +2079,25 @@ onBeforeUnmount(() => {
             @wheel.prevent="onWheel"
           />
           <div class="canvas-hint">{{ hoverText }}</div>
+          <button
+            v-if="isMobileLayout && !panelOpen && parsed"
+            type="button"
+            class="panel-fab"
+            @click="panelOpen = true"
+          >
+            属性<span v-if="selected" class="panel-fab-dot" />
+          </button>
           <!-- NSpin 无默认插槽时 show 不会隐藏图标，必须配合 v-if 使用 -->
           <NSpin v-if="loading" :show="true" class="loading-mask" />
         </div>
 
-        <aside class="prop-panel">
+        <div
+          v-if="isMobileLayout && panelOpen"
+          class="sheet-backdrop"
+          @click="panelOpen = false"
+        />
+        <aside class="prop-panel" :class="{ open: panelOpen }">
+          <div class="panel-grip" />
           <div class="panel-head">
             <span class="panel-title">属性</span>
             <NTag v-if="selected" size="tiny" :bordered="false" type="warning">
@@ -1966,6 +2106,14 @@ onBeforeUnmount(() => {
             <span v-if="selected" class="panel-code mono">
               {{ selected.item.code || selected.item.uuid }}
             </span>
+            <button
+              v-if="isMobileLayout"
+              type="button"
+              class="panel-close"
+              @click="panelOpen = false"
+            >
+              收起
+            </button>
           </div>
 
           
@@ -2071,6 +2219,10 @@ onBeforeUnmount(() => {
 
 .map-select {
   width: 220px;
+}
+
+.measure-mode-select {
+  width: 112px;
 }
 
 .ground-input {
@@ -2319,15 +2471,57 @@ onBeforeUnmount(() => {
   text-align: right;
 }
 
+.panel-grip,
+.panel-close,
+.panel-fab,
+.sheet-backdrop {
+  display: none;
+}
+
 @media (max-width: 900px) {
   .map-page {
+    /* 手机端单屏布局：地图吃满剩余高度，属性面板改为底部抽屉 */
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - 46px - env(safe-area-inset-top));
+    min-height: 0;
+    margin-top: 10px;
+    padding: 0 4px calc(6px + env(safe-area-inset-bottom));
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .map-page :deep(.n-card) {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    border-radius: 12px;
+  }
+
+  .map-page :deep(.n-card__content) {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
     padding: 8px;
+  }
+
+  .map-page :deep(.n-card-header) {
+    flex: 0 0 auto;
+    min-height: 0;
+    padding: 8px 8px 0;
+  }
+
+  .map-page :deep(.n-card-header__main) {
+    line-height: 1.3;
   }
 
   .header-row {
     flex-wrap: nowrap;
     overflow-x: auto;
-    gap: 6px;
+    gap: 5px;
     padding-bottom: 2px;
     scrollbar-width: none;
   }
@@ -2341,22 +2535,36 @@ onBeforeUnmount(() => {
     white-space: nowrap;
   }
 
+  .header-row :deep(.n-tag) {
+    height: 22px;
+    padding: 0 6px;
+    font-size: 11px;
+  }
+
   .title {
-    font-size: 15px;
+    font-size: 14px;
   }
 
   .toolbar {
-    gap: 6px;
-    margin-bottom: 8px;
+    flex: 0 0 auto;
+    gap: 5px;
+    margin-bottom: 6px;
   }
 
   .toolbar-group {
     width: 100%;
-    gap: 6px;
+    flex-wrap: nowrap;
+    gap: 5px;
   }
 
   .toolbar-group > .n-button {
     flex: 0 0 auto;
+    height: 34px;
+    padding: 0 9px;
+  }
+
+  .toolbar-group > .n-button :deep(.n-button__content) {
+    font-size: 12.5px;
   }
 
   .toolbar-ground {
@@ -2374,22 +2582,189 @@ onBeforeUnmount(() => {
     min-width: 0;
   }
 
+  .measure-mode-select {
+    flex: 0 0 98px;
+    width: 98px;
+  }
+
+  .map-select :deep(.n-base-selection),
+  .measure-mode-select :deep(.n-base-selection) {
+    min-height: 34px;
+  }
+
+  .map-select :deep(.n-base-selection-label),
+  .measure-mode-select :deep(.n-base-selection-label) {
+    height: 34px;
+  }
+
+  .map-select :deep(.n-base-selection-input__content),
+  .measure-mode-select :deep(.n-base-selection-input__content) {
+    font-size: 12.5px;
+  }
+
+  .ground-input :deep(.n-input) {
+    height: 34px;
+  }
+
+  .ground-input :deep(.n-input-wrapper) {
+    align-items: center;
+  }
+
+  .ground-input :deep(.n-input__input-el) {
+    height: 32px;
+    line-height: 32px;
+    font-size: 12.5px;
+  }
+
   .viewer {
+    position: relative;
+    flex: 1 1 auto;
     flex-direction: column;
     height: auto;
-    gap: 8px;
+    min-height: 0;
+    gap: 0;
   }
 
   .canvas-wrap {
-    height: 58vh;
-    flex: 0 0 auto;
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+    border-radius: 10px;
+  }
+
+  .canvas-hint {
+    left: 8px;
+    bottom: 8px;
+    max-width: calc(100% - 16px);
+    padding: 4px 7px;
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .panel-fab {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(255, 255, 255, 0.94);
+    color: #0f172a;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  }
+
+  .map-page.is-dark .panel-fab {
+    background: rgba(15, 23, 42, 0.9);
+    color: #e2e8f0;
+  }
+
+  .panel-fab-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f59e0b;
+  }
+
+  .sheet-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.32);
   }
 
   .prop-panel {
-    flex: 0 0 auto;
-    width: 100%;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 25;
+    flex: none;
+    width: auto;
+    min-width: 0;
     max-width: none;
-    max-height: 46vh;
+    max-height: min(56dvh, 440px);
+    padding: 6px 12px calc(12px + env(safe-area-inset-bottom));
+    border: 0;
+    border-radius: 14px 14px 0 0;
+    background: #fff;
+    box-shadow: 0 -12px 34px rgba(0, 0, 0, 0.22);
+    transform: translateY(105%);
+    visibility: hidden;
+    transition: transform 0.22s ease, visibility 0.22s;
+  }
+
+  .map-page.is-dark .prop-panel {
+    background: #0f141a;
+  }
+
+  .prop-panel.open {
+    transform: translateY(0);
+    visibility: visible;
+  }
+
+  .panel-grip {
+    display: block;
+    flex: 0 0 auto;
+    width: 36px;
+    height: 4px;
+    margin: 0 auto 6px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.45);
+  }
+
+  .panel-head {
+    gap: 6px;
+    padding-bottom: 7px;
+  }
+
+  .panel-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+  }
+
+  .panel-code {
+    margin-left: 0;
+    font-size: 11.5px;
+  }
+
+  .prop-body,
+  .prop-empty {
+    padding-top: 6px;
+    padding-bottom: 48px;
+  }
+
+  .kv-row {
+    grid-template-columns: minmax(78px, 38%) 1fr;
+    gap: 6px;
+    padding: 4px 0;
+    font-size: 11.5px;
+  }
+
+  .quick-links :deep(.n-button) {
+    --n-height: 32px;
   }
 }
 </style>

@@ -514,7 +514,7 @@ onUnmounted(() => {
           <footer
             v-show="!isServerPage"
             class="app-footer"
-            :class="{ 'footer-hidden-chat': route.path === '/chat' || route.path === '/assistant' || route.path === '/topology-3d' || route.path === '/laser-outline' }"
+            :class="{ 'footer-hidden-chat': route.path === '/chat' || route.path === '/assistant' || route.path === '/topology-3d' || route.path === '/laser-outline' || route.path === '/map' }"
             :style="{ '--accent': accentColor || '#18a058' }"
           >
             <div class="footer-inner">
