@@ -628,6 +628,11 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 768px) {
+  /* 手机端隐藏右下角 AI 悬浮入口，仍可从顶部菜单进入 AI 助手页面 */
+  .ai-fab-root {
+    display: none;
+  }
+
   .ai-fab-dock {
     bottom: calc(14px + env(safe-area-inset-bottom, 0px));
     width: 50px;

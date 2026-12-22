@@ -10,6 +10,14 @@ export function isLmrCategory(value) {
   return String(value ?? '').trim().toUpperCase() === 'LMR'
 }
 
+/** 电池温度原始值单位为 0.1℃（如 180 → 18.0℃）。 */
+export function formatBatteryTemp(value) {
+  if (value === undefined || value === null || value === '') return ''
+  const number = Number(value)
+  if (!Number.isFinite(number)) return String(value)
+  return (number / 10).toFixed(1)
+}
+
 const LMR_TYPE_CATEGORY = '10'
 
 /** RCS 机型类别代码 → 名称（amrType/page 的 category 字段）。 */

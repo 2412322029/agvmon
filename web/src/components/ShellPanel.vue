@@ -327,10 +327,9 @@ function stopSizing() {
 }
 
 @media (max-width: 768px) {
+  /* 手机端隐藏右下角终端悬浮入口，仍可从菜单进入 Web Shell 页面 */
   .shell-fab {
-    right: calc(14px + env(safe-area-inset-right, 0px));
-    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
-    width: 44px; height: 44px;
+    display: none;
   }
 }
 </style>

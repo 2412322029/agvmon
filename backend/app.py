@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.api.agv_control import agv_control_router, websocket_agv_control_endpoint
+from backend.api.alarms import alarm_router
 from backend.api.agvssh import agv_web_router
 from backend.api.assistant import ai_router
 from backend.api.gossip import gossip_router, websocket_gossip_endpoint
@@ -245,6 +246,9 @@ app.include_router(ai_router, prefix="/api")
 
 # 包含项目级配置路由 — 每个项目一份 config.toml，切换项目替换活动配置
 app.include_router(projects_router, prefix="/api")
+
+# 包含告警中心 / 告警信息条接口
+app.include_router(alarm_router, prefix="/api")
 
 # 设置WebSocket路由
 @app.websocket("/ws/robot-status")

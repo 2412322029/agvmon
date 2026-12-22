@@ -224,11 +224,19 @@ def setup_startup_event(app: FastAPI):
         _background_tasks.clear()
         task = _track_task(asyncio.create_task(broadcast_robot_status()))
         task.set_name("broadcast_robot_status")
+        # 告警聚合服务不随 Web 进程常驻，跟随 EXMQ 等实时数据进程启停
+        # （见 rcmsapi.ensure_realtime_started / ensure_realtime_stopped）
         # t/ask.result
         # 启动实时数据进程管理任务（ZeroMQ / EXMQ 由 [realtime] source 决定）
         # print(f"cfg.get('zmq_auto'): {cfg.get('zmq_auto')}")``
         if cfg.get("zmq_auto"):
             _track_task(asyncio.create_task(start_realtime_management_task()))
+        try:
+            from backend.api.rcmsapi import sync_alarm_service
+
+            sync_alarm_service()
+        except Exception:
+            logging.getLogger(__name__).exception("同步告警聚合服务状态失败")
         # 只刷新轻量缓存；完整拓扑地图按需加载，避免重复解析大 JSON
         rapi.build_from_cache(include_map=False)
 

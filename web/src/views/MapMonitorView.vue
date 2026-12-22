@@ -13,12 +13,21 @@ import {
 } from 'naive-ui'
 import { computed, inject, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import RobotInfoModal from '../components/RobotInfoModal.vue'
+import AlarmInfoBar from '../components/AlarmInfoBar.vue'
+import AlarmCenterModal from '../components/AlarmCenterModal.vue'
+import {
+  alarmDeviceId,
+  alarmMatchesMap,
+  alarmText,
+  filterAlarmsByTip,
+  isSeriousAlarm,
+} from '../composables/alarms.js'
 import {
   distanceToPolyline, formatMeters, makeGroundCode, RCS4_GROUND_PAD,
 } from '../composables/agvTopology.js'
 import { robotCargoInfo, robotCargoText } from '../composables/cargo.js'
 import { clearCachedMaps, mapVersion, readCachedMap, removeCachedMap, saveCachedMap } from '../composables/mapCache.js'
-import { isLmrRobot, robotCategoryLabel } from '../composables/robotType.js'
+import { formatBatteryTemp, isLmrRobot, robotCategoryLabel } from '../composables/robotType.js'
 import { parseTopologyJson } from '../composables/topologyJson.js'
 
 const message = useMessage()
@@ -91,6 +100,16 @@ const validRobotNumByMap = ref({})
 const roadLockCellsByMap = ref({})
 const robotFilter = ref('all')
 
+// 告警（后端聚合：AMS 推送 + 平台告警 + 机器人实时告警）
+const activeAlarms = ref([])
+const alarmConfig = ref({ alarm_tip: 1, alarm_clear_time: 30 })
+const alarmSummary = ref({ active_count: 0, by_map: {} })
+const alarmServerTime = ref(0)
+const showAlarmCenter = ref(false)
+const selectedAlarm = ref(null)
+const alarmFlashOn = ref(true)
+let alarmFlashTimer = 0
+
 let robotWs = null
 let reconnectTimer = 0
 let heartbeatTimer = 0
@@ -108,6 +127,132 @@ const visibleBlockCells = computed(() => {
     (zone) => !zone.mapCode || zone.mapCode.toUpperCase() === map,
   )
 })
+
+const mapAlarmOptions = computed(() =>
+  (mapFiles.value || []).map((item) => {
+    const code = String(item?.mapCode || '').trim().toUpperCase()
+    return {
+      label: code || item?.name || String(item?.id || ''),
+      value: code || String(item?.id || '').toUpperCase(),
+    }
+  }).filter((item) => item.value),
+)
+const mapActiveAlarms = computed(() => {
+  const tip = Number(alarmConfig.value?.alarm_tip ?? 1)
+  return filterAlarmsByTip(activeAlarms.value, tip).filter(
+    (alarm) => Number(alarm.status) === 1 && alarmMatchesMap(alarm, mapCode.value),
+  )
+})
+const alarmDeviceIds = computed(() => {
+  const ids = new Set()
+  for (const alarm of mapActiveAlarms.value) {
+    if (Number(alarm.module) !== 1) continue
+    const id = alarmDeviceId(alarm)
+    if (id) ids.add(id)
+  }
+  return ids
+})
+const currentMapThroughput = computed(() => {
+  const code = mapCodeUpper.value
+  const entry = code ? throughputByMap.value?.[code] : null
+  return entry?.throughput ?? null
+})
+
+function startAlarmFlashTimer() {
+  if (alarmFlashTimer) return
+  alarmFlashTimer = setInterval(() => {
+    if (!mapActiveAlarms.value.length) {
+      if (!alarmFlashOn.value) {
+        alarmFlashOn.value = true
+        scheduleDraw()
+      }
+      return
+    }
+    alarmFlashOn.value = !alarmFlashOn.value
+    scheduleDraw()
+  }, 600)
+}
+
+function applyAlarmPayload(payload) {
+  if (!payload || typeof payload !== 'object') return
+  if (Array.isArray(payload.alarms)) activeAlarms.value = payload.alarms
+  if (payload.alarmSummary && typeof payload.alarmSummary === 'object') {
+    alarmSummary.value = payload.alarmSummary
+  }
+  if (payload.alarmConfig && typeof payload.alarmConfig === 'object') {
+    alarmConfig.value = payload.alarmConfig
+  }
+  if (payload.serverTime) alarmServerTime.value = Number(payload.serverTime) || 0
+}
+async function loadActiveAlarms() {
+  try {
+    const resp = await fetch('/api/alarms/list?status=1&limit=1000')
+    if (!resp.ok) return
+    const data = await resp.json()
+    if (Array.isArray(data?.alarms)) activeAlarms.value = data.alarms
+    if (data?.config && typeof data.config === 'object') alarmConfig.value = data.config
+    if (data?.server_time) alarmServerTime.value = Number(data.server_time) || 0
+  } catch {
+    /* 告警接口不可用时保留实时推送的数据 */
+  }
+}
+function handleAlarmSelect(alarm) {
+  selectedAlarm.value = alarm || null
+  if (!alarm) return
+  if (Number(alarm.module) === 1 && alarmMatchesMap(alarm, mapCode.value)) {
+    const id = alarmDeviceId(alarm)
+    if (id && robotById.has(id)) {
+      selectRobotById(id)
+      const robot = robotById.get(id)
+      if (robot) centerOn(robot.x, robot.y, view.scale)
+    }
+  }
+}
+async function locateAlarm(alarm) {
+  if (!alarm) return
+  selectedAlarm.value = alarm
+  const targetMap = String(alarm.map_code || '').trim().toUpperCase()
+  if (targetMap && targetMap !== mapCodeUpper.value) {
+    const targetFile = (mapFiles.value || []).find(
+      (item) => String(item?.mapCode || '').trim().toUpperCase() === targetMap,
+    )
+    if (targetFile) {
+      dialog.warning({
+        title: '切换地图定位告警',
+        content: `该告警属于地图 ${targetMap}，当前地图为 ${mapCode.value || '-'}，是否切换到 ${targetMap} 并定位？`,
+        positiveText: '切换并定位',
+        negativeText: '取消',
+        onPositiveClick: async () => {
+          await loadServerMap(targetFile.id, { silent: true })
+          if (alarmMatchesMap(alarm, mapCode.value)) handleAlarmSelect(alarm)
+        },
+      })
+    } else {
+      message.warning(`告警所属地图 ${targetMap} 未在可用地图列表中`)
+    }
+    return
+  }
+  if (Number(alarm.module) === 1) {
+    const id = alarmDeviceId(alarm)
+    if (id && robotById.has(id)) {
+      selectRobotById(id)
+      const robot = robotById.get(id)
+      if (robot) centerOn(robot.x, robot.y, view.scale)
+      return
+    }
+    if (!id && Number(alarm.x_m || 0) !== 0 && Number(alarm.y_m || 0) !== 0) {
+      centerOn(Number(alarm.x_m), Number(alarm.y_m), view.scale)
+      return
+    }
+    message.warning('未在当前地图的实时机器人中找到该告警设备')
+    return
+  }
+  if (Number(alarm.x_m || 0) !== 0 || Number(alarm.y_m || 0) !== 0) {
+    centerOn(Number(alarm.x_m), Number(alarm.y_m), view.scale)
+  } else {
+    message.info('该告警没有坐标信息')
+  }
+}
 
 const ROBOT_FILTERS = [
   { value: 'all', label: '全部' },
@@ -530,6 +675,7 @@ function shouldDrawElement(node) {
 }
 
 function robotColor(robot) {
+  if (alarmDeviceIds.value.has(String(robot?.id ?? ''))) return '#ea1f1f'
   if (robot.abnormal) return '#ef4444'
   if (isRobotPaused(robot)) return '#f59e0b'
   if (robot.remove) return '#a855f7'
@@ -658,6 +804,10 @@ function robotIconSet(robot) {
 function robotImageFile(robot) {
   const set = ROBOT_ICON_SETS[robotIconSet(robot)] || ROBOT_ICON_SETS.LMR
   if (robot.online === false) return set.offline
+  // 后端持续告警按 600ms 周期在告警底图与正常图标之间翻转
+  if (alarmDeviceIds.value.has(String(robot?.id ?? ''))) {
+    return alarmFlashOn.value ? set.alarm : set.online
+  }
   if (robot.abnormal) return set.alarm
   return set.online
 }
@@ -922,6 +1072,7 @@ function draw() {
   drawBlockLabels(ctx)
   drawAreaLabels(ctx, t)
   drawRobotGoal(ctx)
+  drawAlarmMarkers(ctx)
   drawTarget(ctx)
   drawRobots(ctx)
 }
@@ -1615,6 +1766,46 @@ function drawRobotFallback(ctx, p, robot, radius, c) {
   ctx.fill()
 }
 
+function drawAlarmMarkers(ctx) {
+  const alarms = mapActiveAlarms.value
+  if (!alarms.length) return
+  for (const alarm of alarms) {
+    const x = Number(alarm.x_m || 0)
+    const y = Number(alarm.y_m || 0)
+    if (!x && !y) continue
+    // 设备告警由车辆图标闪烁表示，坐标点告警（服务/其他模块）在此绘制
+    if (Number(alarm.module) === 1 && alarmDeviceIds.value.has(alarmDeviceId(alarm))) continue
+    const p = toScreen(x, y)
+    if (p.x < -60 || p.x > size.w + 60 || p.y < -60 || p.y > size.h + 60) continue
+    const serious = isSeriousAlarm(alarm)
+    const color = serious ? '#ea1f1f' : '#f97316'
+    const alpha = alarmFlashOn.value ? 1 : 0.4
+    ctx.save()
+    ctx.globalAlpha = alpha
+    ctx.beginPath()
+    ctx.arc(p.x, p.y, serious ? 13 : 10, 0, Math.PI * 2)
+    ctx.strokeStyle = color
+    ctx.lineWidth = serious ? 2.5 : 2
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(p.x, p.y, 4, 0, Math.PI * 2)
+    ctx.fillStyle = color
+    ctx.fill()
+    const label = alarmText(alarm)
+    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace'
+    const textWidth = ctx.measureText(label).width
+    const bx = p.x + 16
+    const by = p.y - 8
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)'
+    ctx.fillRect(bx, by, textWidth + 8, 16)
+    ctx.fillStyle = '#fff'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(label, bx + 4, by + 8)
+    ctx.restore()
+  }
+}
+
 function drawRobots(ctx) {
   const c = palette.value
   const hoverId = hover.value?.type === 'robot' ? hover.value.robot.id : null
@@ -1650,6 +1841,17 @@ function drawRobots(ctx) {
 
     const ringW = img ? drawSize.w / 2 + 4 : (selected || isHover ? 11 : 8) + 4
     const ringH = img ? drawSize.h / 2 + 4 : (selected || isHover ? 11 : 8) + 4
+    const hasAlarm = Boolean(robot.abnormal) || alarmDeviceIds.value.has(String(robot.id))
+    if (hasAlarm) {
+      ctx.save()
+      ctx.globalAlpha = robot.online === false ? 0.5 : (alarmFlashOn.value ? 1 : 0.3)
+      ctx.beginPath()
+      ctx.ellipse(p.x, p.y, ringW + 2, ringH + 2, heading, 0, Math.PI * 2)
+      ctx.strokeStyle = '#ea1f1f'
+      ctx.lineWidth = alarmFlashOn.value ? 3 : 1.5
+      ctx.stroke()
+      ctx.restore()
+    }
     if (selected || isHover) {
       ctx.save()
       ctx.globalAlpha = robot.online === false ? 0.8 : 1
@@ -2107,11 +2309,13 @@ function connectRobotWs() {
       heartbeatTimer = setInterval(() => {
         if (robotWs?.readyState === 1) robotWs.send('heartbeat')
       }, 15000)
+      loadActiveAlarms()
     }
     robotWs.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data)
         if (!payload || payload.type === 'heartbeat') return
+        applyAlarmPayload(payload)
         // 高频位置/速度差异消息：只合并坐标，不重建整个列表
         if (payload.type === 'ROBOT_POSE') {
           applyPoseUpdate(payload.data)
@@ -2398,7 +2602,7 @@ async function loadServerMap(id, options) {
   const fresh = Boolean(options?.fresh)
   const seq = ++mapLoadSeq
   const file = mapFiles.value.find((item) => item.id === id)
-  const label = file?.name || id
+  const label = file?.mapCode || file?.name || id
   const cacheKey = mapCacheKey(id)
 
   // 先尝试客户端缓存：命中后立即渲染，版本有变化时再后台替换
@@ -2672,6 +2876,7 @@ watch(hover, scheduleDraw)
 watch(selectedRobotId, scheduleDraw)
 watch(target, scheduleDraw)
 watch(cursorWorld, scheduleDraw)
+watch([alarmFlashOn, mapActiveAlarms], scheduleDraw)
 
 watch(robots, (list) => {
   if (selectedRobotId.value && !list.some((robot) => robot.id === selectedRobotId.value)) {
@@ -2693,11 +2898,17 @@ onMounted(async () => {
   connectRobotWs()
   loadElementNames()
   loadAmrTypes()
+  loadActiveAlarms()
+  startAlarmFlashTimer()
   await initMaps()
 })
 
 onBeforeUnmount(() => {
   if (rafId) cancelAnimationFrame(rafId)
+  if (alarmFlashTimer) {
+    clearInterval(alarmFlashTimer)
+    alarmFlashTimer = 0
+  }
   observer?.disconnect()
   window.removeEventListener('keydown', onKeyDown)
   mobileQuery?.removeEventListener?.('change', syncMobileLayout)
@@ -2711,7 +2922,7 @@ onBeforeUnmount(() => {
       <template #header>
         <div class="header-row">
           <!-- <span class="title">地图监控</span> -->
-          <NTag v-if="meta" size="small" :bordered="false" type="info">
+          <NTag v-if="meta" size="small" :bordered="false" type="info" class="map-meta-tag">
              {{ meta.mapCode || '-' }} · Ver  {{ meta.version || '-' }}
           </NTag>
           <NTag v-if="mapSource === 'cache'" size="small" :bordered="false" type="warning">
@@ -2726,11 +2937,21 @@ onBeforeUnmount(() => {
           <NTag v-if="visibleBlockCells.length" size="small" :bordered="false" type="error">
             封锁区 {{ visibleBlockCells.length }}
           </NTag>
-          <NTag v-if="currentValidRobotNum !== null" size="small" :bordered="false">
+          <NTag v-if="currentValidRobotNum !== null" size="small" :bordered="false" class="header-optional">
             有效车 {{ currentValidRobotNum }}
           </NTag>
-          <NTag v-if="currentThroughput !== null" size="small" :bordered="false" type="info">
+          <NTag v-if="currentThroughput !== null" size="small" :bordered="false" type="info" class="header-optional">
             流量 {{ currentThroughput }}
+          </NTag>
+          <NTag
+            v-if="mapActiveAlarms.length"
+            size="small"
+            :bordered="false"
+            type="error"
+            style="cursor: pointer"
+            @click="showAlarmCenter = true"
+          >
+            告警 {{ mapActiveAlarms.length }}
           </NTag>
         </div>
       </template>
@@ -2743,7 +2964,7 @@ onBeforeUnmount(() => {
             class="map-select"
             size="small"
             placeholder="选择地图"
-            :options="mapFiles.map((f) => ({ label: f.name, value: f.id }))"
+            :options="mapFiles.map((f) => ({ label: f.mapCode || f.name, value: f.id }))"
             @update:value="loadServerMap"
           />
         </div>
@@ -2947,6 +3168,16 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
+          <AlarmInfoBar
+            :alarms="activeAlarms"
+            :map-code="mapCode"
+            :selected-alarm="selectedAlarm"
+            :throughput="currentMapThroughput"
+            :alarm-tip="Number(alarmConfig?.alarm_tip ?? 1)"
+            style="margin-top: 4px"
+            @open-center="showAlarmCenter = true"
+            @select="handleAlarmSelect"
+          />
           <div class="statusbar">
             <span>
               <template v-if="cursorWorld">
@@ -3043,7 +3274,7 @@ onBeforeUnmount(() => {
                 <span>电压</span><b>{{ selectedRobot.raw.battery_voltage }} mV</b>
               </template>
               <template v-if="selectedRobot.raw?.battery_temp !== undefined">
-                <span>电池温度</span><b>{{ selectedRobot.raw.battery_temp }} ℃</b>
+                <span>电池温度</span><b>{{ formatBatteryTemp(selectedRobot.raw.battery_temp) }} ℃</b>
               </template>
               <span>速度</span><b>{{ selectedRobot.speed ?? '-' }}</b>
               <template v-if="selectedRobot.raw?.tgt_distance !== undefined">
@@ -3131,6 +3362,34 @@ onBeforeUnmount(() => {
                 释放
               </NButton>
             </NSpace>
+          </div>
+
+          <div v-if="mapActiveAlarms.length" class="panel alarm-panel">
+            <div class="panel-title">
+              <span>告警 <b>{{ mapActiveAlarms.length }}</b></span>
+              <NButton size="tiny" text type="error" @click="showAlarmCenter = true">
+                告警中心
+              </NButton>
+            </div>
+            <div class="alarm-list">
+              <button
+                v-for="alarm in mapActiveAlarms.slice(0, 20)"
+                :key="alarm.guid"
+                type="button"
+                class="alarm-row"
+                :class="{
+                  serious: isSeriousAlarm(alarm),
+                  active: alarm.guid === selectedAlarm?.guid,
+                }"
+                :title="alarmText(alarm)"
+                @click="handleAlarmSelect(alarm)"
+                @dblclick="locateAlarm(alarm)"
+              >
+                <span class="alarm-row-source mono">{{ alarm.source || alarm.device_id || '-' }}</span>
+                <span class="alarm-row-text">{{ alarmText(alarm) }}</span>
+                <span class="alarm-row-level">{{ alarm.level_text || (isSeriousAlarm(alarm) ? '严重' : '一般') }}</span>
+              </button>
+            </div>
           </div>
 
           <div v-if="currentMapChargers.length" class="panel charger-panel">
@@ -3233,6 +3492,17 @@ onBeforeUnmount(() => {
     <!-- AMR 信息 / 暂停继续 -->
     <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" @changed="onRobotControlChanged" />
 
+    <!-- 告警中心 -->
+    <AlarmCenterModal
+      v-model:show="showAlarmCenter"
+      :map-code="mapCode"
+      :map-options="mapAlarmOptions"
+      :selected-guid="selectedAlarm?.guid || ''"
+      @select="handleAlarmSelect"
+      @locate="locateAlarm"
+      @cleared="selectedAlarm = null; loadActiveAlarms()"
+    />
+
     <NModal
       v-model:show="settingsShow"
       preset="card"
@@ -3298,13 +3568,38 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .monitor-page {
-  padding: 8px 12px 20px;
+  box-sizing: border-box;
+  padding: 4px 10px 6px;
+  height: calc(100vh - 68px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.monitor-page :deep(.n-card) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+:deep(.n-card__content) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 6px 10px 8px;
+}
+
+:deep(.n-card-header) {
+  flex: 0 0 auto;
+  padding: 6px 10px 0;
 }
 
 .header-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -3315,9 +3610,10 @@ onBeforeUnmount(() => {
 
 .monitor-toolbar {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 
 .tool-group {
@@ -3340,7 +3636,24 @@ onBeforeUnmount(() => {
   width: 230px;
 }
 
-.settings-item {
+.canvas-area :deep(.alarm-bar .n-button) {
+    min-height: 24px;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .canvas-area :deep(.alarm-bar) {
+    min-height: 30px;
+    padding: 3px 8px;
+  }
+
+  .canvas-area :deep(.alarm-bar .mode-btn) {
+    padding: 1px 5px;
+    font-size: 11px;
+  }
+
+  .settings-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3383,13 +3696,16 @@ onBeforeUnmount(() => {
 
 .body {
   display: flex;
-  gap: 12px;
+  flex: 1 1 auto;
+  gap: 10px;
   align-items: stretch;
+  min-height: 0;
 }
 
 .canvas-area {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -3397,8 +3713,9 @@ onBeforeUnmount(() => {
 .canvas-wrap {
   position: relative;
   width: 100%;
-  height: calc(100vh - 250px);
-  min-height: 460px;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 360px;
   border: 1px solid rgba(125, 125, 125, 0.3);
   border-radius: 8px;
   overflow: hidden;
@@ -3498,15 +3815,28 @@ onBeforeUnmount(() => {
 
 .statusbar {
   display: flex;
+  flex: 0 0 auto;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 6px 4px;
+  gap: 10px;
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  padding: 2px 4px 0;
   font-size: 12px;
   color: var(--n-text-color-3, #666);
 }
 
+.statusbar > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .statusbar .hint {
+  flex: 1 1 auto;
+  text-align: right;
   opacity: 0.8;
 }
 
@@ -3522,8 +3852,8 @@ onBeforeUnmount(() => {
   padding-left: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  max-height: calc(100vh - 250px);
+  gap: 8px;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -3575,6 +3905,61 @@ onBeforeUnmount(() => {
 
 .alarm-text {
   color: #ef4444;
+}
+
+.alarm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.alarm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: rgba(125, 125, 125, 0.06);
+  color: var(--n-text-color-3, #666);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.alarm-row:hover {
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.alarm-row.active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.alarm-row.serious {
+  color: rgb(234, 31, 31);
+}
+
+.alarm-row-source {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+.alarm-row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alarm-row-level {
+  flex: 0 0 auto;
+  font-size: 11px;
+  opacity: 0.85;
 }
 
 .charger-list {
@@ -3757,6 +4142,12 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1100px) {
+  .monitor-page {
+    height: auto;
+    min-height: calc(100vh - 68px);
+    overflow: visible;
+  }
+
   .body {
     flex-direction: column;
   }
@@ -3771,6 +4162,7 @@ onBeforeUnmount(() => {
   }
 
   .canvas-wrap {
+    flex: 0 0 auto;
     height: 58vh;
     min-height: 320px;
   }
@@ -3784,8 +4176,8 @@ onBeforeUnmount(() => {
     flex-direction: column;
     height: calc(100vh - 41px);
     height: calc(100dvh - 41px);
-    min-height: 520px;
-    padding: 4px 6px calc(6px + env(safe-area-inset-bottom));
+    min-height: 420px;
+    padding: 2px 4px calc(4px + env(safe-area-inset-bottom));
     overflow: hidden;
   }
 
@@ -3801,16 +4193,27 @@ onBeforeUnmount(() => {
     flex: 1 1 auto;
     flex-direction: column;
     min-height: 0;
-    padding: 8px;
+    padding: 4px 6px;
   }
 
   :deep(.n-card-header) {
     flex: 0 0 auto;
-    padding: 10px 8px 0;
+    padding: 4px 6px 0;
   }
 
   .header-row {
-    gap: 6px;
+    gap: 4px;
+  }
+
+  .header-row :deep(.n-tag) {
+    height: 20px;
+    padding: 0 5px;
+    font-size: 11px;
+    line-height: 20px;
+  }
+
+  .header-optional {
+    display: none;
   }
 
   .title {
@@ -3821,8 +4224,8 @@ onBeforeUnmount(() => {
     display: grid;
     flex: 0 0 auto;
     grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-    gap: 4px;
-    margin-bottom: 6px;
+    gap: 3px;
+    margin-bottom: 4px;
   }
 
   .map-group {
@@ -3892,7 +4295,23 @@ onBeforeUnmount(() => {
   }
 
   .tool-group {
-    padding: 3px 6px;
+    padding: 2px 5px;
+  }
+
+  .view-group {
+    gap: 4px;
+  }
+
+  .view-group :deep(.n-button) {
+    min-height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .canvas-area :deep(.alarm-bar .n-button) {
+    min-height: 24px;
+    padding: 0 6px;
+    font-size: 11px;
   }
 
   .mobile-only {
@@ -3911,9 +4330,9 @@ onBeforeUnmount(() => {
     display: flex;
     flex: 0 0 auto;
     flex-direction: column;
-    gap: 7px;
-    margin: 0 0 6px;
-    padding: 7px 8px;
+    gap: 4px;
+    margin: 0 0 4px;
+    padding: 5px 6px;
     border-radius: 8px;
     border: 1px solid rgba(56, 189, 248, 0.45);
     background: var(--n-color, #fff);
@@ -4025,7 +4444,7 @@ onBeforeUnmount(() => {
   .mmb-actions :deep(.n-button) {
     flex: 1 1 0;
     min-width: 0;
-    height: 40px;
+    height: 34px;
     padding: 0 4px;
     font-size: 12px;
     white-space: nowrap;
@@ -4059,12 +4478,12 @@ onBeforeUnmount(() => {
   .canvas-tools {
     display: flex;
     right: 6px;
-    bottom: 8px;
+    bottom: 6px;
   }
 
   .canvas-tool {
-    width: 42px;
-    height: 42px;
+    width: 38px;
+    height: 38px;
   }
 
   .canvas-wrap {
@@ -4076,7 +4495,7 @@ onBeforeUnmount(() => {
 
   .statusbar {
     gap: 4px;
-    padding: 4px 2px;
+    padding: 2px 2px 0;
     font-size: 11px;
   }
 
@@ -4086,6 +4505,7 @@ onBeforeUnmount(() => {
   }
 
   .statusbar .hover-text,
+  .statusbar .mobile-hint,
   .desktop-hint {
     display: none;
   }

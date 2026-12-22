@@ -88,6 +88,22 @@ def _sync_legacy_globals():
     current_zeromq_process = current_realtime_process
 
 
+def sync_alarm_service(running: bool | None = None) -> None:
+    """告警聚合服务跟随实时数据进程（EXMQ 等）一起启停。"""
+    try:
+        if running is None:
+            running, _, _, _, _ = check_and_clean_zombie_process()
+        from util.net.alarm_service import get_alarm_service
+
+        service = get_alarm_service()
+        if running:
+            service.ensure_started()
+        else:
+            service.stop()
+    except Exception as exc:
+        print(f"同步告警服务状态失败: {exc}")
+
+
 # 全局函数，用于在子进程中启动Map_info_update（ZeroMQ 数据源）
 def start_map_update_process():
     # ZeroMQ 实时进程不在地图页使用，延迟导入避免 Web 主进程常驻 zmq
@@ -192,6 +208,7 @@ def _spawn_realtime_process(target: str) -> dict:
     current_realtime_process = process
     current_realtime_source = target
     _sync_legacy_globals()
+    sync_alarm_service(True)
     return {
         "message": f"{source_label(target)} 实时更新进程已启动",
         "pid": process.pid,
@@ -219,6 +236,7 @@ def ensure_realtime_started(source: str | None = None) -> dict:
     # 1) 本进程启动的子进程仍在运行
     if current_realtime_process and current_realtime_process.is_alive():
         if current_realtime_source == target:
+            sync_alarm_service(True)
             return {
                 "message": f"{source_label(target)} 实时更新进程已存在",
                 "pid": current_realtime_process.pid,
@@ -239,6 +257,7 @@ def ensure_realtime_started(source: str | None = None) -> dict:
     if running:
         running_source = (info or {}).get("source", DEFAULT_REALTIME_SOURCE)
         if running_source == target:
+            sync_alarm_service(True)
             return {
                 "message": f"{source_label(target)} 实时更新进程已存在",
                 "pid": pid,
@@ -247,6 +266,7 @@ def ensure_realtime_started(source: str | None = None) -> dict:
             }
         host = (info or {}).get("hostname")
         if host and host != socket.gethostname():
+            sync_alarm_service(True)
             return {
                 "message": (
                     f"错误: 运行中的 {source_label(running_source)} 进程位于其他主机"
@@ -332,6 +352,7 @@ def ensure_realtime_stopped() -> dict:
         }
 
     r.delete(program_info_key)
+    sync_alarm_service(False)
 
     if stopped_pid:
         print(f"实时更新进程已停止（PID={stopped_pid}）")
@@ -376,6 +397,7 @@ def check_and_manage_realtime_process(has_active_websocket=False, timeout=False)
         if running:
             running_source = (info or {}).get("source", DEFAULT_REALTIME_SOURCE)
             if running_source == configured:
+                sync_alarm_service(True)
                 return {
                     "message": f"{source_label(configured)} 实时更新进程已在运行",
                     "source": running_source,
@@ -386,6 +408,7 @@ def check_and_manage_realtime_process(has_active_websocket=False, timeout=False)
                     "切换实时更新进程"
                 )
                 return ensure_realtime_started()
+            sync_alarm_service(True)
             return {
                 "message": (
                     f"运行中的数据源 {source_label(running_source)} 与配置 "
@@ -398,11 +421,13 @@ def check_and_manage_realtime_process(has_active_websocket=False, timeout=False)
                 f"检测到活跃的WebSocket连接，启动 {source_label(configured)} 实时更新进程"
             )
             return ensure_realtime_started()
+        sync_alarm_service(False)
         return {"message": "实时自动启停管理已禁用"}
 
     # 如果没有WebSocket连接，空闲超时后停止进程
     if running and timeout:
         return ensure_realtime_stopped()
+    sync_alarm_service(bool(running))
 
     return {"message": "实时更新进程状态正常"}
 

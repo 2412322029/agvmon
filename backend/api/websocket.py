@@ -392,6 +392,20 @@ async def broadcast_robot_status(rdstag: str | None = None):
                 block_cells = get_block_cells(tag)
                 block_cells_by_map = get_block_cells_all(tag)
 
+                # 告警：持续告警列表 + 摘要 + 配置（随全量快照一起推送）
+                try:
+                    from util.net.alarm_service import get_alarm_service
+
+                    alarm_payload = get_alarm_service().realtime_payload()
+                except Exception as exc:
+                    logger.warning("读取告警快照失败: %s", exc)
+                    alarm_payload = {
+                        "alarms": [],
+                        "summary": {"active_count": 0, "by_map": {}},
+                        "config": {"alarm_tip": 1, "alarm_clear_time": 30},
+                        "server_time": time.time(),
+                    }
+
                 # 充电桩 / 道路封锁锁格 / 发布流量 / 有效车数（UDP 实时源写入，
                 # EXMQ 等数据源没有这些 key 时返回空对象，不影响已有字段）
                 monitor_maps = {normalize_map(None)}
@@ -434,6 +448,10 @@ async def broadcast_robot_status(rdstag: str | None = None):
                             "roadLockCellsByMap": road_lock_cells_by_map,
                             "throughputByMap": throughput_by_map,
                             "validRobotNumByMap": valid_robot_num_by_map,
+                            "alarms": alarm_payload.get("alarms", []),
+                            "alarmSummary": alarm_payload.get("summary", {}),
+                            "alarmConfig": alarm_payload.get("config", {}),
+                            "serverTime": alarm_payload.get("server_time", time.time()),
                             "active_connections": ws_get_connection_count(),
                             "active_connections_detail": ws_detail_gen(),
                         }

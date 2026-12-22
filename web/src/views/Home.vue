@@ -3,6 +3,9 @@ import TaskDisplayComponent from '@/components/TaskDisplayComponent.vue'
 import PathShow from '@/components/pathshow.vue'
 import RobotInfoModal from '@/components/RobotInfoModal.vue'
 import SSHComponent from '@/components/ssh.vue'
+import AlarmInfoBar from '@/components/AlarmInfoBar.vue'
+import AlarmCenterModal from '@/components/AlarmCenterModal.vue'
+import { alarmDeviceId, alarmMatchesMap } from '@/composables/alarms.js'
 import {
   NButton, NCard, NDataTable,
   NDivider, NDrawer,
@@ -74,6 +77,101 @@ const avgbattery = computed(() => {
 })
 const loading = ref(true)
 const timestamp = ref('')
+// 告警（后端聚合：AMS 推送 + 平台告警 + 机器人实时告警）
+const activeAlarms = ref([])
+const alarmConfig = ref({ alarm_tip: 1, alarm_clear_time: 30 })
+const alarmSummary = ref({ active_count: 0, by_map: {} })
+const alarmServerTime = ref(0)
+const throughputByMap = ref({})
+const showAlarmCenter = ref(false)
+const selectedAlarm = ref(null)
+const allowedAlarms = computed(() => activeAlarms.value.filter((item) => Number(item.status) === 1))
+const currentMapAlarmCount = computed(() => {
+  const tip = Number(alarmConfig.value?.alarm_tip ?? 1)
+  if (tip === 0) return 0
+  return allowedAlarms.value.filter((item) => {
+    if (!alarmMatchesMap(item, mapCode.value)) return false
+    if (tip === 2 && Number(item.level) !== 1) return false
+    return true
+  }).length
+})
+const activeAlarmDeviceIds = computed(() => {
+  const ids = new Set()
+  for (const alarm of allowedAlarms.value) {
+    if (Number(alarm.module) !== 1) continue
+    const id = alarmDeviceId(alarm)
+    if (id) ids.add(id)
+  }
+  return ids
+})
+const currentMapThroughput = computed(() => {
+  const code = String(mapCode.value || '').trim().toUpperCase()
+  const entry = code ? throughputByMap.value?.[code] : null
+  return entry?.throughput ?? null
+})
+function applyAlarmPayload(payload) {
+  if (!payload || typeof payload !== 'object') return
+  if (Array.isArray(payload.alarms)) activeAlarms.value = payload.alarms
+  if (payload.alarmSummary && typeof payload.alarmSummary === 'object') {
+    alarmSummary.value = payload.alarmSummary
+  }
+  if (payload.alarmConfig && typeof payload.alarmConfig === 'object') {
+    alarmConfig.value = payload.alarmConfig
+  }
+  if (payload.serverTime) alarmServerTime.value = Number(payload.serverTime) || 0
+  if (payload.throughputByMap && typeof payload.throughputByMap === 'object') {
+    throughputByMap.value = payload.throughputByMap
+  }
+}
+async function loadActiveAlarms() {
+  try {
+    const resp = await fetch('/api/alarms/list?status=1&limit=1000')
+    if (!resp.ok) return
+    const data = await resp.json()
+    if (Array.isArray(data?.alarms)) activeAlarms.value = data.alarms
+    if (data?.config && typeof data.config === 'object') alarmConfig.value = data.config
+    if (data?.server_time) alarmServerTime.value = Number(data.server_time) || 0
+  } catch {
+    /* 告警接口不可用时保留实时推送的数据 */
+  }
+}
+function handleAlarmSelect(alarm) {
+  selectedAlarm.value = alarm || null
+}
+function locateAlarm(alarm) {
+  if (!alarm) return
+  selectedAlarm.value = alarm
+  const targetMap = String(alarm.map_code || '').trim().toUpperCase()
+  if (targetMap && targetMap !== String(mapCode.value || '').trim().toUpperCase()) {
+    const found = mapinfo.value.find(
+      (item) => String(item?.code || '').trim().toUpperCase() === targetMap,
+    )
+    if (found) {
+      mapCode.value = String(found.code || '').trim()
+      saveHomeMapCode(mapCode.value)
+    }
+  }
+  const deviceId = alarmDeviceId(alarm)
+  if (!deviceId) {
+    message.info(alarm.map_code ? `告警来自地图 ${alarm.map_code}` : '该告警没有关联设备')
+    return
+  }
+  const robot = (robotData.value || []).find(
+    (item) => String(item.RobotId ?? item.id ?? '') === deviceId,
+  )
+  if (robot) {
+    showRobotDetail(robot)
+  } else {
+    message.warning(`未找到设备 ${deviceId}（可能不在当前实时数据中）`)
+  }
+}
+function homeAlarmRowProps(row) {
+  const id = String(row?.RobotId ?? row?.id ?? '')
+  if (id && activeAlarmDeviceIds.value.has(id)) {
+    return { style: 'background: rgba(234, 31, 31, 0.06)' }
+  }
+  return {}
+}
 const active_connections = ref('')
 const active_connections_detail = ref([])
 const messageText = ref('正在获取机器人状态数据...')
@@ -584,8 +682,19 @@ const columns = [
   },
   {
     title: '报警信息',
-    sorter: (A, B) => A.display_status.localeCompare(B.display_status, "zh-CN"),
-    key: 'alarm_text'
+    sorter: (A, B) => String(A.alarm_text || '').localeCompare(String(B.alarm_text || ''), "zh-CN"),
+    key: 'alarm_text',
+    render(row) {
+      const id = String(row?.RobotId ?? row?.id ?? '')
+      const hasAlarm = id && activeAlarmDeviceIds.value.has(id)
+      const text = row.alarm_text || '无'
+      return h('span', {
+        style: {
+          color: (hasAlarm || row.abnormal) && text !== '无' ? '#dc2626' : undefined,
+          fontWeight: hasAlarm ? 600 : undefined,
+        },
+      }, text)
+    }
   },
   {
     title: '操作',
@@ -638,6 +747,8 @@ const connectWebSocket = () => {
       loading.value = false
       messageText.value = 'WebSocket连接已打开'
       console.log('连接状态:', isConnected.value)
+      // 断线重连后立即补齐告警，避免等待下一轮全量推送
+      loadActiveAlarms()
     }
 
     // 接收消息
@@ -650,6 +761,7 @@ const connectWebSocket = () => {
         }
         // 高频位置差异消息只服务地图渲染，表格仍按低频全量消息刷新
         if (data.type === 'ROBOT_POSE') return
+        applyAlarmPayload(data)
         // 转换数据格式，添加友好的文本显示
         timestamp.value = data.timestamp || ''
         active_connections.value = data.active_connections || 0
@@ -776,6 +888,7 @@ onMounted(() => {
   connectWebSocket()
   getmaplist()
   loadAmrTypes()
+  loadActiveAlarms()
 })
 
 onBeforeUnmount(() => {
@@ -1147,7 +1260,26 @@ const confirmFreeagv = () => {
           <NTag size="small" :bordered="false" type="info">
             {{ mapFilteredData.length }} 台机器人
           </NTag>
+          <NTag
+            size="small"
+            :bordered="false"
+            :type="currentMapAlarmCount > 0 ? 'error' : 'default'"
+            style="cursor: pointer"
+            @click="showAlarmCenter = true"
+          >
+            告警 {{ currentMapAlarmCount }}
+          </NTag>
         </div>
+        <AlarmInfoBar
+          :alarms="activeAlarms"
+          :map-code="mapCode"
+          :selected-alarm="selectedAlarm"
+          :throughput="currentMapThroughput"
+          :alarm-tip="Number(alarmConfig?.alarm_tip ?? 1)"
+          style="margin: 8px 0"
+          @open-center="showAlarmCenter = true"
+          @select="handleAlarmSelect"
+        />
         <!-- 标签页过滤器 -->
         <NTabs v-model:value="activeTab" :type="tabsType" style="margin-bottom: 0px;">
           <NTabPane v-for="tab in tabsConfig" :key="tab.name" :name="tab.name" :tab="tab.label"
@@ -1165,7 +1297,7 @@ const confirmFreeagv = () => {
         </NText>
 
         <NDataTable v-else ref="tableRef" :columns="columns" :data="getFilteredData()" :pagination="false" bordered
-          stripe size="medium" empty-text="暂无机器人数据" v-model:sorter="sortstate" />
+          stripe size="medium" empty-text="暂无机器人数据" v-model:sorter="sortstate" :row-props="homeAlarmRowProps" />
         <NDivider />
 
         <NText type="secondary" style="font-size: 12px;">
@@ -1559,6 +1691,17 @@ const confirmFreeagv = () => {
 
     <!-- AMR 信息 / 暂停继续 -->
     <RobotInfoModal v-model:show="showRobotModal" :robot="modalRobot" @changed="onRobotControlChanged" />
+
+    <!-- 告警中心 -->
+    <AlarmCenterModal
+      v-model:show="showAlarmCenter"
+      :map-code="mapCode"
+      :map-options="mapOptions"
+      :selected-guid="selectedAlarm?.guid || ''"
+      @select="handleAlarmSelect"
+      @locate="locateAlarm"
+      @cleared="selectedAlarm = null; loadActiveAlarms()"
+    />
 
     <!-- 切换地图 -->
     <NModal v-model:show="showMapSwitchModal" preset="card" title="切换地图"

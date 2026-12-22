@@ -13,7 +13,7 @@ import {
   NAlert, NButton, NModal, NScrollbar, NSpin, NTag, NText, useDialog, useMessage,
 } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
-import { isLmrCategory, robotCategoryLabel } from '../composables/robotType.js'
+import { formatBatteryTemp, isLmrCategory, robotCategoryLabel } from '../composables/robotType.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -77,7 +77,8 @@ const extraRows = computed(() => {
     rows.push({ label, value: `${value}${suffix}` })
   }
   add('电池电压', r.battery_voltage, ' mV')
-  add('电池温度', r.battery_temp, ' ℃')
+  const batteryTemp = formatBatteryTemp(r.battery_temp)
+  if (batteryTemp !== '') add('电池温度', batteryTemp, ' ℃')
   add('电池容量', r.battery_capacity)
   if (r.tgt_x !== undefined && r.tgt_y !== undefined) {
     add(
