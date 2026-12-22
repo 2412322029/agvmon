@@ -282,8 +282,20 @@ _CHECK_LABELS = {
 
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
 _LINE_RE = re.compile(
-    r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\[([^\]]+)\]\[([^\]]+)\]\[([^\]]+)\](.*)$"
+    r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?\]\[([^\]]+)\]\[([^\]]+)\]\[([^\]]+)\](.*)$"
 )
+
+
+def _parse_dt(text):
+    if not text:
+        return None
+    value = str(text).strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", _TIME_FMT):
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+    return None
 _KV_RE = re.compile(
     r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*(?:[:=]\s*|\s+)(-?(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?))"
 )
@@ -402,15 +414,11 @@ def _signature(obj) -> str:
 
 
 def _duration(start: str | None, end: str | None):
-    if not start or not end:
+    start_dt = _parse_dt(start)
+    end_dt = _parse_dt(end)
+    if start_dt is None or end_dt is None:
         return None
-    try:
-        return round(
-            (datetime.strptime(end, _TIME_FMT) - datetime.strptime(start, _TIME_FMT)).total_seconds(),
-            3,
-        )
-    except ValueError:
-        return None
+    return round((end_dt - start_dt).total_seconds(), 3)
 
 
 def _apply_alarm_catalog(rec: dict, m_type: int, s_type: int) -> None:
@@ -537,7 +545,13 @@ class _AgvLogParser:
                 line = raw_line.rstrip("\r\n")
                 m = _LINE_RE.match(line)
                 if m:
-                    ts, seq, _level, _module, body = m.groups()
+                    base_ts, frac, seq, _level, _module, body = m.groups()
+                    # 新固件时间戳带微秒：统一保留毫秒，兼容旧的按秒格式
+                    ts = (
+                        f"{base_ts}.{frac[:3].ljust(3, '0')}"
+                        if frac
+                        else base_ts
+                    )
                     self._touch_time(ts)
                 else:
                     ts, seq, body = None, str(raw_no), line.strip()
@@ -1288,18 +1302,42 @@ class _AgvLogParser:
         self.protrude_checks.append({"time": ts, "detail": text})
 
     def _handle_storage_grid(self, ts, body):
+        # VDA 的 storage_grid_exist 是多行日志，首行只有标题，实际内容在后续行
+        if not re.search(r"storage_grid_exist:\s*\S", body):
+            return
         self.features["ctu"] += 1
         self.storage_grid_total += 1
         f = _parse_kv(body)
         m = re.search(r"act material_id\s+([^,\s]+)", body)
         if m:
             f["act_material_id"] = m.group(1)
+        # 日志中 material_exist_mask 可能出现两次（[7] 与 [8] 之间会插一条 0x0），取最前面的真实掩码
+        mask_match = re.search(
+            r"material_exist_mask\s+(0[xX][0-9a-fA-F]+|\d+)", body
+        )
+        if mask_match:
+            try:
+                f["material_exist_mask"] = _to_num(mask_match.group(1))
+            except ValueError:
+                f["material_exist_mask"] = mask_match.group(1)
+        material_spans = list(re.finditer(r"material_info\[(\d+)\]", body))
         materials = []
-        for mm in re.finditer(
-            r"material_info\[(\d+)\]\s*([^,\[]*?)(?=\s*(?:material_info\[|detect_material)|,|$)",
-            body,
-        ):
-            materials.append({"index": int(mm.group(1)), "value": mm.group(2).strip()})
+        for i, mm in enumerate(material_spans):
+            idx = int(mm.group(1))
+            start = mm.end()
+            stop = (
+                material_spans[i + 1].start()
+                if i + 1 < len(material_spans)
+                else len(body)
+            )
+            chunk = body[start:stop]
+            chunk = re.split(
+                r",|material_exist_mask|detect_material", chunk, maxsplit=1
+            )[0].strip()
+            # 料箱编号不应包含空白；残留的字段文本视为空
+            if not chunk or any(ch.isspace() for ch in chunk):
+                chunk = ""
+            materials.append({"index": idx, "value": chunk})
         if materials:
             f["material_info"] = materials
             layers = [f"层{it['index']} {it['value']}" for it in materials if it["value"]]
@@ -1747,10 +1785,7 @@ STORAGE_CHECK_RET_TEXT = {0: "等待中", 1: "通过", 2: "超时失败"}
 
 
 def _parse_ts(text):
-    try:
-        return datetime.strptime(text, _TIME_FMT)
-    except (TypeError, ValueError):
-        return None
+    return _parse_dt(text)
 
 
 def _last_before(items, ts):
