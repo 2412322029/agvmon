@@ -442,7 +442,7 @@
                   </n-button>
                   <span class="move-spacer"></span>
                 </div>
-                <div class="joy-hint">按住移动，松开停止</div>
+                <div class="joy-hint">按住移动，松开停止 · 键盘 WASD / 方向键</div>
               </div>
 
               <div class="rotate-area">
@@ -451,6 +451,7 @@
                   <n-button
                     size="large"
                     class="rot-btn"
+                    :class="{ 'move-active': rotState.left }"
                     :disabled="!isConnected"
                     @pointerdown="onRotateDown(-1, $event)"
                     @pointerup="onRotateEnd"
@@ -464,6 +465,7 @@
                   <n-button
                     size="large"
                     class="rot-btn"
+                    :class="{ 'move-active': rotState.right }"
                     :disabled="!isConnected"
                     @pointerdown="onRotateDown(1, $event)"
                     @pointerup="onRotateEnd"
@@ -475,7 +477,7 @@
                     右转 ⟳
                   </n-button>
                 </div>
-                <div class="joy-hint">按住旋转，松开停止</div>
+                <div class="joy-hint">按住旋转，松开停止 · 键盘 Q / E</div>
               </div>
             </div>
 
@@ -509,7 +511,7 @@
                 停止
               </n-button>
               <span class="stop-hint">
-                {{ activeSession?.protocol === 'old' ? '旧协议急停为运动停止帧' : '急停：PARAM_EMERGE_STOP (msgType 4)' }}
+                {{ activeSession?.protocol === 'old' ? '旧协议急停为运动停止帧' : '急停：PARAM_EMERGE_STOP (msgType 4)' }} · 空格停止
               </span>
             </div>
 
@@ -796,7 +798,7 @@ const emit = defineEmits(['close'])
 const HISTORY_KEY = 'agv-control:history'
 const MAX_LOG_ENTRIES = 500
 const helpText =
-  'RoboLink 协议直连控制（新协议 TLS 9002 / 旧协议 9000+8060），默认账号读取 [agv_control]，状态、心跳与指令应答实时反馈。急停需触手可及，建议空载低速调试；松开、失焦或断网会自动停止运动。'
+  'RoboLink 协议直连控制（新协议 TLS 9002 / 旧协议 9000+8060），默认账号读取 [agv_control]，状态、心跳与指令应答实时反馈。急停需触手可及，建议空载低速调试；松开、失焦或断网会自动停止运动。电脑键盘：W/A/S/D 或方向键移动，Q/E 旋转，空格停止（输入框聚焦时不生效）。'
 
 const protocolOptions = [
   { label: '自动探测（推荐）', value: 'auto' },
@@ -922,9 +924,12 @@ const busy = reactive({})
 
 // 本地按住/方向按钮状态
 const moveState = reactive({ forward: false, backward: false, left: false, right: false })
+const rotState = reactive({ left: false, right: false })
 const movePointers = new Map()
+const keyMoveKeys = new Map() // 键盘按住的方向键 code → 方向
+const keyRotKeys = new Map() // 键盘按住的旋转键 code → -1/1
 let rotatePointerId = null
-let rotDir = 0 // -1 左转 / 1 右转
+let rotDir = 0 // 指针左转/右转：-1 左转 / 1 右转
 let motionTimer = null
 let motionMoving = false
 let lastMotionSend = 0
@@ -2582,12 +2587,22 @@ function sendRelease() {
   api(`/api/agv-control/sessions/${activeId.value}/release`, { method: 'POST' }).catch(() => {})
 }
 
+function effectiveRotDir() {
+  if (rotDir) return rotDir
+  for (const dir of keyRotKeys.values()) return dir
+  return 0
+}
+
 function syncMoveState() {
   const dirs = new Set(movePointers.values())
+  for (const dir of keyMoveKeys.values()) dirs.add(dir)
   moveState.forward = dirs.has('forward')
   moveState.backward = dirs.has('backward')
   moveState.left = dirs.has('left')
   moveState.right = dirs.has('right')
+  const rot = effectiveRotDir()
+  rotState.left = rot === -1
+  rotState.right = rot === 1
 }
 
 function moveVector() {
@@ -2604,16 +2619,17 @@ function moveVector() {
 
 function motionInput() {
   const v = moveVector()
+  const rot = effectiveRotDir()
   return {
     vx: Math.round(v.f * linearSpeed.value),
     vy: Math.round(v.l * linearSpeed.value),
     // 左转为正、右转为负（与设备旋转方向一致）
-    rot: rotDir ? -rotDir * rotSpeed.value : 0,
+    rot: rot ? -rot * rotSpeed.value : 0,
   }
 }
 
 function hasMotionInput() {
-  if (rotDir) return true
+  if (effectiveRotDir()) return true
   const v = moveVector()
   return Math.hypot(v.f, v.l) > 0.01
 }
@@ -2680,6 +2696,7 @@ function onMoveEnd(dir, e) {
 function startRotate(dir) {
   if (!isConnected.value) return
   rotDir = dir
+  syncMoveState()
   startMotionLoop()
   sendCurrentMotion({ silent: false })
 }
@@ -2706,6 +2723,73 @@ function onRotateEnd(e) {
   }
   rotDir = 0
   rotatePointerId = null
+  syncMoveState()
+  sendCurrentMotion({ silent: false })
+  stopMotionLoopIfIdle()
+}
+
+// ── 键盘遥控 ──
+const KEY_MOVE_MAP = {
+  KeyW: 'forward',
+  ArrowUp: 'forward',
+  KeyS: 'backward',
+  ArrowDown: 'backward',
+  KeyA: 'left',
+  ArrowLeft: 'left',
+  KeyD: 'right',
+  ArrowRight: 'right',
+}
+const KEY_ROT_MAP = { KeyQ: -1, KeyE: 1 }
+const KEY_PREVENT_DEFAULT = new Set([
+  'Space',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+])
+
+function isTypingTarget(target) {
+  if (!target || typeof target.closest !== 'function') return false
+  if (target.isContentEditable) return true
+  return !!target.closest(
+    'input, textarea, select, [contenteditable="true"], [contenteditable=""], .n-input, .n-input-number, .n-base-selection'
+  )
+}
+
+function onKeyDown(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return
+  if (isTypingTarget(e.target) || isTypingTarget(document.activeElement)) return
+  const code = e.code
+  if (code === 'Space') {
+    if (!isConnected.value) return
+    e.preventDefault()
+    if (!e.repeat) doStop()
+    return
+  }
+  const moveDir = KEY_MOVE_MAP[code]
+  const rotKeyDir = KEY_ROT_MAP[code]
+  if (!moveDir && !rotKeyDir) return
+  if (KEY_PREVENT_DEFAULT.has(code)) e.preventDefault()
+  if (!isConnected.value) return
+  if (moveDir) {
+    if (keyMoveKeys.has(code)) return
+    keyMoveKeys.set(code, moveDir)
+  } else {
+    if (keyRotKeys.has(code)) return
+    keyRotKeys.set(code, rotKeyDir)
+  }
+  syncMoveState()
+  startMotionLoop()
+  sendCurrentMotion({ silent: false })
+}
+
+function onKeyUp(e) {
+  const code = e.code
+  if (KEY_PREVENT_DEFAULT.has(code) && isConnected.value) e.preventDefault()
+  const hadMove = keyMoveKeys.delete(code)
+  const hadRot = keyRotKeys.delete(code)
+  if (!hadMove && !hadRot) return
+  syncMoveState()
   sendCurrentMotion({ silent: false })
   stopMotionLoopIfIdle()
 }
@@ -2713,9 +2797,11 @@ function onRotateEnd(e) {
 /** 清理本地所有按住状态（不发送 release，用于后端已停止/断开时的同步） */
 function cancelLocalHold() {
   movePointers.clear()
-  syncMoveState()
+  keyMoveKeys.clear()
+  keyRotKeys.clear()
   rotDir = 0
   rotatePointerId = null
+  syncMoveState()
   motionMoving = false
   if (motionTimer) {
     clearInterval(motionTimer)
@@ -2907,6 +2993,8 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('blur', onWindowBlur)
   window.addEventListener('beforeunload', onBeforeUnload)
+  window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('keyup', onKeyUp)
   if (props.autoConnect && form.host) {
     setTimeout(() => {
       if (props.autoConnect && form.host && !creating.value) connectNew()
@@ -2930,6 +3018,8 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('blur', onWindowBlur)
   window.removeEventListener('beforeunload', onBeforeUnload)
+  window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('keyup', onKeyUp)
 })
 
 // 连接断开时清理按住状态；弹窗连接成功后布局会把控制区置顶，滚动回到顶部
@@ -3720,7 +3810,8 @@ watch(isConnected, (val, old) => {
   user-select: none;
 }
 
-.move-btn.move-active {
+.move-btn.move-active,
+.rot-btn.move-active {
   transform: scale(0.97);
   box-shadow: inset 0 0 0 2px rgba(24, 160, 88, 0.45);
 }

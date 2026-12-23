@@ -13,10 +13,13 @@
 import {
   NAlert, NButton, NCard, NInput, NSelect, NSpin, NTag, useMessage,
 } from 'naive-ui'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { distanceToPolyline, formatMeters, makeGroundCode, parseGroundCode, RCS4_GROUND_PAD } from '../composables/agvTopology.js'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { distanceToPolyline, formatMeters, makeGroundCode, normalizeGroundCode, parseGroundCode, RCS4_GROUND_PAD } from '../composables/agvTopology.js'
+import { unlockScanAudio } from '../composables/scanAudio.js'
 import { mapVersion, readCachedMap, removeCachedMap, saveCachedMap } from '../composables/mapCache.js'
 import { parseMapColor } from '../composables/topologyJson.js'
+
+const DmCameraScanner = defineAsyncComponent(() => import('../components/DmCameraScanner.vue'))
 
 const message = useMessage()
 const darkMode = inject('darkMode', ref(false))
@@ -118,6 +121,7 @@ const selected = shallowRef(null) // { kind: 'point' | 'edge', item }
 const hover = shallowRef(null)
 const groundCodeInput = ref('')
 const groundMarker = ref(null)
+const groundScanShow = ref(false)
 const mapArguments = ref({ nodeTree: [], attributes: [] })
 const measureMode = ref(false)
 const measureAnchor = ref(null)
@@ -990,6 +994,23 @@ async function locateByGroundCode() {
     )
   }
   scheduleDraw()
+}
+
+function openGroundScan() {
+  // 在点击（用户手势）里解锁提示音，弹窗是异步组件，等它挂载就来不及了
+  unlockScanAudio()
+  groundScanShow.value = true
+}
+
+function onGroundScanDetected(payload) {
+  const results = (payload?.results || []).filter((item) => item?.data)
+  const currentCode = rawValue(parsed.value?.mapCode).trim().toUpperCase()
+  const ground = results.find((item) => parseGroundCode(item.data, currentCode).ok)
+  const code = String(ground?.data || payload?.text || results[0]?.data || '').trim()
+  groundScanShow.value = false
+  if (!code) return
+  groundCodeInput.value = normalizeGroundCode(code, currentCode) || code
+  locateByGroundCode()
 }
 
 /* ─────────────────────────── 属性 ─────────────────────────── */
@@ -2046,6 +2067,7 @@ onBeforeUnmount(() => {
             @keyup.enter="locateByGroundCode"
           />
           <NButton size="small" @click="locateByGroundCode">地码定位</NButton>
+          <NButton size="small" secondary @click="openGroundScan">相机扫描</NButton>
         </div>
       </div>
 
@@ -2170,6 +2192,14 @@ onBeforeUnmount(() => {
         </aside>
       </div>
     </NCard>
+
+    <DmCameraScanner
+      v-if="groundScanShow"
+      v-model:show="groundScanShow"
+      title="扫描地码"
+      :formats="['DATA_MATRIX', 'QR_CODE']"
+      @detected="onGroundScanDetected"
+    />
   </div>
 </template>
 
