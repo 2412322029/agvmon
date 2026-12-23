@@ -93,6 +93,31 @@ function parseCtrlPoints(raw) {
   return points
 }
 
+/** 贝塞尔曲线采样（de Casteljau），controls 为 [起点, ...控制点, 终点] */
+function sampleBezier(controls) {
+  const n = controls.length - 1
+  if (n < 1) return controls.map((p) => ({ x: p.x, y: p.y }))
+  let chord = 0
+  for (let i = 1; i < controls.length; i += 1) {
+    chord += Math.hypot(controls[i].x - controls[i - 1].x, controls[i].y - controls[i - 1].y)
+  }
+  // 约每 40mm 采样一个点，限制在 24~200 段
+  const steps = Math.max(24, Math.min(200, Math.ceil(chord / 0.04)))
+  const out = []
+  for (let step = 0; step <= steps; step += 1) {
+    const t = step / steps
+    const work = controls.map((p) => ({ x: p.x, y: p.y }))
+    for (let level = n; level > 0; level -= 1) {
+      for (let i = 0; i < level; i += 1) {
+        work[i].x = work[i].x * (1 - t) + work[i + 1].x * t
+        work[i].y = work[i].y * (1 - t) + work[i + 1].y * t
+      }
+    }
+    out.push({ x: work[0].x, y: work[0].y })
+  }
+  return out
+}
+
 function readAmrAttr(payload) {
   const attr = payload?.amr?.attribute
   return attr && typeof attr === 'object' ? attr : {}
@@ -303,15 +328,18 @@ export function parseTopologyJson(input, sourceLabel = '') {
     if (!link.uuid && dir.uuid) link.uuid = dir.uuid
     if (!link.edgeCode && dir.edgeCode) link.edgeCode = dir.edgeCode
 
-    // 有向段折线（起点 → 终点）
-    const points = ctrlPoints.length
-      ? [{ x: start.x, y: start.y }, ...ctrlPoints, { x: end.x, y: end.y }]
+    // 有向段折线（起点 → 终点）；有控制点时按贝塞尔曲线采样
+    const curved = ctrlPoints.length > 0
+    const points = curved
+      ? sampleBezier([{ x: start.x, y: start.y }, ...ctrlPoints, { x: end.x, y: end.y }])
       : straight(start, end)
-    const signature = JSON.stringify(points)
+    const signature = curved
+      ? JSON.stringify({ from: start.id, to: end.id, ctrlPoints })
+      : JSON.stringify(points)
     if (!link.polylines.some((poly) => poly.signature === signature)) {
-      link.polylines.push({ signature, points, from: start.id, to: end.id, curved: points.length > 2 })
+      link.polylines.push({ signature, points, from: start.id, to: end.id, curved })
     }
-    if (points.length > 2) link.curved = true
+    if (curved) link.curved = true
 
     directedEdges.push({
       from: start.id,
@@ -339,6 +367,20 @@ export function parseTopologyJson(input, sourceLabel = '') {
     link.path = link.polylines[0].points
     link.directed = Boolean(link.dirs[link.a]) && Boolean(link.dirs[link.b])
     link.curved = link.polylines.some((poly) => poly.curved)
+    // 曲线可能超出起终点连线范围，按显示折线计算包围盒供视口裁剪使用
+    let minX = Infinity
+    let maxX = -Infinity
+    let minY = Infinity
+    let maxY = -Infinity
+    for (const poly of link.polylines) {
+      for (const point of poly.points) {
+        if (point.x < minX) minX = point.x
+        if (point.x > maxX) maxX = point.x
+        if (point.y < minY) minY = point.y
+        if (point.y > maxY) maxY = point.y
+      }
+    }
+    link.bounds = { minX, maxX, minY, maxY }
   }
 
   // 邻接表（有向）

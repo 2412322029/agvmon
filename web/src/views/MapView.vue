@@ -246,6 +246,42 @@ function parseCtrlPoints(raw) {
   return points
 }
 
+/** 贝塞尔曲线采样（de Casteljau），controls 为 [起点, ...控制点, 终点] */
+function sampleBezier(controls) {
+  const n = controls.length - 1
+  if (n < 1) return controls.map((p) => ({ x: p.x, y: p.y }))
+  let chord = 0
+  for (let i = 1; i < controls.length; i += 1) {
+    chord += Math.hypot(controls[i].x - controls[i - 1].x, controls[i].y - controls[i - 1].y)
+  }
+  // 约每 40mm 采样一个点，限制在 24~200 段
+  const steps = Math.max(24, Math.min(200, Math.ceil(chord / 0.04)))
+  const out = []
+  for (let step = 0; step <= steps; step += 1) {
+    const t = step / steps
+    const work = controls.map((p) => ({ x: p.x, y: p.y }))
+    for (let level = n; level > 0; level -= 1) {
+      for (let i = 0; i < level; i += 1) {
+        work[i].x = work[i].x * (1 - t) + work[i + 1].x * t
+        work[i].y = work[i].y * (1 - t) + work[i + 1].y * t
+      }
+    }
+    out.push({ x: work[0].x, y: work[0].y })
+  }
+  return out
+}
+
+/**
+ * 线段几何：无控制点为直线；有控制点时按贝塞尔曲线
+ * （控制点序列为 起点 + ctrlPoint + 终点，支持任意阶）
+ */
+function buildEdgePoly(start, end, ctrlPoints) {
+  const s = { x: start.x, y: start.y }
+  const e = { x: end.x, y: end.y }
+  if (!ctrlPoints.length) return [s, e]
+  return sampleBezier([s, ...ctrlPoints, e])
+}
+
 function parseAreaRects(attr) {
   const rectsRaw = Array.isArray(attr?.areaShape?.areaRect) ? attr.areaShape.areaRect : []
   const rects = []
@@ -312,11 +348,7 @@ function parseTopologyJson(data, label) {
       continue
     }
     const ctrlPoints = parseCtrlPoints(attr.ctrlPoint)
-    const poly = [
-      { x: start.x, y: start.y },
-      ...ctrlPoints,
-      { x: end.x, y: end.y },
-    ]
+    const poly = buildEdgePoly(start, end, ctrlPoints)
     const angleDeg = ((Math.atan2(end.y - start.y, end.x - start.x) * 180) / Math.PI + 360) % 360
     const item = {
       kind: 'edge',

@@ -1400,6 +1400,12 @@ function drawAreaLabels(ctx, t) {
 }
 
 function linkVisible(link, vb) {
+  const b = link.bounds
+  if (b) {
+    if (b.maxX < vb.minX - 2 || b.minX > vb.maxX + 2) return false
+    if (b.maxY < vb.minY - 2 || b.minY > vb.maxY + 2) return false
+    return true
+  }
   if (Math.max(link.ax, link.bx) < vb.minX - 2) return false
   if (Math.min(link.ax, link.bx) > vb.maxX + 2) return false
   if (Math.max(link.ay, link.by) < vb.minY - 2) return false
