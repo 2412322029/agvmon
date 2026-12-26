@@ -1,6 +1,6 @@
 log_level = "INFO"
 zmq_auto_kill_timedelta = 5
-zmq_auto = false
+zmq_auto = true
 test = false
 # 日志分析相关请求空闲多少秒后清理解析缓存并归还内存；<= 0 表示关闭自动回收
 log_cache_idle_seconds = 180
@@ -165,7 +165,7 @@ source = "exmq"
 host = "192.168.6.21"
 port = 32106
 username = "robot_client"
-password = ""
+password = "robot_client321++"
 topic = "pubmsg/amr/#"
 
 # AI 助手（对话式运维 + 让 AI 调用本系统接口）
