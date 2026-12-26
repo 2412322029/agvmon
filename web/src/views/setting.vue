@@ -1119,6 +1119,10 @@ const FIELD_META = {
   'rcms.monitor_udp_port': { label: 'UDP 监控服务端口', desc: '留空时使用 RCS 服务器配置的监控端口（pubMonitorMsgPort）；也可手工覆盖', hint: '可留空，默认 8990' },
   'rcms.username': { label: 'RCS 4.x 用户名', desc: '登录 RCS Portal 的账号' },
   'rcms.password': { label: 'RCS 4.x 密码', desc: '登录 RCS Portal 的密码，本机明文可见，远程隐藏' },
+  'rcms.alarm_poll_interval': { label: '告警轮询间隔(秒)', desc: '后台轮询平台告警历史与关联状态的最小间隔，小于 1 时按 5 秒处理', hint: '默认 5' },
+  'rcms.alarm_tip': { label: '告警提示', desc: '监控页面是否弹出告警提示', hint: '1 开启 / 0 关闭' },
+  'rcms.alarm_clear_time': { label: '告警本地清理时长(分钟)', desc: '持续告警超过该分钟数未再收到更新时本地自动置为解除（AutoClear）；<= 0 按 30 分钟处理', hint: '默认 30' },
+  'rcms.alarm_history_max_rows': { label: '平台告警历史拉取上限(行)', desc: '每轮每个模块从平台告警历史 alarmLog/page 最多拉取的行数', hint: '默认 100' },
 
   'redis.host': { label: 'Redis 地址', desc: 'Redis 服务器 IP 或主机名' },
   'redis.port': { label: 'Redis 端口', desc: 'Redis 服务器端口号', hint: '1-65535' },
@@ -1271,6 +1275,10 @@ const SECTION_CATEGORY = {
 const KEY_CATEGORY = {
   'rcms.wcs_rest_api': '工具与扩展',
   'rcms.wcs_log_base': '工具与扩展',
+  'rcms.alarm_poll_interval': '服务与运行',
+  'rcms.alarm_tip': '服务与运行',
+  'rcms.alarm_clear_time': '服务与运行',
+  'rcms.alarm_history_max_rows': '服务与运行',
   'zmq_auto': 'RCS 4.x 连接',
   'zmq_auto_kill_timedelta': 'RCS 4.x 连接',
 }
@@ -1336,6 +1344,10 @@ const KEY_SUBCATEGORY = {
   'rcms.monitor_udp_enabled': '监控数据UDP',
   'rcms.monitor_udp_host': '监控数据UDP',
   'rcms.monitor_udp_port': '监控数据UDP',
+  'rcms.alarm_poll_interval': '告警服务',
+  'rcms.alarm_tip': '告警服务',
+  'rcms.alarm_clear_time': '告警服务',
+  'rcms.alarm_history_max_rows': '告警服务',
   'zmq_auto': '实时数据',
   'zmq_auto_kill_timedelta': '实时数据',
 }
@@ -1349,6 +1361,7 @@ const SUBCATEGORY_META = {
   'Redis': { order: 11, desc: '聊天记录等缓存的存储位置' },
   '服务运行': { order: 12, desc: '日志级别等基础运行参数' },
   '日志与解析': { order: 13, desc: 'AGV 日志解析方式' },
+  '告警服务': { order: 15, desc: '告警轮询间隔、提示开关、本地清理时长与平台告警历史拉取上限' },
   '更新检查': { order: 14, desc: '版本更新服务器与检查策略' },
   '管理白名单': { order: 16, desc: '允许远程重启与修改配置的来源白名单' },
   '项目信息': { order: 9, desc: '当前项目名称与配置归属' },
@@ -1381,6 +1394,10 @@ const FIELD_ORDER = {
   'rcms.monitor_udp_enabled': 4,
   'rcms.monitor_udp_host': 5,
   'rcms.monitor_udp_port': 6,
+  'rcms.alarm_poll_interval': 7,
+  'rcms.alarm_tip': 8,
+  'rcms.alarm_clear_time': 9,
+  'rcms.alarm_history_max_rows': 10,
 
   'realtime.source': 10,
   'zmq_auto': 11,

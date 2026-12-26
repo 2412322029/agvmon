@@ -50,9 +50,10 @@ PLATFORM_MODULES = (1, 2, 4, 11)
 # 平台接口有频率限制：设备告警较重要但 AMS 实时推送已是主通道，REST 仅兜底
 PLATFORM_MODULE_INTERVALS = {1: 15.0, 2: 120.0, 4: 300.0, 11: 300.0}
 PLATFORM_START_OFFSETS = {1: 0.0, 2: 1.5, 4: 3.0, 11: 4.5}
-PLATFORM_PAGE_SIZE = 200
-PLATFORM_BACKFILL_PAGE_SIZE = 1000
+PLATFORM_PAGE_SIZE = 100
+PLATFORM_BACKFILL_PAGE_SIZE = 100
 PLATFORM_MAX_PAGES = 5
+PLATFORM_MAX_ROWS = 100
 MAX_PLATFORM_SEEN = 10000
 
 MODULE_NAMES = {
@@ -1028,19 +1029,30 @@ class AlarmService:
         if fail == 1:
             logger.warning("拉取平台告警失败（模块 %s）: %s", module, error)
 
+    def _platform_max_rows(self) -> int:
+        try:
+            raw = cfg.get("rcms.alarm_history_max_rows")
+        except Exception:
+            raw = None
+        value = _to_int(raw, PLATFORM_MAX_ROWS)
+        return value if value > 0 else PLATFORM_MAX_ROWS
+
     def _poll_platform_module(
         self, api: Rcs4Api, module: int, stop_event: threading.Event | None = None
     ) -> None:
         """拉取单个模块：首次用大页回填历史，之后只取最新一页。"""
         page = 1
-        page_size = (
+        fetched = 0
+        max_rows = self._platform_max_rows()
+        base_size = (
             PLATFORM_PAGE_SIZE
             if module in self._platform_initialized
             else PLATFORM_BACKFILL_PAGE_SIZE
         )
-        while page <= PLATFORM_MAX_PAGES:
+        while page <= PLATFORM_MAX_PAGES and fetched < max_rows:
             if stop_event is not None and stop_event.is_set():
                 return
+            page_size = min(base_size, max_rows - fetched)
             result = api.find_alarm_logs(
                 page_num=page, page_size=page_size, alarm_module=module
             )
@@ -1057,6 +1069,7 @@ class AlarmService:
                     for row in rows
                 )
             self.ingest_platform_rows(module, rows)
+            fetched += len(rows)
             self._platform_initialized.add(module)
             if has_known:
                 break

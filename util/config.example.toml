@@ -23,6 +23,12 @@ monitor_udp_host = "192.168.6.24"
 monitor_udp_port = 8990
 username = "admin"
 password = ""
+# 告警服务：轮询间隔（秒）、告警提示开关、本地清理时长（分钟，<=0 按 30）、
+# 每次从平台告警历史 alarmLog/page 最多拉取的行数
+alarm_poll_interval = 5
+alarm_tip = 1
+alarm_clear_time = 30
+alarm_history_max_rows = 100
 
 [redis]
 host = "127.0.0.1"
