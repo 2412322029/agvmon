@@ -1,0 +1,4 @@
+- 不要手改 `util/core/__version__.py`，版本号由 `build_nuitka.py` 打包时改写。
+- `lua_script/` 是运行期数据，不要提交进仓库。
+- 用 `python mobile/build.py` 构建 Android 壳，不要用 Gradle 或 Android Studio。
+- Linux 打包产物输出到 WSL 本地盘 `~/agvmon-build`。
